@@ -73,6 +73,12 @@ function toBuffer(channels) {
   channels.forEach((x, c) => { b.copyToChannel(x, c); x.buffer.transfer?.(0) }) // transfer(0) gives the memory back right away
   return b
 }
+// What this page keeps in memory, in bytes, for bench.html
+globalThis.memoryUse = async () => {
+  const use = { audio: [...new Set([...pool, last?.buffer, playing?.buffer].filter(Boolean))].reduce((a, b) => a + b.length * 8, 0) }
+  for (const [path, , size] of (await ask({ report: true })).files) { const k = path.split('/').slice(0, 2).join('/'); use[k] = (use[k] ?? 0) + size }
+  return use
+}
 // The same 24-bit WAV the renderer made
 function toWav(b) {
   const l = b.getChannelData(0), r = b.getChannelData(1), n = b.length, o = new Uint8Array(44 + n * 6), v = new DataView(o.buffer), text = (at, s) => { for (let i = 0; i < 4; i++) o[at + i] = s.charCodeAt(i) }
