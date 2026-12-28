@@ -164,13 +164,6 @@ Measurements were taken in December 2026 with the same version of rekodo on both
 - **Export settings.** Strudel used its defaults of 48 kHz and up to 1,024 voices. A single run with 128 voices also took 62 seconds for the full track. Strudel exported 16-bit audio ending at the last bar. rekodo exported 24-bit audio with a two-second tail.
 - **Inputs and output checks.** Both renderers used the same scores. Strudel loaded the long recording from a URL because embedding several megabytes of text slowed down its editor. Excluding the tail, the output durations matched. Audio levels differed by at most 1.5 dB per bar and by at most 0.5 dB for most bars.
 
-To reproduce the export comparison, click **Export to WAV** on the [benchmark page](https://osjupiter.github.io/rekodo/bench.html). For the Strudel measurements, paste the following into [strudel.cc](https://strudel.cc/) and press play.
-
-```js
-import('https://osjupiter.github.io/rekodo/bench_strudel.js')
-silence
-```
-
 ## How the cache works
 
 rekodo stores the **previous mix** and the **resolved note list** that produced it. It doesn't need a separate audio clip for every note.
