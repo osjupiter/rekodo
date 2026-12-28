@@ -19,6 +19,6 @@ The programs are not signed, so the system may warn you the first time.
 - **Windows:** choose **More info**, then **Run anyway**.
 - **macOS:** run `xattr -d com.apple.quarantine rekodo` in the unpacked folder.
 
-The Linux programs need glibc 2.35 or later (Ubuntu 22.04, Debian 12, or newer).
+The Linux programs need glibc 2.34 or later (Ubuntu 22.04, Debian 12, or newer).
 
 rekodo is licensed under AGPL-3.0-or-later. The source code of this version is attached below as **Source code**.
