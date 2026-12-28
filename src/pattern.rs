@@ -16,14 +16,14 @@ impl Frac {
         let g = gcd(a, b).max(1) * b.signum();
         Frac(a / g, b / g)
     }
-    pub fn floor_time(self) -> Self {
+    pub fn floor(self) -> Self {
         Frac(self.0.div_euclid(self.1), 1)
     }
     pub fn f(self) -> f64 {
         self.0 as f64 / self.1 as f64
     }
     /// Turns a decimal into the simplest fraction. If none fits exactly, takes the closest with a denominator up to ten million, found the way Strudel does
-    pub fn from_val(x: f64) -> Self {
+    pub fn from_f64(x: f64) -> Self {
         let p = x.abs();
         let s = if x < 0.0 { -1 } else { 1 };
         if !p.is_finite() {
@@ -71,8 +71,8 @@ impl Frac {
         }
         Frac::new(s * n.0 as i128 * z as i128, n.1 as i128)
     }
-    pub fn rest_of(self) -> Self {
-        self - self.floor_time()
+    pub fn fract(self) -> Self {
+        self - self.floor()
     } // position within the bar
     pub fn lcm(self, o: Frac) -> Frac {
         if self.0 == 0 || o.0 == 0 {
@@ -80,24 +80,24 @@ impl Frac {
         }
         Frac::new((self.0 * o.0).abs(), gcd(self.0, o.0) * gcd(self.1, o.1))
     }
-    fn cycles_in(self, o: Frac, k: i128) -> Frac {
+    fn add_scaled(self, o: Frac, k: i128) -> Frac {
         if self.1 == o.1 {
             return if self.1 == 1 { Frac(self.0 + k * o.0, 1) } else { Frac::new(self.0 + k * o.0, self.1) };
         }
         let f = || Some((self.0.checked_mul(o.1)?.checked_add(o.0.checked_mul(self.1)?.checked_mul(k)?)?, self.1.checked_mul(o.1)?));
-        f().map_or_else(|| Frac::from_val(self.f() + k as f64 * o.f()), |(a, b)| Frac::new(a, b))
+        f().map_or_else(|| Frac::from_f64(self.f() + k as f64 * o.f()), |(a, b)| Frac::new(a, b))
     }
 }
 impl Add for Frac {
     type Output = Frac;
     fn add(self, o: Frac) -> Frac {
-        self.cycles_in(o, 1)
+        self.add_scaled(o, 1)
     }
 }
 impl Sub for Frac {
     type Output = Frac;
     fn sub(self, o: Frac) -> Frac {
-        self.cycles_in(o, -1)
+        self.add_scaled(o, -1)
     }
 }
 impl Mul for Frac {
@@ -105,7 +105,7 @@ impl Mul for Frac {
     fn mul(self, o: Frac) -> Frac {
         match (self.0.checked_mul(o.0), self.1.checked_mul(o.1)) {
             (Some(a), Some(b)) => Frac::new(a, b),
-            _ => Frac::from_val(self.f() * o.f()),
+            _ => Frac::from_f64(self.f() * o.f()),
         }
     }
 }
@@ -165,10 +165,10 @@ impl Hap {
     fn whole_or_part(&self) -> Span {
         self.whole.unwrap_or(self.part)
     }
-    pub fn start_index(&self) -> bool {
+    pub fn has_onset(&self) -> bool {
         self.whole.is_some_and(|w| w.0 == self.part.0)
     }
-    fn run_loop(self, h: impl Fn(Frac) -> Frac) -> Hap {
+    fn shift(self, h: impl Fn(Frac) -> Frac) -> Hap {
         Hap { whole: self.whole.map(|w| (h(w.0), h(w.1))), part: (h(self.part.0), h(self.part.1)), ..self }
     }
 }
@@ -183,7 +183,7 @@ fn for_cycles(s: Span, mut f: impl FnMut(Span)) {
     }
     let mut a = s.0;
     while a < s.1 {
-        let b = (a.floor_time() + ONE).min(s.1);
+        let b = (a.floor() + ONE).min(s.1);
         f((a, b));
         a = b
     }
@@ -192,7 +192,7 @@ fn for_cycles(s: Span, mut f: impl FnMut(Span)) {
 #[derive(Clone)]
 pub struct Pat {
     q: Rc<dyn Fn(Span) -> Vec<Hap>>,
-    pub to_num: Option<Frac>,
+    pub steps: Option<Frac>,
     pub pure_val: Option<Rc<V>>,
     pub hat: bool,
 }
@@ -223,19 +223,19 @@ pub enum Join {
 }
 impl Pat {
     pub fn new(f: impl Fn(Span) -> Vec<Hap> + 'static) -> Self {
-        Pat { q: Rc::new(f), to_num: None, pure_val: None, hat: false }
+        Pat { q: Rc::new(f), steps: None, pure_val: None, hat: false }
     }
     pub fn with_steps(mut self, k: Option<Frac>) -> Self {
-        self.to_num = k;
+        self.steps = k;
         self
     }
     pub fn query(&self, a: Frac, b: Frac) -> Vec<Hap> {
         (self.q)((a, b))
     }
     pub fn silence() -> Self {
-        Pat::during(ONE)
+        Pat::gap(ONE)
     }
-    pub fn during(k: Frac) -> Self {
+    pub fn gap(k: Frac) -> Self {
         Pat::new(|_| vec![]).with_steps(Some(k))
     }
     pub fn pure(v: V) -> Self {
@@ -244,26 +244,26 @@ impl Pat {
             Pat::new(move |s| {
                 let mut o = vec![];
                 for_cycles(s, |p| {
-                    let c = p.0.floor_time();
+                    let c = p.0.floor();
                     o.push(Hap { whole: Some((c, c + ONE)), part: p, v: v.clone(), tags: None })
                 });
                 o
             })
         };
-        p.to_num = Some(ONE);
+        p.steps = Some(ONE);
         p.pure_val = Some(Rc::new(v));
         p
     }
     /// A continuous wave. The value comes from the start of the range asked for
-    pub fn new_buffer(f: impl Fn(Frac) -> V + 'static) -> Self {
+    pub fn continuous(f: impl Fn(Frac) -> V + 'static) -> Self {
         Pat::new(move |s| vec![Hap { whole: None, part: s, v: f(s.0), tags: None }])
     }
     pub fn stack_all(v: Vec<Pat>) -> Self {
-        let k = lcm(v.iter().map(|p| p.to_num));
+        let k = lcm(v.iter().map(|p| p.steps));
         Pat::new(move |s| v.iter().flat_map(|p| (p.q)(s)).collect()).with_steps(k)
     }
     pub fn split_cycles(self) -> Self {
-        let k = self.to_num;
+        let k = self.steps;
         Pat::new(move |s| {
             let mut o = vec![];
             for_cycles(s, |q| o.extend((self.q)(q)));
@@ -273,7 +273,7 @@ impl Pat {
     }
     pub fn map_time(&self, q: impl Fn(Frac) -> Frac + 'static, h: impl Fn(Frac) -> Frac + 'static) -> Self {
         let p = self.clone();
-        Pat::new(move |s| (p.q)((q(s.0), q(s.1))).into_iter().map(|x| x.run_loop(&h)).collect()).with_steps(self.to_num)
+        Pat::new(move |s| (p.q)((q(s.0), q(s.1))).into_iter().map(|x| x.shift(&h)).collect()).with_steps(self.steps)
     }
     pub fn fast(&self, k: Frac) -> Self {
         if k == ZERO {
@@ -305,7 +305,7 @@ impl Pat {
     pub fn arranged(v: Vec<(Frac, Pat)>) -> Self {
         let sum = v.iter().fold(ZERO, |a, x| a + x.0);
         if v.is_empty() {
-            return Pat::during(ZERO);
+            return Pat::gap(ZERO);
         }
         if v.len() == 1 {
             return v[0].1.clone().blank().with_steps(Some(sum));
@@ -323,7 +323,7 @@ impl Pat {
         Pat::new(move |s| {
             let mut o = vec![];
             for_cycles(s, |q| {
-                let c = q.0.floor_time();
+                let c = q.0.floor();
                 let (x, y) = (q.0 - c, q.1 - c);
                 for (a, b, p) in &v {
                     let k = ONE / (*b - *a);
@@ -333,7 +333,7 @@ impl Pat {
                     }
                     let h = |t: Frac| c + *a + (t - c) / k;
                     for z in (p.q)((c + (i - *a) * k, c + (j - *a) * k)) {
-                        o.push(z.run_loop(h))
+                        o.push(z.shift(h))
                     }
                 }
             });
@@ -359,14 +359,14 @@ impl Pat {
         if n == 0 {
             return Pat::silence();
         }
-        let k = lcm(v.iter().map(|p| p.to_num));
+        let k = lcm(v.iter().map(|p| p.steps));
         Pat::new(move |s| {
             let mut o = vec![];
             for_cycles(s, |q| {
-                let c = q.0.floor_time();
+                let c = q.0.floor();
                 let off = c - Frac(c.0.div_euclid(n), 1);
                 for z in (v[c.0.rem_euclid(n) as usize].q)((q.0 - off, q.1 - off)) {
-                    o.push(z.run_loop(|t| t + off))
+                    o.push(z.shift(|t| t + off))
                 }
             });
             o
@@ -379,15 +379,15 @@ impl Pat {
         if n == 0 {
             return Pat::silence();
         }
-        Pat::new(move |s| (v[s.0.floor_time().0.rem_euclid(n) as usize].q)(s)).split_cycles()
+        Pat::new(move |s| (v[s.0.floor().0.rem_euclid(n) as usize].q)(s)).split_cycles()
     }
     pub fn map(&self, f: impl Fn(V) -> V + 'static) -> Self {
         let p = self.clone();
-        Pat::new(move |s| (p.q)(s).into_iter().map(|h| Hap { v: f(h.v), ..h }).collect()).with_steps(self.to_num)
+        Pat::new(move |s| (p.q)(s).into_iter().map(|h| Hap { v: f(h.v), ..h }).collect()).with_steps(self.steps)
     }
     pub fn haps(&self, f: impl Fn(Vec<Hap>) -> Vec<Hap> + 'static) -> Self {
         let p = self.clone();
-        Pat::new(move |s| f((p.q)(s))).with_steps(self.to_num)
+        Pat::new(move |s| f((p.q)(s))).with_steps(self.steps)
     }
     pub fn keep(&self, f: impl Fn(&Hap) -> bool + 'static) -> Self {
         self.haps(move |mut h| {
@@ -418,19 +418,19 @@ impl Pat {
             }
             o
         });
-        if t == Join::Outer { r.with_steps(self.to_num) } else { r }
+        if t == Join::Outer { r.with_steps(self.steps) } else { r }
     }
-    pub fn unwrap_pat(&self, f: impl Fn(&V) -> Pat + 'static) -> Self {
+    pub fn inner_join(&self, f: impl Fn(&V) -> Pat + 'static) -> Self {
         self.bind_join(Join::Inside, f)
     }
     /// Restarts the inner pattern at every outer note (from bar 1 if the flag is true)
-    pub fn write_back(&self, program: bool, f: impl Fn(&V) -> Pat + 'static) -> Self {
+    pub fn restart_join(&self, from_first_bar: bool, f: impl Fn(&V) -> Pat + 'static) -> Self {
         let p = self.clone();
         Pat::new(move |s| {
             let mut o = vec![];
             for a in (p.q)(s) {
                 let Some(w) = a.whole else { continue };
-                for b in (f(&a.v).late(if program { w.0 } else { w.0.rest_of() }).q)(s) {
+                for b in (f(&a.v).late(if from_first_bar { w.0 } else { w.0.fract() }).q)(s) {
                     let Some(part) = overlap(b.part, a.part) else { continue };
                     o.push(Hap { whole: b.whole.and_then(|x| overlap(x, w)), part, tags: attach(&a.tags, &b.tags), v: b.v })
                 }
@@ -461,7 +461,7 @@ impl Pat {
         })
     }
     pub fn focus_on(&self, b: Frac, e: Frac) -> Self {
-        self.early(b.floor_time()).fast(ONE / (e - b)).late(b)
+        self.early(b.floor()).fast(ONE / (e - b)).late(b)
     }
     /// Combines with the value on the right, keeping the timing of the left. Where f returns None, the note is dropped
     pub fn join_with(&self, r: &Pat, right: bool, f: impl Fn(&V, &V) -> Option<V> + 'static) -> Self {
@@ -482,7 +482,7 @@ impl Pat {
             }
             o
         })
-        .with_steps(if right { r.to_num } else { self.to_num })
+        .with_steps(if right { r.steps } else { self.steps })
     }
     /// Combines where the timings of both overlap
     pub fn join_mix(&self, r: &Pat, f: impl Fn(&V, &V) -> Option<V> + 'static) -> Self {
@@ -507,13 +507,13 @@ impl Pat {
             }
             o
         })
-        .with_steps(lcm([r.to_num, self.to_num]))
+        .with_steps(lcm([r.steps, self.steps]))
     }
     /// Compresses one bar and leaves the rest empty
     pub fn fast_gap(&self, k: Frac) -> Self {
         let p = self.clone();
         Pat::new(move |s| {
-            let c = s.0.floor_time();
+            let c = s.0.floor();
             let (b, e) = (((s.0 - c) * k).min(ONE), ((s.1 - c) * k).min(ONE));
             if b >= ONE {
                 return vec![];
@@ -521,7 +521,7 @@ impl Pat {
             (p.q)((c + b, c + e))
                 .into_iter()
                 .map(|h| {
-                    let c = h.part.0.floor_time();
+                    let c = h.part.0.floor();
                     let g = |t: Frac| c + ((t - c) / k).min(ONE);
                     let part = (g(h.part.0), g(h.part.1));
                     Hap { whole: h.whole.map(|w| (part.0 - (h.part.0 - w.0) / k, part.1 + (w.1 - h.part.1) / k)), part, ..h }
@@ -538,63 +538,63 @@ impl Pat {
     }
     pub fn zoom(&self, s: Frac, e: Frac) -> Self {
         if s >= e {
-            return Pat::during(ZERO);
+            return Pat::gap(ZERO);
         }
         let d = e - s;
         let p = self.clone();
         let g = move |c: Frac, t: Frac| c + (t - c - s) / d;
         Pat::new(move |q| {
-            let c = q.0.floor_time();
+            let c = q.0.floor();
             let f = |t: Frac| c + (t - c) * d + s;
             (p.q)((f(q.0), f(q.1)))
                 .into_iter()
                 .map(|h| {
                     let w = h.whole.map(|w| {
-                        let c = w.0.floor_time();
+                        let c = w.0.floor();
                         (g(c, w.0), g(c, w.1))
                     });
-                    let c = h.part.0.floor_time();
+                    let c = h.part.0.floor();
                     Hap { whole: w, part: (g(c, h.part.0), g(c, h.part.1)), ..h }
                 })
                 .collect()
         })
         .split_cycles()
-        .with_steps(self.to_num.map(|k| k * d))
+        .with_steps(self.steps.map(|k| k * d))
     }
     pub fn rev(&self) -> Self {
         let p = self.clone();
         Pat::new(move |s| {
-            let c = s.0.floor_time();
+            let c = s.0.floor();
             let r = |a: Span| (c + c + ONE - a.1, c + c + ONE - a.0);
             (p.q)(r(s)).into_iter().map(|h| Hap { whole: h.whole.map(r), part: r(h.part), ..h }).collect()
         })
         .split_cycles()
-        .with_steps(self.to_num)
+        .with_steps(self.steps)
     }
-    pub fn loop_stmt(&self, n: Frac) -> Self {
+    pub fn repeat_cycles(&self, n: Frac) -> Self {
         if n == ZERO {
             return Pat::silence();
         }
         let p = self.clone();
         Pat::new(move |s| {
-            let c = s.0.floor_time();
-            let d = c - (c / n).floor_time();
-            (p.q)((s.0 - d, s.1 - d)).into_iter().map(|h| h.run_loop(|t| t + d)).collect()
+            let c = s.0.floor();
+            let d = c - (c / n).floor();
+            (p.q)((s.0 - d, s.1 - d)).into_iter().map(|h| h.shift(|t| t + d)).collect()
         })
         .split_cycles()
-        .with_steps(self.to_num)
+        .with_steps(self.steps)
     }
-    pub fn iter(&self, n: Frac, resume: bool) -> Self {
-        let m = n.floor_time().0.max(1);
+    pub fn iter(&self, n: Frac, backwards: bool) -> Self {
+        let m = n.floor().0.max(1);
         Pat::slowcat(
             (0..m)
                 .map(|i| {
                     let k = Frac(i, 1) / n;
-                    if resume { self.late(k) } else { self.early(k) }
+                    if backwards { self.late(k) } else { self.early(k) }
                 })
                 .collect(),
         )
-        .with_steps(self.to_num)
+        .with_steps(self.steps)
     }
     pub fn struct_(&self, r: &Pat) -> Self {
         self.join_with(r, true, |a, b| if b.truthy() { Some(a.clone()) } else { None })
@@ -607,9 +607,9 @@ impl Pat {
         Pat::new(move |s| (p.q)(f(s)).into_iter().map(|h| Hap { whole: h.whole.map(&g), part: g(h.part), ..h }).collect())
     }
     /// Puts patterns side by side with matching steps. Those without a weight get the average of the others
-    pub fn poly_steps(mut v: Vec<(Option<Frac>, Pat)>) -> Self {
+    pub fn stepcat(mut v: Vec<(Option<Frac>, Pat)>) -> Self {
         if v.is_empty() {
-            return Pat::during(ZERO);
+            return Pat::gap(ZERO);
         }
         let t: Vec<Frac> = v.iter().filter_map(|x| x.0).collect();
         if t.is_empty() {
@@ -631,30 +631,30 @@ impl Pat {
             t.sort();
             t.dedup();
             let v: Vec<(Span, V)> = h.iter().map(|h| (h.part, h.v.clone())).collect();
-            Pat::poly_steps(
+            Pat::stepcat(
                 t.windows(2)
                     .map(|w| {
                         let q = Pat::stack_all(v.iter().filter(|x| overlap((w[0], w[1]), x.0).is_some()).map(|x| f(&x.1)).collect());
-                        (q.to_num, q)
+                        (q.steps, q)
                     })
                     .collect(),
             )
         };
-        let k = combine_at(ZERO).to_num;
-        Pat::new(move |s| (combine_at(s.0.floor_time()).q)(s)).with_steps(k)
+        let k = combine_at(ZERO).steps;
+        Pat::new(move |s| (combine_at(s.0.floor()).q)(s)).with_steps(k)
     }
     pub fn pace(&self, k: Frac) -> Self {
-        match self.to_num {
+        match self.steps {
             None => self.clone(),
-            Some(ZERO) => Pat::during(ZERO),
+            Some(ZERO) => Pat::gap(ZERO),
             Some(s) => self.fast(k / s).with_steps(Some(k)),
         }
     }
     pub fn polymeter(v: Vec<Pat>) -> Self {
-        let v: Vec<Pat> = v.into_iter().filter(|p| p.to_num.is_some()).collect();
-        let Some(k) = lcm(v.iter().map(|p| p.to_num)) else { return Pat::silence() };
+        let v: Vec<Pat> = v.into_iter().filter(|p| p.steps.is_some()).collect();
+        let Some(k) = lcm(v.iter().map(|p| p.steps)) else { return Pat::silence() };
         if k == ZERO {
-            return Pat::during(ZERO);
+            return Pat::gap(ZERO);
         }
         Pat::stack_all(v.iter().map(|p| p.pace(k)).collect()).with_steps(Some(k))
     }

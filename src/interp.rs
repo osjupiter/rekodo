@@ -3,7 +3,7 @@
 use crate::{
     assets, fastvm, functions,
     js::*,
-    params::text as jtext,
+    params::quote as jtext,
     pattern::{Frac, Hap, ONE, Pat, Span},
     regex, webaudio,
 };
@@ -122,7 +122,7 @@ enum Key {
     Ptr(usize),
     Other(u8),
 }
-fn hash_key(k: &J) -> Key {
+fn map_key(k: &J) -> Key {
     match k {
         J::Str(s) => Key::Str(s.clone()),
         J::Num(x) => Key::Num(if *x == 0.0 { 0 } else { x.to_bits() }),
@@ -145,24 +145,24 @@ fn ptr(k: &J) -> usize {
 }
 impl JsMap {
     fn get(&self, k: &J) -> Option<J> {
-        self.m.get(&hash_key(k)).and_then(|i| self.v[*i].as_ref()).map(|x| x.1.clone())
+        self.m.get(&map_key(k)).and_then(|i| self.v[*i].as_ref()).map(|x| x.1.clone())
     }
     fn set(&mut self, k: J, v: J) {
-        match self.m.get(&hash_key(&k)) {
+        match self.m.get(&map_key(&k)) {
             Some(i) => self.v[*i] = Some((k, v)),
             None => {
-                self.m.insert(hash_key(&k), self.v.len());
+                self.m.insert(map_key(&k), self.v.len());
                 self.v.push(Some((k, v)))
             }
         }
     }
     fn erase(&mut self, k: &J) -> bool {
-        self.m.remove(&hash_key(k)).is_some_and(|i| {
+        self.m.remove(&map_key(k)).is_some_and(|i| {
             self.v[i] = None;
             true
         })
     }
-    fn program(&self) -> Vec<(J, J)> {
+    fn entries(&self) -> Vec<(J, J)> {
         self.v.iter().flatten().cloned().collect()
     }
 }
@@ -173,11 +173,11 @@ pub struct Buf {
     pub n: usize,
 }
 impl Buf {
-    fn pat_kind(n: usize) -> std::alloc::Layout {
+    fn layout(n: usize) -> std::alloc::Layout {
         std::alloc::Layout::from_size_align(n.max(8), 16).unwrap()
     }
     pub fn new(n: usize) -> Buf {
-        Buf { p: unsafe { std::alloc::alloc_zeroed(Self::pat_kind(n)) }, n }
+        Buf { p: unsafe { std::alloc::alloc_zeroed(Self::layout(n)) }, n }
     }
     pub fn from_val(b: &[u8]) -> Rc<Buf> {
         let x = Buf::new(b.len());
@@ -194,7 +194,7 @@ impl Buf {
 }
 impl Drop for Buf {
     fn drop(&mut self) {
-        unsafe { std::alloc::dealloc(self.p, Self::pat_kind(self.n)) }
+        unsafe { std::alloc::dealloc(self.p, Self::layout(self.n)) }
     }
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -411,7 +411,7 @@ impl J {
         }
     }
     /// To a number. As in JavaScript, NaN if it is not one. Patterns and objects cannot be calculated with, so they stop the run
-    pub fn number_of(&self) -> R<f64> {
+    pub fn num(&self) -> R<f64> {
         Ok(match self {
             J::Num(x) => *x,
             J::Undef => f64::NAN,
@@ -428,7 +428,7 @@ impl J {
                     })
                 }
             }
-            J::Arr(_) | J::TypedArray(_) => J::Str(self.text().into()).number_of()?,
+            J::Arr(_) | J::TypedArray(_) => J::Str(self.text().into()).num()?,
             J::Obj(o) if !matches!(o.n, Inner::Plain) || o.p.borrow().get("()").is_some() => f64::NAN,
             J::V(v) if matches!(**v, V::Pat(_)) => return Err("a pattern cannot be used as a number (use .add or .mul)".into()),
             J::Obj(_) => return Err(format!("{} cannot be used as a number", self.text())),
@@ -449,7 +449,7 @@ impl J {
             return true;
         }
         let k = |x: &J| matches!(x, J::Num(_) | J::Str(_) | J::Bool(_));
-        k(self) && k(o) && !matches!((self, o), (J::Str(_), J::Str(_))) && self.number_of() == o.number_of()
+        k(self) && k(o) && !matches!((self, o), (J::Str(_), J::Str(_))) && self.num() == o.num()
     }
     pub fn from_val(v: &V) -> J {
         match v {
@@ -505,13 +505,13 @@ impl J {
 fn vs(a: &[J]) -> Vec<V> {
     a.iter().map(|x| x.v()).collect()
 }
-pub fn exists(a: &[J], i: usize) -> J {
+pub fn arg(a: &[J], i: usize) -> J {
     a.get(i).cloned().unwrap_or(J::Undef)
 }
 pub fn num_arg(a: &[J], i: usize, d: f64) -> R<f64> {
     match a.get(i) {
         None | Some(J::Undef) => Ok(d),
-        Some(x) => x.number_of(),
+        Some(x) => x.num(),
     }
 }
 /// Slice positions, where negative ones count from the end
@@ -549,7 +549,7 @@ fn call_fun(f: &Rc<Func>, a: &[J]) -> R<J> {
 }
 fn call_inner(f: &Rc<Func>, a: &[J]) -> R<J> {
     if f.d.is_heavy {
-        return memo::fetch(f, a, || exec_fun(f, a));
+        return memo::cached_call(f, a, || exec_fun(f, a));
     }
     exec_fun(f, a)
 }
@@ -567,7 +567,7 @@ fn exec_fun(f: &Func, a: &[J]) -> R<J> {
             arr(a.get(i..).unwrap_or(&[]).to_vec())
         } else {
             match (a.get(i), with_default) {
-                (None | Some(J::Undef), Some(d)) => value_of(d, &mut e)?,
+                (None | Some(J::Undef), Some(d)) => eval(d, &mut e)?,
                 (Some(v), _) => v.clone(),
                 _ => J::Undef,
             }
@@ -575,7 +575,7 @@ fn exec_fun(f: &Func, a: &[J]) -> R<J> {
         destructure(k, v, &mut e)?
     }
     match &d.as_pat {
-        MiniX::ExprNode(s) => value_of(s, &mut e),
+        MiniX::ExprNode(s) => eval(s, &mut e),
         MiniX::Stmt(b) => {
             for x in b {
                 if let Flow::Repeat(v) = stmt(x, &mut e)? {
@@ -604,7 +604,7 @@ pub fn outer(n: &str) -> R<J> {
     }
     Ok(v)
 }
-pub fn read_in(b: &Slot, e: &[J]) -> R<J> {
+pub fn read_slot(b: &Slot, e: &[J]) -> R<J> {
     let v = &e[b.i];
     if b.object.get() {
         match v {
@@ -635,17 +635,17 @@ fn destructure(k: &PatternX, v: J, e: &mut Vec<J>) -> R<()> {
     match k {
         PatternX::Name(b) | PatternX::RestOf(b) => place(b, v, e),
         PatternX::DefaultTo(k, d) => {
-            let v = if let J::Undef = v { value_of(d, e)? } else { v };
+            let v = if let J::Undef = v { eval(d, e)? } else { v };
             destructure(k, v, e)?
         }
-        PatternX::List(ks, rest_of) => {
-            let l = arranged(&v).map_err(|_| format!("[ ] on the left needs an array but got {}", v.text()))?;
+        PatternX::List(ks, rest) => {
+            let l = iterate(&v).map_err(|_| format!("[ ] on the left needs an array but got {}", v.text()))?;
             for (i, k) in ks.iter().enumerate() {
                 if let Some(k) = k {
                     destructure(k, l.get(i).cloned().unwrap_or(J::Undef), e)?
                 }
             }
-            if let Some(n) = rest_of {
+            if let Some(n) = rest {
                 place(n, arr(l.into_iter().skip(ks.len()).collect()), e)
             }
         }
@@ -654,7 +654,7 @@ fn destructure(k: &PatternX, v: J, e: &mut Vec<J>) -> R<()> {
                 return throw(&format!("{{ }} on the left needs an object but got {}", v.text()));
             }
             for (n, k) in ks {
-                destructure(k, fetch(&v, n)?, e)?
+                destructure(k, get_prop(&v, n)?, e)?
             }
             if let Some(n) = rest_of {
                 let mut h = FnSpec::default();
@@ -671,7 +671,7 @@ fn destructure(k: &PatternX, v: J, e: &mut Vec<J>) -> R<()> {
     }
     Ok(())
 }
-fn placement<X>(ln: usize, r: R<X>) -> R<X> {
+fn at_line<X>(ln: usize, r: R<X>) -> R<X> {
     r.map_err(|e| if e.starts_with("line ") || e == OPT_CHAIN { e } else { format!("line {ln}: {e}") })
 }
 // ---------- statements ----------
@@ -696,35 +696,35 @@ pub fn stmt(b: &Stmt, e: &mut Vec<J>) -> R<Flow> {
     match b {
         Stmt::NoneX => {}
         Stmt::ExprNode(s) => {
-            value_of(s, e)?;
+            eval(s, e)?;
         }
         Stmt::Tags(n, s) => {
-            let v = value_of(s, e)?;
-            placement(s.ln, functions::play_name(n, &v.v()))?;
+            let v = eval(s, e)?;
+            at_line(s.ln, functions::add_named(n, &v.v()))?;
         }
         Stmt::Declare(v) => {
             for (k, s) in v {
                 let x = match s {
-                    Some(s) => value_of(s, e)?,
+                    Some(s) => eval(s, e)?,
                     None => J::Undef,
                 };
-                placement(s.as_ref().map_or(0, |s| s.ln), destructure(k, x, e))?
+                at_line(s.as_ref().map_or(0, |s| s.ln), destructure(k, x, e))?
             }
         }
         Stmt::Return(s) => {
             return Ok(Repeat(match s {
-                Some(s) => value_of(s, e)?,
+                Some(s) => eval(s, e)?,
                 None => J::Undef,
             }));
         }
         Stmt::Break => return Ok(Break),
         Stmt::Next1 => return Ok(Continue),
         Stmt::Throw(s) => {
-            let v = value_of(s, e)?;
-            return placement(s.ln, throw_value(v));
+            let v = eval(s, e)?;
+            return at_line(s.ln, throw_value(v));
         }
         Stmt::If(c, a, z) => {
-            let c = value_of(c, e)?.truthy();
+            let c = eval(c, e)?.truthy();
             return stmt(if c { a } else { z }, e);
         }
         Stmt::Box1(v, s) => {
@@ -748,7 +748,7 @@ pub fn stmt(b: &Stmt, e: &mut Vec<J>) -> R<Flow> {
                     break;
                 }
                 if let Some(c) = &f.cond
-                    && !value_of(c, e)?.truthy()
+                    && !eval(c, e)?.truthy()
                 {
                     break;
                 }
@@ -758,11 +758,11 @@ pub fn stmt(b: &Stmt, e: &mut Vec<J>) -> R<Flow> {
                     _ => {}
                 }
                 for b in f.curve_of.iter().filter(|b| b.object.get()) {
-                    let v = read_in(b, e)?;
+                    let v = read_slot(b, e)?;
                     e[b.i] = J::Box1(Rc::new(RefCell::new(v)))
                 }
                 if let Some(t) = &f.step_expr {
-                    value_of(t, e)?;
+                    eval(t, e)?;
                 }
             }
         }
@@ -772,17 +772,17 @@ pub fn stmt(b: &Stmt, e: &mut Vec<J>) -> R<Flow> {
                 Repeat(v) => return Ok(Repeat(v)),
                 _ => {}
             }
-            if !value_of(c, e)?.truthy() {
+            if !eval(c, e)?.truthy() {
                 break;
             }
         },
         Stmt::Of(f, inner) => {
             let (k, s, b, curve_of) = &**f;
-            let v = value_of(s, e)?;
-            let l = if *inner { placement(s.ln, names(&v))?.into_iter().map(J::Str).collect() } else { placement(s.ln, arranged(&v))? };
+            let v = eval(s, e)?;
+            let l = if *inner { at_line(s.ln, names(&v))?.into_iter().map(J::Str).collect() } else { at_line(s.ln, iterate(&v))? };
             for x in l {
                 fresh_scope(curve_of, e);
-                placement(s.ln, destructure(k, x, e))?;
+                at_line(s.ln, destructure(k, x, e))?;
                 match stmt(b, e)? {
                     Break => break,
                     Repeat(v) => return Ok(Repeat(v)),
@@ -814,13 +814,13 @@ pub fn stmt(b: &Stmt, e: &mut Vec<J>) -> R<Flow> {
     Ok(Next1)
 }
 /// Things that can be iterated
-pub fn arranged(v: &J) -> R<Vec<J>> {
+pub fn iterate(v: &J) -> R<Vec<J>> {
     Ok(match v {
         J::Arr(a) => a.borrow().clone(),
         J::TypedArray(t) => t.vec().into_iter().map(J::Num).collect(),
         J::Str(s) => s.chars().map(|c| J::Str(c.encode_utf8(&mut [0; 4]).into())).collect(),
         J::Obj(o) if let Inner::JsMap(m, set) = &o.n => {
-            m.borrow().program().into_iter().map(|(k, v)| if *set { k } else { arr(vec![k, v]) }).collect()
+            m.borrow().entries().into_iter().map(|(k, v)| if *set { k } else { arr(vec![k, v]) }).collect()
         }
         v => return throw(&format!("{} is not iterable (use an array)", v.text())),
     })
@@ -835,11 +835,11 @@ fn names(v: &J) -> R<Vec<Rc<str>>> {
     })
 }
 // ---------- expressions ----------
-fn sequence(v: &Args, e: &mut Vec<J>) -> R<Vec<J>> {
+fn eval_args(v: &Args, e: &mut Vec<J>) -> R<Vec<J>> {
     let mut o = Vec::with_capacity(v.len());
     for (s, x) in v {
-        let q = value_of(x, e)?;
-        if *s { o.extend(placement(x.ln, arranged(&q))?) } else { o.push(q) }
+        let q = eval(x, e)?;
+        if *s { o.extend(at_line(x.ln, iterate(&q))?) } else { o.push(q) }
     }
     Ok(o)
 }
@@ -864,26 +864,26 @@ pub fn arith(k: &str, a: &J, b: &J) -> R<J> {
         }),
         "in" => J::Bool(match b {
             J::Obj(o) => o.p.borrow().get(&a.text()).is_some(),
-            J::Arr(v) => a.number_of()? < v.borrow().len() as f64,
+            J::Arr(v) => a.num()? < v.borrow().len() as f64,
             _ => return throw("in needs an object on the right"),
         }),
         "instanceof" => {
             let J::Obj(o) = b else { return Err(format!("instanceof does not work with {}", b.text())) };
             let Inner::Construct(n) = &o.n else { return Err("instanceof needs a constructor on the right".into()) };
             J::Bool(
-                pat_kind(a) == &**n
+                constructor_name(a) == &**n
                     || &**n == "Object" && matches!(a, J::Obj(_) | J::Arr(_) | J::TypedArray(_))
                     || &**n == "Function" && a.callable(),
             )
         }
         k => {
             let g = |r: R<f64>| r.map_err(|_| format!("cannot compute {} {k} {} (for patterns, use .add or .mul)", a.text(), b.text()));
-            calc(k, g(a.number_of())?, g(b.number_of())?)
+            calc(k, g(a.num())?, g(b.num())?)
         }
     })
 }
 /// The name of the constructor (for instanceof)
-fn pat_kind(a: &J) -> &'static str {
+fn constructor_name(a: &J) -> &'static str {
     match a {
         J::Arr(_) => "Array",
         J::TypedArray(t) => KINDS.iter().find(|x| x.1 == t.s).unwrap().0,
@@ -902,7 +902,7 @@ fn pat_kind(a: &J) -> &'static str {
             Inner::Hap(_) => "Hap",
             Inner::Span(_) => "TimeSpan",
             Inner::Re(..) => "RegExp",
-            Inner::AudioObj(m) => m.pat_kind(),
+            Inner::AudioObj(m) => m.kind(),
             _ => "Object",
         },
         _ => "",
@@ -969,22 +969,22 @@ pub fn math(f: NumLit, a: &[f64]) -> f64 {
         }),
     }
 }
-pub fn value_of(s: &ExprNode, e: &mut Vec<J>) -> R<J> {
+pub fn eval(s: &ExprNode, e: &mut Vec<J>) -> R<J> {
     let ln = s.ln;
     Ok(match &s.k {
         K::Num(x) => J::Num(*x),
         K::Str(x) => J::Str(x.clone()),
         K::Mini(p) => J::V(p.clone()),
         K::Constant(v) => v.clone(),
-        K::Re(a, b) => object(Inner::Re(placement(ln, regex::Re::new(a, b))?, format!("/{a}/{b}")), []),
-        K::Name(r) => placement(
+        K::Re(a, b) => object(Inner::Re(at_line(ln, regex::Re::new(a, b))?, format!("/{a}/{b}")), []),
+        K::Name(r) => at_line(
             ln,
             match r.b.get() {
-                Some(b) => read_in(b, e),
+                Some(b) => read_slot(b, e),
                 None => outer(&r.name),
             },
         )?,
-        K::List(v) => arr(sequence(v, e)?),
+        K::List(v) => arr(eval_args(v, e)?),
         K::Obj(v) => {
             let mut h = FnSpec::default();
             for (k, x) in v {
@@ -992,12 +992,12 @@ pub fn value_of(s: &ExprNode, e: &mut Vec<J>) -> R<J> {
                     Some(k) => {
                         let k: Rc<str> = match &k.k {
                             K::Str(s) => s.clone(),
-                            _ => value_of(k, e)?.text().into(),
+                            _ => eval(k, e)?.text().into(),
                         };
-                        let q = value_of(x, e)?;
+                        let q = eval(x, e)?;
                         h.insert(k, q)
                     }
-                    None => match value_of(x, e)? {
+                    None => match eval(x, e)? {
                         J::Obj(o) => {
                             for (k, v) in o.p.borrow().iter() {
                                 h.insert(k, v)
@@ -1026,93 +1026,93 @@ pub fn value_of(s: &ExprNode, e: &mut Vec<J>) -> R<J> {
                 .collect(),
         })),
         K::Math(f, a) => {
-            let v = sequence(a, e)?;
+            let v = eval_args(a, e)?;
             if let (NumLit::Call1(f), [J::Num(x)]) = (f, &v[..]) {
                 return Ok(J::Num(f(*x)));
             }
-            J::Num(math(*f, &v.iter().map(|x| x.number_of()).collect::<R<Vec<_>>>().or_else(|e| placement(ln, Err(e)))?))
+            J::Num(math(*f, &v.iter().map(|x| x.num()).collect::<R<Vec<_>>>().or_else(|e| at_line(ln, Err(e)))?))
         }
         K::Call(f, a, optional) => {
             let (x, n, q) = match &f.k {
                 K::Member(x, n, q) => (x, n.clone(), q),
                 K::Key(x, k, q) => {
-                    let o = value_of(x, e)?;
+                    let o = eval(x, e)?;
                     if *q && o.absent() {
                         return Err(OPT_CHAIN.into());
                     }
-                    let k = value_of(k, e)?;
-                    let a = sequence(a, e)?;
+                    let k = eval(k, e)?;
+                    let a = eval_args(a, e)?;
                     if let J::Str(n) = &k {
-                        return placement(ln, method(&o, n, &a));
+                        return at_line(ln, method(&o, n, &a));
                     }
-                    let g = placement(ln, get_key(&o, &k))?;
-                    return placement(ln, call(&g, &a));
+                    let g = at_line(ln, get_key(&o, &k))?;
+                    return at_line(ln, call(&g, &a));
                 }
                 _ => {
-                    let g = value_of(f, e)?;
+                    let g = eval(f, e)?;
                     if *optional && g.absent() {
                         return Err(OPT_CHAIN.into());
                     }
-                    let a = sequence(a, e)?;
-                    return placement(ln, call(&g, &a));
+                    let a = eval_args(a, e)?;
+                    return at_line(ln, call(&g, &a));
                 }
             };
-            let x = match value_of(x, e) {
+            let x = match eval(x, e) {
                 Err(m) if &*n == "catch" => {
                     let v = catch(m)?;
-                    let a = sequence(a, e)?;
-                    return placement(ln, call(&exists(&a, 0), &[v]));
+                    let a = eval_args(a, e)?;
+                    return at_line(ln, call(&arg(&a, 0), &[v]));
                 }
                 x => x?,
             };
             if *q && x.absent() {
                 return Err(OPT_CHAIN.into());
             }
-            if *optional && fetch(&x, &n)?.absent() {
+            if *optional && get_prop(&x, &n)?.absent() {
                 return Err(OPT_CHAIN.into());
             }
-            let a = sequence(a, e)?;
-            placement(f.ln, method(&x, &n, &a))?
+            let a = eval_args(a, e)?;
+            at_line(f.ln, method(&x, &n, &a))?
         }
         K::New(f, a) => {
-            let g = value_of(f, e)?;
-            let a = sequence(a, e)?;
+            let g = eval(f, e)?;
+            let a = eval_args(a, e)?;
             match &g {
-                J::Obj(o) if let Inner::Construct(n) = &o.n => placement(ln, construct(n, &a))?,
+                J::Obj(o) if let Inner::Construct(n) = &o.n => at_line(ln, construct(n, &a))?,
                 _ => return Err(format!("line {ln}: {} cannot be created with new", g.text())),
             }
         }
         K::Member(x, n, q) => {
-            let x = value_of(x, e)?;
+            let x = eval(x, e)?;
             if *q && x.absent() {
                 return Err(OPT_CHAIN.into());
             }
-            placement(ln, fetch(&x, n))?
+            at_line(ln, get_prop(&x, n))?
         }
         K::Key(x, k, q) => {
-            let x = value_of(x, e)?;
+            let x = eval(x, e)?;
             if *q && x.absent() {
                 return Err(OPT_CHAIN.into());
             }
-            let k = value_of(k, e)?;
-            placement(ln, get_key(&x, &k))?
+            let k = eval(k, e)?;
+            at_line(ln, get_key(&x, &k))?
         }
-        K::Chain(x) => match value_of(x, e) {
+        K::Chain(x) => match eval(x, e) {
             Err(m) if m == OPT_CHAIN => J::Undef,
             r => r?,
         },
         K::Seq(a, b) => {
-            value_of(a, e)?;
-            value_of(b, e)?
+            eval(a, e)?;
+            eval(b, e)?
         }
         K::Ternary(c, a, b) => {
-            let c = value_of(c, e)?.truthy();
-            value_of(if c { a } else { b }, e)?
+            let c = eval(c, e)?.truthy();
+            eval(if c { a } else { b }, e)?
         }
         K::SubF(k, x) => match *k {
-            "!" => J::Bool(!value_of(x, e)?.truthy()),
+            "!" => J::Bool(!eval(x, e)?.truthy()),
             "void" => {
-                value_of(x, e)?;
+                eval(x, e)?;
                 J::Undef
             }
             "typeof" => {
@@ -1121,7 +1121,7 @@ pub fn value_of(s: &ExprNode, e: &mut Vec<J>) -> R<J> {
                 {
                     outer(&r.name).unwrap_or(J::Undef)
                 } else {
-                    value_of(x, e)?
+                    eval(x, e)?
                 };
                 J::str(match &v {
                     J::Undef => "undefined",
@@ -1134,8 +1134,8 @@ pub fn value_of(s: &ExprNode, e: &mut Vec<J>) -> R<J> {
             }
             "delete" => {
                 let (o, k) = match &x.k {
-                    K::Member(x, n, _) => (value_of(x, e)?, J::Str(n.clone())),
-                    K::Key(x, k, _) => (value_of(x, e)?, value_of(k, e)?),
+                    K::Member(x, n, _) => (eval(x, e)?, J::Str(n.clone())),
+                    K::Key(x, k, _) => (eval(x, e)?, eval(k, e)?),
                     _ => return Err(format!("line {ln}: delete only works on object properties")),
                 };
                 if let J::Obj(o) = o {
@@ -1144,7 +1144,7 @@ pub fn value_of(s: &ExprNode, e: &mut Vec<J>) -> R<J> {
                 J::Bool(true)
             }
             k => {
-                let n = placement(ln, value_of(x, e)?.number_of())?;
+                let n = at_line(ln, eval(x, e)?.num())?;
                 J::Num(match k {
                     "-" => -n,
                     "~" => !i32w(n) as f64,
@@ -1153,25 +1153,25 @@ pub fn value_of(s: &ExprNode, e: &mut Vec<J>) -> R<J> {
             }
         },
         K::Binary(k, a, b) => {
-            let a = value_of(a, e)?;
+            let a = eval(a, e)?;
             match *k {
-                "&&" => return if a.truthy() { value_of(b, e) } else { Ok(a) },
-                "||" => return if a.truthy() { Ok(a) } else { value_of(b, e) },
-                "??" => return if a.absent() { value_of(b, e) } else { Ok(a) },
+                "&&" => return if a.truthy() { eval(b, e) } else { Ok(a) },
+                "||" => return if a.truthy() { Ok(a) } else { eval(b, e) },
+                "??" => return if a.absent() { eval(b, e) } else { Ok(a) },
                 _ => {}
             }
-            let b = value_of(b, e)?;
-            placement(ln, arith(k, &a, &b))?
+            let b = eval(b, e)?;
+            at_line(ln, arith(k, &a, &b))?
         }
-        K::DrawCurve(k, a, b) => write_out(k, a, e, &|_, e| value_of(b, e), ln)?.1,
+        K::DrawCurve(k, a, b) => assign(k, a, e, &|_, e| eval(b, e), ln)?.1,
         K::IncDec(d, before, a) => {
-            let r = write_out("+", a, e, &|_, _| Ok(J::Num(*d)), ln)?;
-            if *before { r.1 } else { J::Num(r.0.number_of()?) }
+            let r = assign("+", a, e, &|_, _| Ok(J::Num(*d)), ln)?;
+            if *before { r.1 } else { J::Num(r.0.num()?) }
         }
     })
 }
 /// Assigns. Returns (old value, new value)
-fn write_out(k: &str, a: &ExprNode, e: &mut Vec<J>, b: &dyn Fn(&J, &mut Vec<J>) -> R<J>, ln: usize) -> R<(J, J)> {
+fn assign(k: &str, a: &ExprNode, e: &mut Vec<J>, b: &dyn Fn(&J, &mut Vec<J>) -> R<J>, ln: usize) -> R<(J, J)> {
     let increment = |before: J, e: &mut Vec<J>| -> R<Option<(J, J)>> {
         Ok(Some(match k {
             "" => {
@@ -1188,7 +1188,7 @@ fn write_out(k: &str, a: &ExprNode, e: &mut Vec<J>, b: &dyn Fn(&J, &mut Vec<J>) 
             k => {
                 let v = b(&before, e)?;
                 let before = if let J::Bool(b) = before { J::Num(b as u8 as f64) } else { before };
-                let v = placement(ln, arith(k, &before, &v))?;
+                let v = at_line(ln, arith(k, &before, &v))?;
                 (before, v)
             }
         }))
@@ -1199,8 +1199,8 @@ fn write_out(k: &str, a: &ExprNode, e: &mut Vec<J>, b: &dyn Fn(&J, &mut Vec<J>) 
                 J::Undef
             } else {
                 match r.b.get() {
-                    Some(b) => read_in(b, e)?,
-                    None => placement(ln, outer(&r.name))?,
+                    Some(b) => read_slot(b, e)?,
+                    None => at_line(ln, outer(&r.name))?,
                 }
             };
             let Some(v) = increment(before.clone(), e)? else { return Ok((before.clone(), before)) };
@@ -1212,27 +1212,27 @@ fn write_out(k: &str, a: &ExprNode, e: &mut Vec<J>, b: &dyn Fn(&J, &mut Vec<J>) 
         }
         K::List(l) => {
             let v = b(&J::Undef, e)?;
-            for (i, x) in placement(ln, arranged(&v))?.into_iter().chain(std::iter::repeat(J::Undef)).take(l.len()).enumerate() {
-                write_out("", &l[i].1, e, &|_, _| Ok(x.clone()), ln)?;
+            for (i, x) in at_line(ln, iterate(&v))?.into_iter().chain(std::iter::repeat(J::Undef)).take(l.len()).enumerate() {
+                assign("", &l[i].1, e, &|_, _| Ok(x.clone()), ln)?;
             }
             Ok((J::Undef, v))
         }
         K::Member(x, _, _) | K::Key(x, _, _) => {
-            let x = value_of(x, e)?;
+            let x = eval(x, e)?;
             let n = match &a.k {
                 K::Member(_, n, _) => J::Str(n.clone()),
-                K::Key(_, n, _) => value_of(n, e)?,
+                K::Key(_, n, _) => eval(n, e)?,
                 _ => J::Undef,
             };
-            let before = if k.is_empty() { J::Undef } else { placement(ln, get_key(&x, &n))? };
+            let before = if k.is_empty() { J::Undef } else { at_line(ln, get_key(&x, &n))? };
             let Some(v) = increment(before.clone(), e)? else { return Ok((before.clone(), before)) };
-            placement(ln, put(&x, &n, v.1.clone()))?;
+            at_line(ln, set_key(&x, &n, v.1.clone()))?;
             Ok(v)
         }
         _ => Err(format!("line {ln}: this cannot be assigned to")),
     }
 }
-pub fn put(x: &J, k: &J, v: J) -> R<()> {
+pub fn set_key(x: &J, k: &J, v: J) -> R<()> {
     match (x, k) {
         (J::Arr(a), J::Num(i)) if *i >= 0.0 && i.fract() == 0.0 => {
             let i = *i as usize;
@@ -1245,20 +1245,20 @@ pub fn put(x: &J, k: &J, v: J) -> R<()> {
             }
             a[i] = v
         }
-        (J::Arr(a), J::Str(s)) if &**s == "length" => a.borrow_mut().resize(v.number_of()? as usize, J::Undef),
+        (J::Arr(a), J::Str(s)) if &**s == "length" => a.borrow_mut().resize(v.num()? as usize, J::Undef),
         (J::TypedArray(t), J::Num(i)) => {
-            let x = v.number_of()?;
+            let x = v.num()?;
             if *i >= 0.0 && i.fract() == 0.0 {
                 t.set(*i as usize, x)
             }
         }
         (J::Obj(o), k) => {
             if let Inner::AudioObj(m) = &o.n {
-                m.put(&k.text(), &v)?
+                m.set(&k.text(), &v)?
             }
             o.p.borrow_mut().insert(if let J::Str(s) = k { s.clone() } else { k.text().into() }, v)
         }
-        (J::Arr(_) | J::TypedArray(_), J::Str(k)) if let Some(i) = parse_num(k) => return put(x, &J::Num(i), v),
+        (J::Arr(_) | J::TypedArray(_), J::Str(k)) if let Some(i) = parse_num(k) => return set_key(x, &J::Num(i), v),
         (J::TypedArray(_), _) => {}
         (J::Arr(_), J::Num(i)) => return Err(format!("cannot write to array index {}", num_text(*i))),
         (J::Func(_) | J::Arr(_), _) => {
@@ -1293,7 +1293,7 @@ pub fn get_key(x: &J, k: &J) -> R<J> {
     {
         return get_key(x, &J::Num(i));
     }
-    fetch(x, &n)
+    get_prop(x, &n)
 }
 fn frac_js(b: Frac) -> J {
     J::Num(b.f())
@@ -1302,7 +1302,7 @@ pub fn span_js(h: Span) -> J {
     object(Inner::Span(h), [])
 }
 /// Gets a property by name. undefined if it is missing
-pub fn fetch(x: &J, n: &str) -> R<J> {
+pub fn get_prop(x: &J, n: &str) -> R<J> {
     Ok(match x {
         J::Undef | J::Null => return throw(&format!("{} has no .{n}", x.text())),
         J::Arr(a) if n == "length" => J::Num(a.borrow().len() as f64),
@@ -1316,7 +1316,7 @@ pub fn fetch(x: &J, n: &str) -> R<J> {
             _ => J::Undef,
         },
         J::V(v) => match &**v {
-            V::Pat(p) => J::from_val(&functions::inner(p, n).ok_or_else(|| format!("a pattern has no .{n}"))?),
+            V::Pat(p) => J::from_val(&functions::property(p, n).ok_or_else(|| format!("a pattern has no .{n}"))?),
             _ if n == "length" => J::Num(0.0),
             v => return Err(format!("{} has no .{n}", v.text())),
         },
@@ -1345,7 +1345,7 @@ pub fn fetch(x: &J, n: &str) -> R<J> {
                         v.push(span_js((a, b)))
                     }
                     while a < b {
-                        let t = (a.floor_time() + ONE).min(b);
+                        let t = (a.floor() + ONE).min(b);
                         v.push(span_js((a, t)));
                         a = t
                     }
@@ -1356,12 +1356,12 @@ pub fn fetch(x: &J, n: &str) -> R<J> {
                 (Inner::Hap(h), "value") => J::from_val(&h.v),
                 (Inner::Hap(h), "context") => h.tags.clone().map_or(obj([]), |f| J::from_val(&V::Obj(f))),
                 (Inner::Hap(h), "duration") => h.whole.map_or(J::Undef, |w| frac_js(w.1 - w.0)),
-                (Inner::AudioObj(m), n) => m.fetch(n)?,
+                (Inner::AudioObj(m), n) => m.get(n)?,
                 _ => J::Undef,
             }
         }
         J::Func(f) if n == "length" => J::Num(f.d.params.len() as f64),
-        J::Outer(m) => return fetch(&outer(m)?, n),
+        J::Outer(m) => return get_prop(&outer(m)?, n),
         _ => J::Undef,
     })
 }
@@ -1379,17 +1379,17 @@ fn bytes(x: &J) -> R<Vec<u8>> {
         _ => return Err("cannot convert this to bytes".into()),
     })
 }
-fn seed_of(x: &J) -> R<Span> {
+fn to_span(x: &J) -> R<Span> {
     if let J::Obj(o) = x
         && let Inner::Span(h) = &o.n
     {
         return Ok(*h);
     }
-    let g = |n: &str| -> R<Frac> { frac(&fetch(x, n)?.v()) };
+    let g = |n: &str| -> R<Frac> { frac(&get_prop(x, n)?.v()) };
     Ok((g("begin")?, g("end")?))
 }
 fn haps(v: &J) -> R<Vec<Hap>> {
-    arranged(v)?
+    iterate(v)?
         .iter()
         .map(|h| {
             if let J::Obj(o) = h
@@ -1397,11 +1397,11 @@ fn haps(v: &J) -> R<Vec<Hap>> {
             {
                 Ok(h.clone())
             } else {
-                let w = fetch(h, "whole")?;
+                let w = get_prop(h, "whole")?;
                 Ok(Hap {
-                    whole: if w.absent() { None } else { Some(seed_of(&w)?) },
-                    part: seed_of(&fetch(h, "part")?)?,
-                    v: fetch(h, "value")?.v(),
+                    whole: if w.absent() { None } else { Some(to_span(&w)?) },
+                    part: to_span(&get_prop(h, "part")?)?,
+                    v: get_prop(h, "value")?.v(),
                     tags: None,
                 })
             }
@@ -1438,24 +1438,24 @@ pub fn construct(n: &str, a: &[J]) -> R<J> {
     Ok(match n {
         "ArrayBuffer" => object(Inner::Buf(Rc::new(Buf::new(num_arg(a, 0, 0.0)? as usize))), []),
         "DataView" => {
-            let J::Obj(o) = exists(a, 0) else { return throw("DataView needs an ArrayBuffer") };
+            let J::Obj(o) = arg(a, 0) else { return throw("DataView needs an ArrayBuffer") };
             let Inner::Buf(b) = &o.n else { return throw("DataView needs an ArrayBuffer") };
             let at = num_arg(a, 1, 0.0)? as usize;
             object(Inner::View(b.clone(), at, num_arg(a, 2, (b.n - at.min(b.n)) as f64)? as usize), [])
         }
         "Blob" => {
             let mut v = vec![];
-            for x in arranged(&exists(a, 0))? {
+            for x in iterate(&arg(a, 0))? {
                 v.extend(bytes(&x)?)
             }
-            let t = if let Some(o) = a.get(1) { fetch(o, "type")? } else { J::str("") };
+            let t = if let Some(o) = a.get(1) { get_prop(o, "type")? } else { J::str("") };
             object(Inner::Blob(Rc::new(v)), [("type", t)])
         }
         "Map" | "WeakMap" | "Set" | "WeakSet" => {
             let set = n.ends_with("Set");
             let mut m = JsMap::default();
-            if !exists(a, 0).absent() {
-                for x in arranged(&a[0])? {
+            if !arg(a, 0).absent() {
+                for x in iterate(&a[0])? {
                     if set { m.set(x, J::Undef) } else { m.set(get_key(&x, &J::Num(0.0))?, get_key(&x, &J::Num(1.0))?) }
                 }
             }
@@ -1463,7 +1463,7 @@ pub fn construct(n: &str, a: &[J]) -> R<J> {
         }
         "Error" | "TypeError" | "RangeError" => {
             let o = make_error(&a.first().map_or(String::new(), |x| x.text()));
-            put(&o, &J::str("name"), J::str(n))?;
+            set_key(&o, &J::str("name"), J::str(n))?;
             o
         }
         "Object" => a.first().cloned().unwrap_or(obj([])),
@@ -1476,7 +1476,7 @@ pub fn construct(n: &str, a: &[J]) -> R<J> {
         }
         "RegExp" => {
             let (p, f) = (
-                match &exists(a, 0) {
+                match &arg(a, 0) {
                     J::Obj(o) if let Inner::Re(_, s) = &o.n => s[1..s.rfind('/').unwrap()].to_string(),
                     x => x.text(),
                 },
@@ -1488,34 +1488,34 @@ pub fn construct(n: &str, a: &[J]) -> R<J> {
             let with_result = Rc::new(RefCell::new(J::Undef));
             let k = with_result.clone();
             call(
-                &exists(a, 0),
+                &arg(a, 0),
                 &[
                     native(move |a| {
-                        k.replace(exists(a, 0));
+                        k.replace(arg(a, 0));
                         Ok(J::Undef)
                     }),
-                    native(|a| throw_value(exists(a, 0))),
+                    native(|a| throw_value(arg(a, 0))),
                 ],
             )?;
 
             with_result.borrow().clone()
         }
         "Date" => object(Inner::Plain, [("getTime", native(|_| Ok(J::Num(0.0))))]),
-        "TimeSpan" => span_js((frac(&exists(a, 0).v())?, frac(&exists(a, 1).v())?)),
+        "TimeSpan" => span_js((frac(&arg(a, 0).v())?, frac(&arg(a, 1).v())?)),
         "Hap" => {
-            let w = exists(a, 0);
+            let w = arg(a, 0);
             hap_j(Hap {
-                whole: if w.absent() { None } else { Some(seed_of(&w)?) },
-                part: seed_of(&exists(a, 1))?,
-                v: exists(a, 2).v(),
-                tags: match exists(a, 3).v() {
+                whole: if w.absent() { None } else { Some(to_span(&w)?) },
+                part: to_span(&arg(a, 1))?,
+                v: arg(a, 2).v(),
+                tags: match arg(a, 3).v() {
                     V::Obj(o) if o.len() > 0 => Some(o),
                     _ => None,
                 },
             })
         }
         "Pattern" => {
-            let f = exists(a, 0);
+            let f = arg(a, 0);
             J::V(Rc::new(V::Pat(
                 Pat::new(move |s| {
                     call(&f, &[obj([("span", span_js(s)), ("controls", obj([]))])]).and_then(|v| haps(&v)).unwrap_or_else(|e| {
@@ -1523,7 +1523,7 @@ pub fn construct(n: &str, a: &[J]) -> R<J> {
                         vec![]
                     })
                 })
-                .with_steps(a.get(1).and_then(|x| if let J::Num(x) = x { Some(Frac::from_val(*x)) } else { None })),
+                .with_steps(a.get(1).and_then(|x| if let J::Num(x) = x { Some(Frac::from_f64(*x)) } else { None })),
             )))
         }
         "OfflineAudioContext" | "AudioContext" => webaudio::construct(n, a)?,
@@ -1535,15 +1535,15 @@ fn listed(x: &J) -> R<Vec<J>> {
     if let J::Obj(o) = x
         && matches!(o.n, Inner::Plain)
     {
-        let n = fetch(x, "length")?.number_of()?;
-        return (0..if n > 0.0 { n as usize } else { 0 }).map(|i| fetch(x, &i.to_string())).collect::<R<_>>();
+        let n = get_prop(x, "length")?.num()?;
+        return (0..if n > 0.0 { n as usize } else { 0 }).map(|i| get_prop(x, &i.to_string())).collect::<R<_>>();
     }
-    arranged(x)
+    iterate(x)
 }
 fn typed_from(s: Kind, v: &[J]) -> R<J> {
     let t = TypedArray::new(s, v.len());
     for (i, x) in v.iter().enumerate() {
-        t.set(i, x.number_of()?)
+        t.set(i, x.num()?)
     }
     Ok(J::TypedArray(Rc::new(t)))
 }
@@ -1568,19 +1568,19 @@ fn global_fn(n: &str) -> Option<J> {
                 (
                     "from",
                     native(move |a| {
-                        let x = exists(a, 0);
-                        let f = exists(a, 1);
+                        let x = arg(a, 0);
+                        let f = arg(a, 1);
                         if f.absent() {
                             return typed_from(s, &listed(&x)?);
                         }
                         if let J::Obj(o) = &x
                             && matches!(o.n, Inner::Plain)
                         {
-                            let k = fetch(&x, "length")?.number_of()?.max(0.0) as usize;
+                            let k = get_prop(&x, "length")?.num()?.max(0.0) as usize;
                             let t = TypedArray::new(s, k);
                             let mut f = fastvm::CallSpec::new(&f, 2);
                             for i in 0..k {
-                                t.set(i, f.number_of(&[J::Undef, J::Num(i as f64)])?)
+                                t.set(i, f.call_number(&[J::Undef, J::Num(i as f64)])?)
                             }
                             return Ok(J::TypedArray(Rc::new(t)));
                         }
@@ -1588,7 +1588,7 @@ fn global_fn(n: &str) -> Option<J> {
                         let t = TypedArray::new(s, v.len());
                         let mut f = fastvm::CallSpec::new(&f, 2);
                         for (i, x) in v.into_iter().enumerate() {
-                            t.set(i, f.number_of(&[x, J::Num(i as f64)])?)
+                            t.set(i, f.call_number(&[x, J::Num(i as f64)])?)
                         }
                         Ok(J::TypedArray(Rc::new(t)))
                     }),
@@ -1600,7 +1600,7 @@ fn global_fn(n: &str) -> Option<J> {
         Ok(match x {
             J::Obj(o) => o.p.borrow().iter(),
             J::Arr(_) | J::TypedArray(_) | J::Str(_) => {
-                arranged(x)?.into_iter().enumerate().map(|(i, v)| (i.to_string().into(), v)).collect()
+                iterate(x)?.into_iter().enumerate().map(|(i, v)| (i.to_string().into(), v)).collect()
             }
             J::Undef | J::Null => return throw("Object.… needs an object"),
             _ => vec![],
@@ -1611,15 +1611,15 @@ fn global_fn(n: &str) -> Option<J> {
         "Object" => t(
             n,
             vec![
-                ("keys", native(|a| Ok(arr(kv(&exists(a, 0))?.into_iter().map(|x| J::Str(x.0)).collect())))),
-                ("values", native(|a| Ok(arr(kv(&exists(a, 0))?.into_iter().map(|x| x.1).collect())))),
-                ("entries", native(|a| Ok(arr(kv(&exists(a, 0))?.into_iter().map(|x| arr(vec![J::Str(x.0), x.1])).collect())))),
+                ("keys", native(|a| Ok(arr(kv(&arg(a, 0))?.into_iter().map(|x| J::Str(x.0)).collect())))),
+                ("values", native(|a| Ok(arr(kv(&arg(a, 0))?.into_iter().map(|x| x.1).collect())))),
+                ("entries", native(|a| Ok(arr(kv(&arg(a, 0))?.into_iter().map(|x| arr(vec![J::Str(x.0), x.1])).collect())))),
                 (
                     "fromEntries",
                     native(|a| {
                         let o = obj([]);
-                        for x in arranged(&exists(a, 0))? {
-                            put(&o, &J::Str(get_key(&x, &J::Num(0.0))?.text().into()), get_key(&x, &J::Num(1.0))?)?
+                        for x in iterate(&arg(a, 0))? {
+                            set_key(&o, &J::Str(get_key(&x, &J::Num(0.0))?.text().into()), get_key(&x, &J::Num(1.0))?)?
                         }
                         Ok(o)
                     }),
@@ -1627,31 +1627,31 @@ fn global_fn(n: &str) -> Option<J> {
                 (
                     "assign",
                     native(|a| {
-                        let o = exists(a, 0);
+                        let o = arg(a, 0);
                         for x in a.iter().skip(1).filter(|x| !x.absent()) {
                             for (k, v) in kv(x)? {
-                                put(&o, &J::Str(k), v)?
+                                set_key(&o, &J::Str(k), v)?
                             }
                         }
                         Ok(o)
                     }),
                 ),
-                ("freeze", native(|a| Ok(exists(a, 0)))),
+                ("freeze", native(|a| Ok(arg(a, 0)))),
                 ("create", native(|_| Ok(obj([])))),
-                ("hasOwn", native(|a| arith("in", &exists(a, 1), &exists(a, 0)))),
-                ("is", native(|a| Ok(J::Bool(hash_key(&exists(a, 0)) == hash_key(&exists(a, 1)))))),
+                ("hasOwn", native(|a| arith("in", &arg(a, 1), &arg(a, 0)))),
+                ("is", native(|a| Ok(J::Bool(map_key(&arg(a, 0)) == map_key(&arg(a, 1)))))),
             ],
         ),
         "Array" => t(
             n,
             vec![
-                ("isArray", native(|a| Ok(J::Bool(matches!(exists(a, 0), J::Arr(_)))))),
+                ("isArray", native(|a| Ok(J::Bool(matches!(arg(a, 0), J::Arr(_)))))),
                 ("of", native(|a| Ok(arr(a.to_vec())))),
                 (
                     "from",
                     native(|a| {
-                        let v = listed(&exists(a, 0))?;
-                        let f = exists(a, 1);
+                        let v = listed(&arg(a, 0))?;
+                        let f = arg(a, 1);
                         if f.absent() {
                             return Ok(arr(v));
                         }
@@ -1664,19 +1664,16 @@ fn global_fn(n: &str) -> Option<J> {
         "Promise" => t(
             n,
             vec![
-                ("all", native(|a| Ok(arr(arranged(&exists(a, 0))?)))),
+                ("all", native(|a| Ok(arr(iterate(&arg(a, 0))?)))),
                 (
                     "allSettled",
                     native(|a| {
-                        Ok(arr(arranged(&exists(a, 0))?
-                            .into_iter()
-                            .map(|v| obj([("status", J::str("fulfilled")), ("value", v)]))
-                            .collect()))
+                        Ok(arr(iterate(&arg(a, 0))?.into_iter().map(|v| obj([("status", J::str("fulfilled")), ("value", v)])).collect()))
                     }),
                 ),
-                ("race", native(|a| get_key(&exists(a, 0), &J::Num(0.0)))),
-                ("resolve", native(|a| Ok(exists(a, 0)))),
-                ("reject", native(|a| throw_value(exists(a, 0)))),
+                ("race", native(|a| get_key(&arg(a, 0), &J::Num(0.0)))),
+                ("resolve", native(|a| Ok(arg(a, 0)))),
+                ("reject", native(|a| throw_value(arg(a, 0)))),
             ],
         ),
         "ArrayBuffer"
@@ -1705,21 +1702,19 @@ fn global_fn(n: &str) -> Option<J> {
                 (
                     "fromCharCode",
                     native(|a| {
-                        Ok(J::Str(
-                            a.iter().map(|x| Ok(char::from_u32(x.number_of()? as u32).unwrap_or('?'))).collect::<R<String>>()?.into(),
-                        ))
+                        Ok(J::Str(a.iter().map(|x| Ok(char::from_u32(x.num()? as u32).unwrap_or('?'))).collect::<R<String>>()?.into()))
                     }),
                 ),
             ],
         ),
         "Number" => {
             let o = J::from_val(&functions::name(n)?);
-            put(
+            set_key(
                 &o,
                 &J::str("()"),
                 native(|a| {
                     Ok(J::Num(match a.first() {
-                        Some(x) => x.number_of()?,
+                        Some(x) => x.num()?,
                         None => 0.0,
                     }))
                 }),
@@ -1731,35 +1726,35 @@ fn global_fn(n: &str) -> Option<J> {
             (
                 "parse",
                 native(|a| {
-                    let s = exists(a, 0).text();
+                    let s = arg(a, 0).text();
                     match json_parse(&s) {
                         Some(v) => Ok(v),
                         None => throw("JSON.parse: invalid JSON"),
                     }
                 }),
             ),
-            ("stringify", native(|a| Ok(json_write(&exists(a, 0)).map_or(J::Undef, |s| J::Str(s.into()))))),
+            ("stringify", native(|a| Ok(json_write(&arg(a, 0)).map_or(J::Undef, |s| J::Str(s.into()))))),
         ])),
-        "atob" => Some(native(|a| match assets::b64(exists(a, 0).text().as_bytes()) {
+        "atob" => Some(native(|a| match assets::b64(arg(a, 0).text().as_bytes()) {
             Some(b) => Ok(J::Str(b.into_iter().map(|c| c as char).collect::<String>().into())),
             None => throw("atob: invalid base64"),
         })),
         "btoa" => {
-            Some(native(|a| Ok(J::Str(assets::b64_kaku(&exists(a, 0).text().chars().map(|c| c as u32 as u8).collect::<Vec<_>>()).into()))))
+            Some(native(|a| Ok(J::Str(assets::b64_encode(&arg(a, 0).text().chars().map(|c| c as u32 as u8).collect::<Vec<_>>()).into()))))
         }
         "URL" => Some(obj([
-            ("createObjectURL", native(|a| Ok(J::Str(assets::place(&bytes(&exists(a, 0))?)?.into())))),
+            ("createObjectURL", native(|a| Ok(J::Str(assets::add_blob(&bytes(&arg(a, 0))?)?.into())))),
             ("revokeObjectURL", native(|_| Ok(J::Undef))),
         ])),
         "fetch" => Some(native(|a| {
-            let u = exists(a, 0).text();
+            let u = arg(a, 0).text();
             let h = if let Some(o) = a.get(1) {
-                let h = fetch(o, "headers")?;
+                let h = get_prop(o, "headers")?;
                 if h.absent() {
                     h
                 } else {
-                    let r = fetch(&h, "Range")?;
-                    if r.absent() { fetch(&h, "range")? } else { r }
+                    let r = get_prop(&h, "Range")?;
+                    if r.absent() { get_prop(&h, "range")? } else { r }
                 }
             } else {
                 J::Undef
@@ -1772,14 +1767,14 @@ fn global_fn(n: &str) -> Option<J> {
         })),
         "setTimeout" | "queueMicrotask" | "requestAnimationFrame" => Some(native(|a| {
             if !RETRY_CODE.replace(true) {
-                let r = call(&exists(a, 0), &[]);
+                let r = call(&arg(a, 0), &[]);
                 RETRY_CODE.set(false);
                 r?;
             }
             Ok(J::Num(0.0))
         })),
         "setInterval" | "clearInterval" | "clearTimeout" | "cancelAnimationFrame" => Some(native(|_| Ok(J::Num(0.0)))),
-        "structuredClone" => Some(native(|a| Ok(J::from_val(&exists(a, 0).v())))),
+        "structuredClone" => Some(native(|a| Ok(J::from_val(&arg(a, 0).v())))),
         "getAudioContext" => Some(native(|_| webaudio::construct("AudioContext", &[]))),
         "getSuperdoughAudioController" => Some(native(|_| Ok(webaudio::controller()))),
         _ => None,
@@ -1792,7 +1787,7 @@ fn json_write(x: &J) -> Option<String> {
         J::Null | J::Bool(_) | J::Num(_) => x.text(),
         J::Str(s) => jtext(s),
         J::Arr(_) => {
-            format!("[{}]", arranged(x).ok()?.iter().map(|x| json_write(x).unwrap_or("null".into())).collect::<Vec<_>>().join(","))
+            format!("[{}]", iterate(x).ok()?.iter().map(|x| json_write(x).unwrap_or("null".into())).collect::<Vec<_>>().join(","))
         }
         J::TypedArray(t) => {
             format!("{{{}}}", t.vec().iter().enumerate().map(|(i, x)| format!("\"{i}\":{}", num_text(*x))).collect::<Vec<_>>().join(","))
@@ -1810,7 +1805,7 @@ pub fn json(t: &str) -> R<V> {
     json_parse(t.trim_start_matches('\u{feff}')).map(|v| v.v()).ok_or("invalid JSON".into())
 }
 fn json_parse(s: &str) -> Option<J> {
-    fn read_in(c: &[u8], i: &mut usize) -> Option<J> {
+    fn read_slot(c: &[u8], i: &mut usize) -> Option<J> {
         let eat_ws = |i: &mut usize| {
             while c.get(*i).is_some_and(|x| x.is_ascii_whitespace()) {
                 *i += 1
@@ -1867,7 +1862,7 @@ fn json_parse(s: &str) -> Option<J> {
                         }
                         *i += 1
                     }
-                    v.push(read_in(c, i)?)
+                    v.push(read_slot(c, i)?)
                 }
                 arr(v)
             }
@@ -1888,13 +1883,13 @@ fn json_parse(s: &str) -> Option<J> {
                         *i += 1
                     }
                     n += 1;
-                    let J::Str(k) = read_in(c, i)? else { return None };
+                    let J::Str(k) = read_slot(c, i)? else { return None };
                     eat_ws(i);
                     if c.get(*i) != Some(&b':') {
                         return None;
                     }
                     *i += 1;
-                    h.insert(k, read_in(c, i)?)
+                    h.insert(k, read_slot(c, i)?)
                 }
                 J::Obj(Rc::new(O { p: RefCell::new(h), n: Inner::Plain }))
             }
@@ -1915,7 +1910,7 @@ fn json_parse(s: &str) -> Option<J> {
     }
     let c = s.as_bytes();
     let mut i = 0;
-    let v = read_in(c, &mut i)?;
+    let v = read_slot(c, &mut i)?;
     if c[i..].iter().all(|x| x.is_ascii_whitespace()) { Some(v) } else { None }
 }
 // ---------- methods ----------
@@ -1945,11 +1940,11 @@ pub fn method(x: &J, n: &str, a: &[J]) -> R<J> {
             if let V::Pat(p) = &**v {
                 match n {
                     "query" => {
-                        let s = seed_of(&fetch(&exists(a, 0), "span")?)?;
+                        let s = to_span(&get_prop(&arg(a, 0), "span")?)?;
                         return Ok(arr(p.query(s.0, s.1).into_iter().map(hap_j).collect()));
                     }
                     "queryArc" => {
-                        return Ok(arr(p.query(frac(&exists(a, 0).v())?, frac(&exists(a, 1).v())?).into_iter().map(hap_j).collect()));
+                        return Ok(arr(p.query(frac(&arg(a, 0).v())?, frac(&arg(a, 1).v())?).into_iter().map(hap_j).collect()));
                     }
                     _ => {}
                 }
@@ -1957,7 +1952,7 @@ pub fn method(x: &J, n: &str, a: &[J]) -> R<J> {
         }
         J::Func(_) | J::Native(_) => match n {
             "call" => return call(x, a.get(1..).unwrap_or(&[])),
-            "apply" => return call(x, &if exists(a, 1).absent() { vec![] } else { arranged(&a[1])? }),
+            "apply" => return call(x, &if arg(a, 1).absent() { vec![] } else { iterate(&a[1])? }),
             "bind" => {
                 let (f, m) = (x.clone(), a.get(1..).unwrap_or(&[]).to_vec());
                 return Ok(native(move |a| call(&f, &[&m[..], a].concat())));
@@ -1969,12 +1964,12 @@ pub fn method(x: &J, n: &str, a: &[J]) -> R<J> {
     }
     match n {
         "then" => {
-            let f = exists(a, 0);
+            let f = arg(a, 0);
             return if f.absent() { Ok(x.clone()) } else { call(&f, std::slice::from_ref(x)) };
         }
         "catch" if !matches!(x, J::V(_)) => return Ok(x.clone()),
         "finally" => {
-            call(&exists(a, 0), &[])?;
+            call(&arg(a, 0), &[])?;
             return Ok(x.clone());
         }
         "toString" if !matches!(x, J::V(_)) && a.is_empty() => return Ok(J::Str(x.text().into())),
@@ -1990,23 +1985,23 @@ fn obj_method(x: &J, o: &Rc<O>, n: &str, a: &[J]) -> R<Option<J>> {
         if i >= 0.0 && i as usize + k <= b.n - at { Ok(at + i as usize) } else { throw("access outside the DataView") }
     };
     Ok(Some(match (&o.n, n) {
-        (Inner::JsMap(m, _), "get") => m.borrow().get(&exists(a, 0)).unwrap_or(J::Undef),
-        (Inner::JsMap(m, _), "has") => J::Bool(m.borrow().m.contains_key(&hash_key(&exists(a, 0)))),
+        (Inner::JsMap(m, _), "get") => m.borrow().get(&arg(a, 0)).unwrap_or(J::Undef),
+        (Inner::JsMap(m, _), "has") => J::Bool(m.borrow().m.contains_key(&map_key(&arg(a, 0)))),
         (Inner::JsMap(m, false), "set") => {
-            m.borrow_mut().set(exists(a, 0), exists(a, 1));
+            m.borrow_mut().set(arg(a, 0), arg(a, 1));
             x.clone()
         }
         (Inner::JsMap(m, true), "add") => {
-            m.borrow_mut().set(exists(a, 0), J::Undef);
+            m.borrow_mut().set(arg(a, 0), J::Undef);
             x.clone()
         }
-        (Inner::JsMap(m, _), "delete") => J::Bool(m.borrow_mut().erase(&exists(a, 0))),
+        (Inner::JsMap(m, _), "delete") => J::Bool(m.borrow_mut().erase(&arg(a, 0))),
         (Inner::JsMap(m, _), "clear") => {
             *m.borrow_mut() = JsMap::default();
             J::Undef
         }
         (Inner::JsMap(m, s), "keys" | "values" | "entries") => {
-            let z = m.borrow().program();
+            let z = m.borrow().entries();
             arr(z
                 .into_iter()
                 .map(|(k, v)| match n {
@@ -2023,9 +2018,9 @@ fn obj_method(x: &J, o: &Rc<O>, n: &str, a: &[J]) -> R<Option<J>> {
                 .collect())
         }
         (Inner::JsMap(m, s), "forEach") => {
-            let z = m.borrow().program();
+            let z = m.borrow().entries();
             for (k, v) in z {
-                call(&exists(a, 0), &[if *s { k.clone() } else { v }, k, x.clone()])?;
+                call(&arg(a, 0), &[if *s { k.clone() } else { v }, k, x.clone()])?;
             }
             J::Undef
         }
@@ -2034,8 +2029,8 @@ fn obj_method(x: &J, o: &Rc<O>, n: &str, a: &[J]) -> R<Option<J>> {
             object(Inner::Buf(Buf::from_val(&b.b()[p..q.max(p)])), [])
         }
         (Inner::View(b, at, _), n) if n.starts_with("set") || n.starts_with("get") => {
-            let write_out = n.starts_with("set");
-            let le = exists(a, if write_out { 2 } else { 1 }).truthy();
+            let assign = n.starts_with("set");
+            let le = arg(a, if assign { 2 } else { 1 }).truthy();
             let i = num_arg(a, 0, 0.0)?;
             let w = match &n[3..] {
                 "Int8" | "Uint8" => 1,
@@ -2045,8 +2040,8 @@ fn obj_method(x: &J, o: &Rc<O>, n: &str, a: &[J]) -> R<Option<J>> {
                 _ => return Ok(None),
             };
             let p = bb(b, *at, w, i)?;
-            if write_out {
-                let v = exists(a, 1).number_of()?;
+            if assign {
+                let v = arg(a, 1).num()?;
                 let mut q = match &n[3..] {
                     "Int8" | "Uint8" => vec![i32w(v) as u8],
                     "Int16" | "Uint16" => (i32w(v) as u16).to_le_bytes().to_vec(),
@@ -2085,24 +2080,24 @@ fn obj_method(x: &J, o: &Rc<O>, n: &str, a: &[J]) -> R<Option<J>> {
         },
         (Inner::ByteReply(_, b), "blob") => object(Inner::Blob(b.clone()), []),
         (Inner::Span(h), "intersection") => {
-            let q = seed_of(&exists(a, 0))?;
+            let q = to_span(&arg(a, 0))?;
             let (s, e) = (h.0.max(q.0), h.1.min(q.1));
             if s > e || s == e && (s == h.1 && h.0 < h.1 || s == q.1 && q.0 < q.1) { J::Undef } else { span_js((s, e)) }
         }
         (Inner::Span(h), "withTime") => {
-            span_js((frac(&call(&exists(a, 0), &[frac_js(h.0)])?.v())?, frac(&call(&exists(a, 0), &[frac_js(h.1)])?.v())?))
+            span_js((frac(&call(&arg(a, 0), &[frac_js(h.0)])?.v())?, frac(&call(&arg(a, 0), &[frac_js(h.1)])?.v())?))
         }
-        (Inner::Span(h), "equals") => J::Bool(seed_of(&exists(a, 0))? == *h),
+        (Inner::Span(h), "equals") => J::Bool(to_span(&arg(a, 0))? == *h),
         (Inner::Hap(h), "hasOnset") => J::Bool(h.whole.is_some_and(|w| w.0 == h.part.0)),
         (Inner::Hap(h), "wholeOrPart") => span_js(h.whole.unwrap_or(h.part)),
         (Inner::Hap(h), "withValue") => {
-            let v = call(&exists(a, 0), &[J::from_val(&h.v)])?.v();
+            let v = call(&arg(a, 0), &[J::from_val(&h.v)])?.v();
             hap_j(Hap { v, ..h.clone() })
         }
-        (Inner::Re(r, _), "test") => J::Bool(r.search(&exists(a, 0).text().chars().collect::<Vec<_>>(), 0).is_some()),
-        (Inner::Re(..), "exec") => str_method(&exists(a, 0).text().into(), "match", std::slice::from_ref(x))?.unwrap(),
+        (Inner::Re(r, _), "test") => J::Bool(r.find(&arg(a, 0).text().chars().collect::<Vec<_>>(), 0).is_some()),
+        (Inner::Re(..), "exec") => str_method(&arg(a, 0).text().into(), "match", std::slice::from_ref(x))?.unwrap(),
         (Inner::AudioObj(m), n) => return m.call(x, n, a),
-        (_, "hasOwnProperty") => J::Bool(o.p.borrow().get(&exists(a, 0).text()).is_some()),
+        (_, "hasOwnProperty") => J::Bool(o.p.borrow().get(&arg(a, 0).text()).is_some()),
         _ => return Ok(None),
     }))
 }
@@ -2131,12 +2126,12 @@ fn str_method(s: &Rc<str>, n: &str, a: &[J]) -> R<Option<J>> {
         "replace" | "replaceAll" if re.is_some() || a.get(1).is_some_and(|x| x.callable()) => {
             let c = c();
             let r = re.as_ref().map(|o| if let Inner::Re(r, _) = &o.n { r } else { unreachable!() });
-            let origin = regex::Re::text(&exists(a, 0).text());
+            let origin = regex::Re::literal(&arg(a, 0).text());
             let r = r.unwrap_or(&origin);
             let total = r.g || re.is_none() && n == "replaceAll";
             let (mut o, mut i, mut before) = (String::new(), 0, 0);
             while i <= c.len()
-                && let Some(t) = r.search(&c, i)
+                && let Some(t) = r.find(&c, i)
             {
                 let (p, q) = t[0].unwrap();
                 o.extend(&c[before..p]);
@@ -2147,7 +2142,7 @@ fn str_method(s: &Rc<str>, n: &str, a: &[J]) -> R<Option<J>> {
                     h.push(J::Str(s.clone()));
                     o += &call(&a[1], &h)?.text()
                 } else {
-                    let w: Vec<char> = exists(a, 1).text().chars().collect();
+                    let w: Vec<char> = arg(a, 1).text().chars().collect();
                     let mut j = 0;
                     while j < w.len() {
                         if w[j] == '$'
@@ -2191,7 +2186,7 @@ fn str_method(s: &Rc<str>, n: &str, a: &[J]) -> R<Option<J>> {
             let c = c();
             let (mut v, mut i, mut before) = (vec![], 0, 0);
             while i < c.len()
-                && let Some(t) = r.search(&c, i)
+                && let Some(t) = r.find(&c, i)
             {
                 let (p, q) = t[0].unwrap();
                 if p >= c.len() {
@@ -2202,7 +2197,7 @@ fn str_method(s: &Rc<str>, n: &str, a: &[J]) -> R<Option<J>> {
                     if i >= c.len() {
                         break;
                     }
-                    let Some(t) = r.search(&c, i) else { break };
+                    let Some(t) = r.find(&c, i) else { break };
                     let (p, _) = t[0].unwrap();
                     if p >= c.len() {
                         break;
@@ -2222,7 +2217,7 @@ fn str_method(s: &Rc<str>, n: &str, a: &[J]) -> R<Option<J>> {
         }
         "match" | "matchAll" | "search" => {
             let c = c();
-            let origin = regex::Re::new(&exists(a, 0).text(), if n == "matchAll" { "g" } else { "" });
+            let origin = regex::Re::new(&arg(a, 0).text(), if n == "matchAll" { "g" } else { "" });
             let r = match &re {
                 Some(o) => {
                     if let Inner::Re(r, _) = &o.n {
@@ -2238,14 +2233,14 @@ fn str_method(s: &Rc<str>, n: &str, a: &[J]) -> R<Option<J>> {
             };
             let tuple_fn = |t: &regex::Hit| t.iter().map(|x| x.map_or(J::Undef, |(p, q)| m(&c[p..q]))).collect::<Vec<_>>();
             if n == "search" {
-                return Ok(Some(J::Num(r.search(&c, 0).map_or(-1.0, |t| t[0].unwrap().0 as f64))));
+                return Ok(Some(J::Num(r.find(&c, 0).map_or(-1.0, |t| t[0].unwrap().0 as f64))));
             }
             if !r.g {
-                return Ok(Some(r.search(&c, 0).map_or(J::Null, |t| arr(tuple_fn(&t)))));
+                return Ok(Some(r.find(&c, 0).map_or(J::Null, |t| arr(tuple_fn(&t)))));
             }
             let (mut v, mut i) = (vec![], 0);
             while i <= c.len()
-                && let Some(t) = r.search(&c, i)
+                && let Some(t) = r.find(&c, i)
             {
                 let (p, q) = t[0].unwrap();
                 v.push(if n == "match" { m(&c[p..q]) } else { arr(tuple_fn(&t)) });
@@ -2254,7 +2249,7 @@ fn str_method(s: &Rc<str>, n: &str, a: &[J]) -> R<Option<J>> {
             if v.is_empty() && n == "match" { J::Null } else { arr(v) }
         }
         "indexOf" | "lastIndexOf" if n == "lastIndexOf" || a.len() > 1 => {
-            let (c, k) = (c(), exists(a, 0).text().chars().collect::<Vec<_>>());
+            let (c, k) = (c(), arg(a, 0).text().chars().collect::<Vec<_>>());
             let f = |i: &usize| c[*i..].starts_with(&k);
             let upper = (c.len() + 1).saturating_sub(k.len());
             J::Num(
@@ -2279,7 +2274,7 @@ fn str_method(s: &Rc<str>, n: &str, a: &[J]) -> R<Option<J>> {
             J::Str(s[p..q.max(p)].into())
         }
         "localeCompare" => {
-            let o = exists(a, 0).text();
+            let o = arg(a, 0).text();
             J::Num(match (**s).cmp(&*o) {
                 std::cmp::Ordering::Less => -1.0,
                 std::cmp::Ordering::Equal => 0.0,
@@ -2306,7 +2301,7 @@ fn arr_method(x: &J, n: &str, a: &[J]) -> R<Option<J>> {
     let l = length();
     let same_as = |v: Vec<J>| -> R<J> { if let J::TypedArray(t) = x { typed_from(t.s, &v) } else { Ok(arr(v)) } };
     let f = |i: usize| -> R<fastvm::CallSpec> {
-        let f = exists(a, 0);
+        let f = arg(a, 0);
         if !f.callable() {
             return throw(&format!(".{n}() needs a function"));
         }
@@ -2317,7 +2312,7 @@ fn arr_method(x: &J, n: &str, a: &[J]) -> R<Option<J>> {
             let mut f = f(3)?;
             let o = TypedArray::new(t.s, l);
             for i in 0..l {
-                o.set(i, f.number_of(&[g(i), J::Num(i as f64), x.clone()])?)
+                o.set(i, f.call_number(&[g(i), J::Num(i as f64), x.clone()])?)
             }
             J::TypedArray(Rc::new(o))
         }
@@ -2387,19 +2382,19 @@ fn arr_method(x: &J, n: &str, a: &[J]) -> R<Option<J>> {
             s
         }
         "includes" => {
-            let q = exists(a, 0);
-            J::Bool((0..l).any(|i| hash_key(&g(i)) == hash_key(&q)))
+            let q = arg(a, 0);
+            J::Bool((0..l).any(|i| map_key(&g(i)) == map_key(&q)))
         }
         "indexOf" => {
-            let q = exists(a, 0);
+            let q = arg(a, 0);
             J::Num((clip_index(a, 1, 0, l)?..l).find(|i| g(*i).same_as(&q)).map_or(-1.0, |i| i as f64))
         }
         "lastIndexOf" => {
-            let q = exists(a, 0);
+            let q = arg(a, 0);
             J::Num((0..l).rev().find(|i| g(*i).same_as(&q)).map_or(-1.0, |i| i as f64))
         }
         "join" => {
-            let k = if exists(a, 0).absent() { ",".into() } else { a[0].text() };
+            let k = if arg(a, 0).absent() { ",".into() } else { a[0].text() };
             J::Str(
                 (0..l)
                     .map(|i| {
@@ -2429,25 +2424,25 @@ fn arr_method(x: &J, n: &str, a: &[J]) -> R<Option<J>> {
             if i < 0.0 { J::Undef } else { g(i as usize) }
         }
         "keys" => arr((0..l).map(|i| J::Num(i as f64)).collect()),
-        "values" => arr(arranged(x)?),
+        "values" => arr(iterate(x)?),
         "entries" => arr((0..l).map(|i| arr(vec![J::Num(i as f64), g(i)])).collect()),
         "toReversed" => same_as((0..l).rev().map(g).collect())?,
         "with" => {
-            let mut v = arranged(x)?;
+            let mut v = iterate(x)?;
             let i = num_arg(a, 0, 0.0)?;
             let i = if i < 0.0 { i + l as f64 } else { i } as usize;
             if i >= l {
                 return throw("with: index out of range");
             }
-            v[i] = exists(a, 1);
+            v[i] = arg(a, 1);
             same_as(v)?
         }
         "sort" | "toSorted" => {
-            let mut v = arranged(x)?;
-            let f = exists(a, 0);
+            let mut v = iterate(x)?;
+            let f = arg(a, 0);
             if f.absent() {
                 if let J::TypedArray(_) = x {
-                    v.sort_by(|p, q| p.number_of().unwrap().total_cmp(&q.number_of().unwrap()))
+                    v.sort_by(|p, q| p.num().unwrap().total_cmp(&q.num().unwrap()))
                 } else {
                     let mut w: Vec<(String, J)> = v.into_iter().map(|x| (x.text(), x)).collect();
                     w.sort_by(|p, q| p.0.encode_utf16().cmp(q.0.encode_utf16()));
@@ -2456,7 +2451,7 @@ fn arr_method(x: &J, n: &str, a: &[J]) -> R<Option<J>> {
             } else {
                 let mut f = fastvm::CallSpec::new(&f, 2);
                 let mut e = None;
-                sort_js(&mut v, &mut |p, q| match f.number_of(&[p.clone(), q.clone()]) {
+                sort_js(&mut v, &mut |p, q| match f.call_number(&[p.clone(), q.clone()]) {
                     Ok(x) => x <= 0.0 || x.is_nan(),
                     Err(x) => {
                         e.get_or_insert(x);
@@ -2470,19 +2465,19 @@ fn arr_method(x: &J, n: &str, a: &[J]) -> R<Option<J>> {
             if n == "toSorted" {
                 same_as(v)?
             } else {
-                write_back(x, v)?;
+                refill(x, v)?;
                 x.clone()
             }
         }
         "reverse" => {
-            write_back(x, (0..l).rev().map(g).collect())?;
+            refill(x, (0..l).rev().map(g).collect())?;
             x.clone()
         }
         "fill" => {
-            let (v, p, q) = (exists(a, 0), clip_index(a, 1, 0, l)?, clip_index(a, 2, l, l)?);
+            let (v, p, q) = (arg(a, 0), clip_index(a, 1, 0, l)?, clip_index(a, 2, l, l)?);
             match x {
                 J::TypedArray(t) => {
-                    let v = v.number_of()?;
+                    let v = v.num()?;
                     for i in p..q {
                         t.set(i, v)
                     }
@@ -2498,9 +2493,9 @@ fn arr_method(x: &J, n: &str, a: &[J]) -> R<Option<J>> {
         }
         "set" if let J::TypedArray(t) = x => {
             let at = num_arg(a, 1, 0.0)? as usize;
-            let v = match exists(a, 0) {
+            let v = match arg(a, 0) {
                 J::TypedArray(s) => s.vec(),
-                v => listed(&v)?.iter().map(|x| x.number_of()).collect::<R<_>>()?,
+                v => listed(&v)?.iter().map(|x| x.num()).collect::<R<_>>()?,
             };
             if at + v.len() > l {
                 return throw("set: the source does not fit");
@@ -2573,14 +2568,14 @@ fn arr_method(x: &J, n: &str, a: &[J]) -> R<Option<J>> {
         }
     }))
 }
-fn write_back(x: &J, v: Vec<J>) -> R<()> {
+fn refill(x: &J, v: Vec<J>) -> R<()> {
     match x {
         J::Arr(a) => {
             a.replace(v);
         }
         J::TypedArray(t) => {
             for (i, x) in v.iter().enumerate() {
-                t.set(i, x.number_of()?)
+                t.set(i, x.num()?)
             }
         }
         _ => {}
@@ -2588,19 +2583,19 @@ fn write_back(x: &J, v: Vec<J>) -> R<()> {
     Ok(())
 }
 /// Stable sort. Finishes even if the comparison is inconsistent
-fn sort_js(v: &mut Vec<J>, target: &mut dyn FnMut(&J, &J) -> bool) {
+fn sort_js(v: &mut Vec<J>, before: &mut dyn FnMut(&J, &J) -> bool) {
     if v.len() < 2 {
         return;
     }
     let mut b = v.split_off(v.len() / 2);
-    sort_js(v, target);
-    sort_js(&mut b, target);
+    sort_js(v, before);
+    sort_js(&mut b, before);
     let mut o = Vec::with_capacity(v.len() + b.len());
     let (mut p, mut q) = (std::mem::take(v).into_iter().peekable(), b.into_iter().peekable());
     loop {
         match (p.peek(), q.peek()) {
             (Some(x), Some(y)) => {
-                if target(x, y) {
+                if before(x, y) {
                     o.extend(p.next())
                 } else {
                     o.extend(q.next())
@@ -2624,7 +2619,7 @@ pub struct Env {
 }
 impl Env {
     pub fn lookup(&self, n: &str) -> Option<V> {
-        self.name.get(n).and_then(|b| read_in(b, &self.e).ok()).map(|j| j.v())
+        self.name.get(n).and_then(|b| read_slot(b, &self.e).ok()).map(|j| j.v())
     }
 }
 /// Reads a file and runs it. Returns the value of the last expression and the table of names
@@ -2634,14 +2629,14 @@ pub fn run_script(src: &str) -> R<(V, Env)> {
 }
 fn run_js(src: &str) -> R<(J, Env)> {
     let mut p = P::new(src)?;
-    let v = p.program()?;
+    let v = p.statements()?;
     let (name, n) = p.close();
     let mut e = vec![J::Undef; n];
     fresh_scope(&name.values().cloned().collect(), &mut e);
     let mut last = J::Undef;
     for b in &v {
         if let Stmt::ExprNode(s) = b {
-            last = value_of(s, &mut e)?
+            last = eval(s, &mut e)?
         } else {
             stmt(b, &mut e)?;
         }
@@ -2649,16 +2644,16 @@ fn run_js(src: &str) -> R<(J, Env)> {
     Ok((last, Env { name, e }))
 }
 /// Resets globalThis and the random numbers before reading a new score
-pub fn reset() {
+pub fn reset_globals() {
     GLOBAL.with(|s| *s.p.borrow_mut() = FnSpec::default());
     LOOKED_UP.with_borrow_mut(|s| s.clear());
     RNG.set(SEED);
     webaudio::reset()
 }
 /// Turns a bytebeat formula into a function of t
-pub fn expr_of(src: &str) -> R<impl FnMut(f64) -> f64> {
+pub fn compile_expr(src: &str) -> R<impl FnMut(f64) -> f64> {
     let f = run_js(&format!("const sinf = (x) => Math.sin(x * Math.PI / 128), cosf = (x) => Math.cos(x * Math.PI / 128), tanf = (x) => Math.tan(x * Math.PI / 128);\n(t) => ({})", P::bytebeat(src)?))?.0;
     call(&f, &[J::Num(1.0)])?;
     let mut f = fastvm::CallSpec::new(&f, 1);
-    Ok(move |t: f64| f.number_of(&[J::Num(t)]).unwrap_or(0.0))
+    Ok(move |t: f64| f.call_number(&[J::Num(t)]).unwrap_or(0.0))
 }

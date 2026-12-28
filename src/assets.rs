@@ -12,12 +12,12 @@ pub fn hash_key(h: u64, b: &[u8]) -> u64 {
     b.iter().fold(h, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3))
 }
 /// From the place written in the score. For https:// only the name is kept, and the file is downloaded when it is needed
-pub fn unwrap_pat(p: &str) -> Result<Clip, String> {
+pub fn open(p: &str) -> Result<Clip, String> {
     if let Some(k) = p.strip_prefix("blob:") {
         Ok(Clip { hash_key: u64::from_str_radix(k, 16).map_err(|_| format!("unknown address {p}"))?, p: p.into(), frame: 0 })
     } else if let Some(d) = p.strip_prefix("data:") {
         let (h, d) = d.split_once(',').ok_or("malformed data: URI")?;
-        unwrap_pat(&place(&if h.ends_with(";base64") {
+        open(&add_blob(&if h.ends_with(";base64") {
             b64(d.as_bytes()).ok_or("cannot decode the base64 in a data: URI")?
         } else {
             d.bytes().collect()
@@ -25,11 +25,11 @@ pub fn unwrap_pat(p: &str) -> Result<Clip, String> {
     } else if p.starts_with("http") {
         Ok(Clip { hash_key: hash_key(0xcbf29ce484222325, p.as_bytes()), p: p.into(), frame: 0 })
     } else {
-        read_in(p)
+        open_local(p)
     }
 }
 impl Clip {
-    pub fn table(mut self, frame: usize) -> Clip {
+    pub fn as_wavetable(mut self, frame: usize) -> Clip {
         self.frame = frame;
         self.hash_key = hash_key(self.hash_key, format!("|{frame}").as_bytes());
         self
@@ -40,7 +40,7 @@ pub fn want_url(u: &str) {
     host::want(&["fetch", &fetch_path(hash_key(0xcbf29ce484222325, u.as_bytes())), u, ""])
 }
 /// Is it here already?
-pub fn exists(u: &str) -> bool {
+pub fn is_cached(u: &str) -> bool {
     fs::metadata(fetch_path(hash_key(0xcbf29ce484222325, u.as_bytes()))).is_ok()
 }
 pub fn fetch_url(u: &str) -> Result<Vec<u8>, String> {
@@ -66,8 +66,8 @@ pub fn fetch_url(u: &str) -> Result<Vec<u8>, String> {
     Ok(b)
 }
 /// Downloads only a range ("bytes=0-99"). This is cached too
-pub fn fetch_range(u: &str, within: Option<&str>) -> Result<Vec<u8>, String> {
-    let Some(h) = within else { return fetch_url(u) };
+pub fn fetch_range(u: &str, range: Option<&str>) -> Result<Vec<u8>, String> {
+    let Some(h) = range else { return fetch_url(u) };
     let q = fetch_path(hash_key(0xcbf29ce484222325, format!("{u} {h}").as_bytes()));
     if let Ok(b) = fs::read(&q) {
         return Ok(b);
@@ -97,7 +97,7 @@ fn fetch_path(k: u64) -> String {
     format!("cache/downloads/{k:016x}")
 }
 /// An audio file made inside the score. Its name comes from its contents
-pub fn place(b: &[u8]) -> Result<String, String> {
+pub fn add_blob(b: &[u8]) -> Result<String, String> {
     let k = hash_key(0xcbf29ce484222325, b);
     let q = fetch_path(k);
     if fs::metadata(&q).is_ok_and(|m| m.len() == b.len() as u64) {
@@ -130,7 +130,7 @@ pub fn b64(s: &[u8]) -> Option<Vec<u8>> {
     }
     Some(o)
 }
-pub fn b64_kaku(b: &[u8]) -> String {
+pub fn b64_encode(b: &[u8]) -> String {
     let mut o = String::new();
     for c in b.chunks(3) {
         let a = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
@@ -141,7 +141,7 @@ pub fn b64_kaku(b: &[u8]) -> String {
     o
 }
 /// A key from the file name, size and date. A replaced file gets a new key
-pub fn read_in(p: &str) -> Result<Clip, String> {
+pub fn open_local(p: &str) -> Result<Clip, String> {
     if WASM {
         // files in the browser's memory have no date, so the contents make the key
         let b = fs::read(p).map_err(|_| format!("audio file {p} not found"))?;
@@ -160,7 +160,7 @@ pub fn decode(b: &[u8], sr: usize) -> Result<Vec<Vec<f32>>, String> {
     let w = match fs::read(&q) {
         Ok(w) => w,
         Err(_) => {
-            let p = fetch_path(u64::from_str_radix(&place(b)?[5..], 16).unwrap());
+            let p = fetch_path(u64::from_str_radix(&add_blob(b)?[5..], 16).unwrap());
             if WASM {
                 host::want(&["decode", &q, &p, &sr.to_string()]);
                 host::wait()
@@ -174,7 +174,7 @@ pub fn decode(b: &[u8], sr: usize) -> Result<Vec<Vec<f32>>, String> {
     Ok(d.chunks_exact(n.max(1)).map(|c| c.to_vec()).collect())
 }
 /// Get a recording ready to play. `label` is what the score calls it, for error messages
-pub fn finalize(x: &Clip, label: &str) -> Result<(), String> {
+pub fn prepare(x: &Clip, label: &str) -> Result<(), String> {
     let q = clip_path(x.hash_key);
     if fs::metadata(&q).is_ok() {
         return Ok(());
@@ -240,7 +240,7 @@ pub fn temp_path(q: &str) -> String {
 fn clip_path(k: u64) -> String {
     format!("cache/decoded/{k:016x}")
 }
-pub fn fetch(k: u64) -> Option<[Arc<Vec<f32>>; 2]> {
+pub fn load_clip(k: u64) -> Option<[Arc<Vec<f32>>; 2]> {
     let b = fs::read(clip_path(k)).ok()?;
     let d: Vec<f32> = b[4..].as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
     if b[0] == 1 {

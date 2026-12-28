@@ -10,13 +10,13 @@ use std::rc::Rc;
 struct Reader {
     c: Vec<char>,
     i: usize,
-    seed_of: i128,
+    seed: i128,
 }
 /// One item: pattern, weight
 type Grain = (Pat, Frac);
 const OFFSET: Frac = Frac(3, 10000); // ? and | use random numbers shifted by this much time each, in the order they are written
 pub fn mini(s: &str) -> R<Pat> {
-    let mut y = Reader { c: s.chars().collect(), i: 0, seed_of: 0 };
+    let mut y = Reader { c: s.chars().collect(), i: 0, seed: 0 };
     y.skip_ws();
     if y.i >= y.c.len() {
         return Ok(Pat::silence());
@@ -31,15 +31,15 @@ pub fn mini(s: &str) -> R<Pat> {
 fn is_word(c: char) -> bool {
     c.is_alphanumeric() || "~-#.^_'".contains(c)
 }
-fn to_num(v: &V) -> Option<Frac> {
-    v.num().filter(|x| x.is_finite()).map(Frac::from_val)
+fn steps(v: &V) -> Option<Frac> {
+    v.num().filter(|x| x.is_finite()).map(Frac::from_f64)
 }
-fn apply_fx(p: Pat, n: Pat, f: fn(&Pat, Frac) -> Pat) -> Pat {
-    let k = p.to_num;
-    if let Some(x) = n.pure_val.as_deref().and_then(to_num) {
+fn scale_by(p: Pat, n: Pat, f: fn(&Pat, Frac) -> Pat) -> Pat {
+    let k = p.steps;
+    if let Some(x) = n.pure_val.as_deref().and_then(steps) {
         return f(&p, x);
     }
-    n.unwrap_pat(move |v| match to_num(v) {
+    n.inner_join(move |v| match steps(v) {
         Some(x) => f(&p, x),
         None => {
             fail(format!("mini notation: {} is not a number", v.text()));
@@ -49,11 +49,11 @@ fn apply_fx(p: Pat, n: Pat, f: fn(&Pat, Frac) -> Pat) -> Pat {
     .with_steps(k)
 }
 impl Reader {
-    fn before(&self, k: &str) -> bool {
+    fn peek_is(&self, k: &str) -> bool {
         k.chars().enumerate().all(|(j, x)| self.c.get(self.i + j) == Some(&x))
     }
     fn eat(&mut self, k: &str) -> bool {
-        let b = self.before(k);
+        let b = self.peek_is(k);
         if b {
             self.i += k.len()
         }
@@ -67,7 +67,7 @@ impl Reader {
     fn e<X>(&self, s: &str) -> R<X> {
         Err(format!("mini notation: {s}"))
     }
-    fn number_of(&mut self) -> Option<f64> {
+    fn number(&mut self) -> Option<f64> {
         let a = self.i;
         let mut j = a;
         let c = &self.c;
@@ -127,16 +127,16 @@ impl Reader {
         }
         let r = if self.eat("[") {
             let p = self.tuple_fn()?;
-            self.leave("]")?;
+            self.close("]")?;
             p
         } else if self.eat("<") {
-            let v = self.slow_seq()?;
-            self.leave(">")?;
+            let v = self.layer()?;
+            self.close(">")?;
             let k = hat(&v);
             (overlay(v.into_iter().map(|(p, w)| p.slow(w)).collect(), k), ONE)
         } else if self.eat("{") {
-            let v = self.slow_seq()?;
-            self.leave("}")?;
+            let v = self.layer()?;
+            self.close("}")?;
             let k = hat(&v);
             let h = if self.eat("%") {
                 self.atom()?.0
@@ -148,12 +148,12 @@ impl Reader {
             };
             let mut q = overlay(
                 v.into_iter()
-                    .map(|(p, w)| apply_fx(p, h.map(move |x| V::Num(x.num().unwrap_or(f64::NAN) / w.f())), |p, k| p.fast(k)))
+                    .map(|(p, w)| scale_by(p, h.map(move |x| V::Num(x.num().unwrap_or(f64::NAN) / w.f())), |p, k| p.fast(k)))
                     .collect(),
                 k,
             );
             if k.is_none() {
-                q.to_num = None
+                q.steps = None
             }
             (q, ONE)
         } else {
@@ -165,7 +165,7 @@ impl Reader {
         self.skip_ws();
         Ok(r)
     }
-    fn leave(&mut self, k: &str) -> R<()> {
+    fn close(&mut self, k: &str) -> R<()> {
         self.skip_ws();
         if self.eat(k) { Ok(()) } else { self.e(&format!("missing {k}")) }
     }
@@ -178,16 +178,16 @@ impl Reader {
             let a = self.i;
             self.skip_ws();
             if self.eat("@")
-                || (self.before("_")) && {
+                || (self.peek_is("_")) && {
                     self.i += 1;
                     true
                 }
             {
-                weight = weight + self.number_of().map_or(Frac(2, 1), Frac::from_val) - ONE;
+                weight = weight + self.number().map_or(Frac(2, 1), Frac::from_f64) - ONE;
                 continue;
             }
             if self.eat("!") {
-                let n = self.number_of().map_or(Frac(2, 1), Frac::from_val);
+                let n = self.number().map_or(Frac(2, 1), Frac::from_f64);
                 if n.1 != 1 {
                     return self.e("! needs a whole number");
                 }
@@ -197,8 +197,8 @@ impl Reader {
                 apply_method.push((
                     true,
                     Box::new(move |p| {
-                        let h = p.to_num;
-                        p.loop_stmt(k).fast(k).with_steps(h)
+                        let h = p.steps;
+                        p.repeat_cycles(k).fast(k).with_steps(h)
                     }),
                 ));
                 weight = k;
@@ -213,13 +213,13 @@ impl Reader {
                 }
                 let n = self.suffixes()?.0;
                 self.skip_ws();
-                let r = if self.eat(",") || !self.before(")") {
+                let r = if self.eat(",") || !self.peek_is(")") {
                     self.skip_ws();
-                    if self.before(")") { None } else { Some(self.suffixes()?.0) }
+                    if self.peek_is(")") { None } else { Some(self.suffixes()?.0) }
                 } else {
                     None
                 };
-                self.leave(")")?;
+                self.close(")")?;
                 apply_method.push((
                     false,
                     Box::new(move |p| {
@@ -233,27 +233,27 @@ impl Reader {
                             )
                         };
                         k.map(|v| V::List(Rc::new(vec![v])))
-                            .join_with(&n, false, append_to)
-                            .join_with(&r, false, append_to)
-                            .unwrap_pat(move |v| if let V::List(l) = v { f(&p, l) } else { Pat::silence() })
+                            .join_with(&n, false, join_colon)
+                            .join_with(&r, false, join_colon)
+                            .inner_join(move |v| if let V::List(l) = v { f(&p, l) } else { Pat::silence() })
                     }),
                 ));
                 continue;
             }
             if self.eat("/") {
                 let n = self.atom()?.0;
-                apply_method.push((false, Box::new(move |p| apply_fx(p, n.clone(), |p, k| p.slow(k)))));
+                apply_method.push((false, Box::new(move |p| scale_by(p, n.clone(), |p, k| p.slow(k)))));
                 continue;
             }
             if self.eat("*") {
                 let n = self.atom()?.0;
-                apply_method.push((false, Box::new(move |p| apply_fx(p, n.clone(), |p, k| p.fast(k)))));
+                apply_method.push((false, Box::new(move |p| scale_by(p, n.clone(), |p, k| p.fast(k)))));
                 continue;
             }
             if self.eat("?") {
-                let x = self.number_of().unwrap_or(0.5);
-                let t = OFFSET * Frac(self.seed_of, 1);
-                self.seed_of += 1;
+                let x = self.number().unwrap_or(0.5);
+                let t = OFFSET * Frac(self.seed, 1);
+                self.seed += 1;
                 apply_method.push((false, Box::new(move |p| signal::thin_out(&p, &signal::rand().early(t), x))));
                 continue;
             }
@@ -296,7 +296,7 @@ impl Reader {
         }
         Ok((p, weight))
     }
-    fn args_list(&mut self) -> R<Grain> {
+    fn seq(&mut self) -> R<Grain> {
         self.skip_ws();
         let h = self.eat("^");
         let mut v = vec![self.suffixes()?];
@@ -311,20 +311,20 @@ impl Reader {
         let w = v.iter().fold(ZERO, |a, x| a + x.1);
         let k = hat(&v);
         let mut p = Pat::arranged(v.into_iter().map(|(p, w)| (w, p)).collect());
-        p.to_num = Some(w * k.unwrap_or(ONE));
+        p.steps = Some(w * k.unwrap_or(ONE));
         p.hat = h || k.is_some();
         Ok((p, w))
     }
-    fn slow_seq(&mut self) -> R<Vec<Grain>> {
-        let mut v = vec![self.args_list()?];
+    fn layer(&mut self) -> R<Vec<Grain>> {
+        let mut v = vec![self.seq()?];
         loop {
             self.skip_ws();
-            if self.eat(",") { v.push(self.args_list()?) } else { return Ok(v) }
+            if self.eat(",") { v.push(self.seq()?) } else { return Ok(v) }
         }
     }
     /// , stacks   | picks one   . groups
     fn tuple_fn(&mut self) -> R<Grain> {
-        let a = self.args_list()?;
+        let a = self.seq()?;
         self.skip_ws();
         let k = match self.c.get(self.i) {
             Some(',') => ",",
@@ -337,22 +337,22 @@ impl Reader {
             self.skip_ws();
             self.eat(k)
         } {
-            v.push(self.args_list()?)
+            v.push(self.seq()?)
         }
-        let t = OFFSET * Frac(self.seed_of, 1);
+        let t = OFFSET * Frac(self.seed, 1);
         let h = hat(&v);
         let v: Vec<Pat> = v.into_iter().map(|x| x.0).collect();
         Ok((
             match k {
                 "," => overlay(v, h),
                 "|" => {
-                    self.seed_of += 1;
+                    self.seed += 1;
                     let mut p = signal::choose(&signal::rand().early(t).segment(ONE), v, Join::Inside).with_steps(h);
                     p.hat = h.is_some();
                     p
                 }
                 _ => {
-                    self.seed_of += 1;
+                    self.seed += 1;
                     let mut p = Pat::sequence(v);
                     p.hat = h.is_some();
                     p
@@ -363,17 +363,17 @@ impl Reader {
     }
 }
 fn hat(v: &[Grain]) -> Option<Frac> {
-    lcm(v.iter().filter(|x| x.0.hat).map(|x| x.0.to_num))
+    lcm(v.iter().filter(|x| x.0.hat).map(|x| x.0.steps))
 }
 fn overlay(v: Vec<Pat>, k: Option<Frac>) -> Pat {
     let mut p = Pat::stack_all(v);
     if k.is_some() {
-        p.to_num = k;
+        p.steps = k;
         p.hat = true
     }
     p
 }
-fn append_to(a: &V, b: &V) -> Option<V> {
+fn join_colon(a: &V, b: &V) -> Option<V> {
     let V::List(l) = a else { return None };
     let mut l = (**l).clone();
     l.push(b.clone());

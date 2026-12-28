@@ -144,9 +144,9 @@ impl Fft {
     }
 }
 /// A reverb built like Strudel's room (noise that fades and gets darker)
-pub fn room_ir(secs: f64, fade: f64, lp: f64, dim: f64, seed_of: u32) -> [Vec<f32>; 2] {
+pub fn room_ir(secs: f64, fade: f64, lp: f64, dim: f64, seed: u32) -> [Vec<f32>; 2] {
     let (lp, dim) = (lp.min(23990.0), dim.min(23990.0));
-    let mut g = Rng(seed_of | 1);
+    let mut g = Rng(seed | 1);
     let m = (secs * 1.5 * SR as f64) as usize;
     let nd = secs * SR as f64;
     let mut o = [0, 1].map(|_| {
@@ -187,17 +187,17 @@ fn normalize_pair(o: &mut [Vec<f32>; 2]) {
     }
 }
 /// Uses a recording as the impulse response. A speed below 1 plays it backwards (like Strudel's irspeed)
-pub fn clip_ir(c: &[std::sync::Arc<Vec<f32>>; 2], secs: f64, speed: f64, start_index: f64) -> [Vec<f32>; 2] {
+pub fn clip_ir(c: &[std::sync::Arc<Vec<f32>>; 2], secs: f64, speed: f64, start: f64) -> [Vec<f32>; 2] {
     let mut o = [0, 1].map(|i| {
         let v = &c[i];
         let n = v.len();
-        let fanchor_amt = (start_index.clamp(0.0, 1.0) * n as f64).floor();
+        let offset = (start.clamp(0.0, 1.0) * n as f64).floor();
         (0..n)
             .map(|i| {
                 if i as f64 >= secs * SR as f64 {
                     return 0.0;
                 }
-                let p = (fanchor_amt + i as f64 * speed.abs()) as usize % n;
+                let p = (offset + i as f64 * speed.abs()) as usize % n;
                 if speed < 1.0 && p > 0 { v[n - p] } else { v[p] }
             })
             .collect()

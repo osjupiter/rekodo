@@ -33,7 +33,12 @@ export function createEditor(area, layer, onChange) {
   const scroll = () => { layer.style.transform = `translate(${-area.scrollLeft}px,${-area.scrollTop}px)` }
   const changed = () => { if (!queued) { queued = true; requestAnimationFrame(draw) } onChange() }
   // Typed or pasted text goes through here so that undo keeps working
-  const insert = text => { area.focus(); if (!document.execCommand('insertText', false, text)) { area.setRangeText(text, area.selectionStart, area.selectionEnd, 'end'); changed() } }
+  const insert = text => {
+    area.focus(); const old = area.value, a = area.selectionStart, z = area.selectionEnd, wanted = old.slice(0, a) + text + old.slice(z), run = (command, x) => document.execCommand(command, false, x) && area.value === wanted
+    // Chrome's insertText loses a line when text with several lines is redone, so those go in as escaped HTML
+    if (text.includes('\n') && run('insertHTML', escape(text)) || area.value === old && run('insertText', text)) return
+    if (area.value !== wanted) { area.value = old; area.setRangeText(text, a, z, 'end'); changed() }
+  }
   /** The tag that contains or touches a position: [start, end] */
   const tagAt = (at, inside) => { for (const m of area.value.matchAll(TAG)) { const a = m.index, z = a + m[0].length; if (inside ? a < at && at < z : a <= at && at <= z) return [a, z] } }
   // A tag behaves like one character: the caret cannot stop inside it

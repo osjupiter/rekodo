@@ -24,26 +24,26 @@ fn name(b: Option<&str>, s: &str) -> String {
 }
 /// The length comes from --bars, then const bars, then the total of arrange, and defaults to 16 bars
 pub fn script(src: &str, length: Option<f64>) -> Result<Song, String> {
-    crate::interp::reset();
+    crate::interp::reset_globals();
     let (v, e) = run_script(src)?;
-    let p = functions::close(v)?.ok_or("nothing to play. Put a pattern on the last line or after $:")?;
-    let to_num = match e.lookup("nagasa").or_else(|| e.lookup("bars")) {
+    let p = functions::final_pattern(v)?.ok_or("nothing to play. Put a pattern on the last line or after $:")?;
+    let written = match e.lookup("nagasa").or_else(|| e.lookup("bars")) {
         Some(V::Num(x)) => Some(x),
         Some(V::Pat(p)) => p.query(Frac(0, 1), Frac(1, 1)).first().and_then(|h| h.v.num()),
         _ => None,
     };
-    let finish_at = length.or(to_num).or(functions::LENGTH.get()).unwrap_or(16.0).ceil().max(1.0) as usize;
+    let bars = length.or(written).or(functions::LENGTH.get()).unwrap_or(16.0).ceil().max(1.0) as usize;
     let cps = functions::CPS.get();
     let gain_curve = functions::GAIN_CURVE.take();
     let mut o = vec![];
-    for c in 0..finish_at {
+    for c in 0..bars {
         crate::webaudio::NOW.set(c as f64 / cps);
         let h = p.query(Frac(c as i128, 1), Frac(c as i128 + 1, 1));
         if let Some(e) = take_failure() {
             return Err(format!("bar {}: {e}", c + 1));
         }
         for h in h {
-            if !h.start_index() {
+            if !h.has_onset() {
                 continue;
             }
             let w = h.whole.unwrap();
@@ -108,5 +108,5 @@ pub fn script(src: &str, length: Option<f64>) -> Result<Song, String> {
         }
     }
     o.sort_by(|a, b| a.0.total_cmp(&b.0));
-    Ok((o, finish_at, cps))
+    Ok((o, bars, cps))
 }

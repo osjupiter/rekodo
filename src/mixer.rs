@@ -6,7 +6,7 @@ use crate::{
     dsp::*,
     modulate::{BLOCK_PHASE, CLOCK, reliance, reset_reliance},
     par_map,
-    params::{ParamVal, Params, n, read_in, s, to_line as hash_key},
+    params::{ParamVal, Params, from_line, n, s, to_line as hash_key},
     voice::*,
 };
 use std::io::{Read, Write};
@@ -22,11 +22,11 @@ pub type Event = (f64, f64, Params);
 fn out_key(v: &Params) -> String {
     s(v, "orbit").unwrap_or("1".into())
 }
-fn exists(v: &Params, k: &str) -> bool {
+fn is_on(v: &Params, k: &str) -> bool {
     n(v, k).is_some_and(|x| x > 0.0)
 }
 fn has_echo(v: &Params) -> bool {
-    exists(v, "delay") && n(v, "delaytime").is_none_or(|x| x > 0.0) && n(v, "delayfeedback").is_none_or(|x| x > 0.0)
+    is_on(v, "delay") && n(v, "delaytime").is_none_or(|x| x > 0.0) && n(v, "delayfeedback").is_none_or(|x| x > 0.0)
 }
 /// Numbers of the buses this note reads from (s("bus:n") and bmod)
 fn bus_list(v: &Params) -> Vec<String> {
@@ -34,17 +34,17 @@ fn bus_list(v: &Params) -> Vec<String> {
     if s(v, "s").is_some_and(|s| s == "bus") {
         o.push(s(v, "n").unwrap_or("0".into()))
     }
-    let mut inspect = |x: Option<&ParamVal>| {
+    let mut scan = |x: Option<&ParamVal>| {
         if let Some(ParamVal::Obj(l)) = x {
             for (_, x) in l {
                 o.push(x.get("bus").map_or("0".into(), |b| b.str()))
             }
         }
     };
-    inspect(v.get("bmod"));
+    scan(v.get("bmod"));
     if let Some(ParamVal::List(f)) = v.get("FX") {
         for f in f {
-            inspect(f.get("bmod"))
+            scan(f.get("bmod"))
         }
     }
     o
@@ -62,7 +62,7 @@ pub struct Flow {
 }
 impl Flow {
     /// Walks through all notes from the start and decides the settings per orbit. A setting lasts until a note changes it
-    fn inspect(h: &[Event], cps: f64) -> BTreeMap<String, Flow> {
+    fn scan(h: &[Event], cps: f64) -> BTreeMap<String, Flow> {
         let mut o: BTreeMap<String, Flow> = BTreeMap::new();
         for (t, _, v) in h {
             let t = t / cps;
@@ -85,9 +85,9 @@ impl Flow {
                     q.echoes.push((t, d, f))
                 }
             }
-            if exists(v, "room") {
-                let now_val = q.reverbs.last().map(|x| &x.1);
-                if now_val.is_none_or(|m| {
+            if is_on(v, "room") {
+                let now = q.reverbs.last().map(|x| &x.1);
+                if now.is_none_or(|m| {
                     REVERB_KEYS.iter().any(|(k, _)| n(v, k).is_some_and(|x| n(m, k) != Some(x))) || v.get("ir") != m.get("ir")
                 }) {
                     let mut m = Params::new();
@@ -118,7 +118,7 @@ impl Flow {
         self.echoes.len() < 2 && self.reverbs.len() < 2 && self.djf.is_empty() && self.duck.is_empty() && self.ch.is_none()
     }
     /// The end of an orbit: djf, duck, output channels
-    fn finalize(&self, q: &mut Stereo) {
+    fn finish(&self, q: &mut Stereo) {
         if !self.djf.is_empty() {
             for c in [&mut q.l, &mut q.r] {
                 let (mut a, mut b, mut j) = (0f64, 0f64, 0);
@@ -158,9 +158,9 @@ impl Flow {
         if let Some(ch) = &self.ch {
             let mut o = Stereo::new(q.l.len());
             for (i, c) in ch.iter().enumerate() {
-                let origin = if i % 2 == 0 { &q.l } else { &q.r };
+                let start0 = if i % 2 == 0 { &q.l } else { &q.r };
                 let target = if c.rem_euclid(2) == 0 { &mut o.l } else { &mut o.r };
-                for (a, b) in target.iter_mut().zip(origin) {
+                for (a, b) in target.iter_mut().zip(start0) {
                     *a += b
                 }
             }
@@ -174,29 +174,29 @@ type Slot = (i64, usize, usize); // sample offset of the start, position within 
 struct Dupes(HashMap<String, Peers>);
 #[derive(Default)]
 struct Peers {
-    rest_of: AtomicUsize,
+    left: AtomicUsize,
     reliance: OnceLock<u8>,
     sound: Mutex<HashMap<Slot, Arc<OnceLock<Option<Rendered>>>>>,
 }
 impl Dupes {
-    fn hash_key(d: f64, v: &Params) -> String {
+    fn event_key(d: f64, v: &Params) -> String {
         hash_key(&(0.0, d, v.clone()))
     }
     fn new(h: &[Event]) -> Self {
         let mut o = HashMap::<String, Peers>::new();
         for (_, d, v) in h {
-            *o.entry(Self::hash_key(*d, v)).or_default().rest_of.get_mut() += 1
+            *o.entry(Self::event_key(*d, v)).or_default().left.get_mut() += 1
         }
-        o.retain(|_, x| *x.rest_of.get_mut() > 1);
+        o.retain(|_, x| *x.left.get_mut() > 1);
         Dupes(o)
     }
-    fn play_name(&self, sz: &Samples, b: f64, d: f64, v: &Params, cps: f64) -> Option<(usize, Rendered)> {
-        let i0 = start_index(v, b / cps);
+    fn render_note(&self, sz: &Samples, b: f64, d: f64, v: &Params, cps: f64) -> Option<(usize, Rendered)> {
+        let i0 = start_sample(v, b / cps);
         let construct = || {
             reset_reliance();
-            play_name(sz, v, b / cps, d / cps, b, cps).map(|(_, x, place)| Arc::new((x, place)))
+            render(sz, v, b / cps, d / cps, b, cps).map(|(_, x, place)| Arc::new((x, place)))
         };
-        let Some(q) = self.0.get(&Self::hash_key(d, v)) else { return construct().map(|x| (i0, x)) };
+        let Some(q) = self.0.get(&Self::event_key(d, v)) else { return construct().map(|x| (i0, x)) };
         let mut first_err = None;
         let reliance = *q.reliance.get_or_init(|| {
             first_err = Some(construct());
@@ -205,25 +205,25 @@ impl Dupes {
         let o = if reliance & CLOCK != 0 {
             first_err.unwrap_or_else(construct)
         } else {
-            let (sub, inner, reset) = placement(v, b / cps);
-            let k = if reliance & BLOCK_PHASE != 0 { (sub, inner, reset) } else { (sub, 0, 0) };
+            let (sub, inner, start_sec) = reuse_key(v, b / cps);
+            let k = if reliance & BLOCK_PHASE != 0 { (sub, inner, start_sec) } else { (sub, 0, 0) };
             let x = q.sound.lock().unwrap().entry(k).or_default().clone();
             x.get_or_init(|| first_err.unwrap_or_else(construct)).clone()
         };
-        if q.rest_of.fetch_sub(1, Relaxed) == 1 {
+        if q.left.fetch_sub(1, Relaxed) == 1 {
             q.sound.lock().unwrap().clear()
         }
         o.map(|x| (i0, x))
     }
 }
-pub fn render_all(sz: &Samples, h: &[Event], cps: f64, origin: usize, m: usize, flow: Option<&Flow>) -> Stereo {
-    let hash_key = |v: &Params| {
+pub fn render_all(sz: &Samples, h: &[Event], cps: f64, start0: usize, m: usize, flow: Option<&Flow>) -> Stereo {
+    let event_key = |v: &Params| {
         let mut k = out_key(v);
         if flow.is_none() {
             if has_echo(v) {
                 k += &format!("|{:?} {:?}", n(v, "delaytime"), n(v, "delayfeedback"))
             }
-            if exists(v, "room") {
+            if is_on(v, "room") {
                 k += &format!("|{:?} {:?}", REVERB_KEYS.map(|x| n(v, x.0)), s(v, "ir"))
             }
         }
@@ -231,23 +231,23 @@ pub fn render_all(sz: &Samples, h: &[Event], cps: f64, origin: usize, m: usize, 
     };
     let mut ob: BTreeMap<String, BTreeMap<i64, Vec<&Event>>> = BTreeMap::new();
     for x in h {
-        ob.entry(hash_key(&x.2)).or_default().entry(x.0.floor() as i64).or_default().push(x)
+        ob.entry(event_key(&x.2)).or_default().entry(x.0.floor() as i64).or_default().push(x)
     }
     let todo: Vec<(usize, i64, &Vec<&Event>)> = ob.values().enumerate().flat_map(|(i, b)| b.iter().map(move |(k, v)| (i, *k, v))).collect();
-    let absent = Mutex::new(BTreeMap::<String, usize>::new());
+    let missing = Mutex::new(BTreeMap::<String, usize>::new());
     let ks: Vec<(&String, &Params)> = ob
         .iter()
         .map(|(k, b)| {
-            (k, b.values().flatten().map(|x| &x.2).find(|v| exists(v, "room") || has_echo(v)).unwrap_or(&b.values().next().unwrap()[0].2))
+            (k, b.values().flatten().map(|x| &x.2).find(|v| is_on(v, "room") || has_echo(v)).unwrap_or(&b.values().next().unwrap()[0].2))
         })
         .collect();
     // orbits with the same reverb settings and noise seed are mixed first and get one reverb (convolution and addition can swap places)
     let mut rooms: BTreeMap<String, (Vec<(f64, Params)>, u32, Mutex<Stereo>)> = BTreeMap::new();
-    let find_index: Vec<String> = ks
+    let room_of: Vec<String> = ks
         .iter()
         .map(|(k, v)| {
-            let dg = k.split('|').next().unwrap();
-            let seed_of = 7 + dg.len() as u32 * 131 + dg.as_bytes().first().copied().unwrap_or(49) as u32;
+            let orbit = k.split('|').next().unwrap();
+            let seed = 7 + orbit.len() as u32 * 131 + orbit.as_bytes().first().copied().unwrap_or(49) as u32;
             let e: Vec<(f64, Params)> = match flow {
                 Some(q) => q.reverbs.clone(),
                 None => vec![(
@@ -258,15 +258,15 @@ pub fn render_all(sz: &Samples, h: &[Event], cps: f64, origin: usize, m: usize, 
                         .collect(),
                 )],
             };
-            let name = format!("{seed_of} {e:?}");
-            rooms.entry(name.clone()).or_insert((e, seed_of, Mutex::new(Stereo::new(0))));
+            let name = format!("{seed} {e:?}");
+            rooms.entry(name.clone()).or_insert((e, seed, Mutex::new(Stereo::new(0))));
             name
         })
         .collect();
     // what is only added up shares one buffer instead of one per orbit (a buffer as long as the song is large)
     let outer = Mutex::new(Stereo::new(0));
     let echoes: Vec<Mutex<Stereo>> = ks.iter().map(|_| Mutex::new(Stereo::new(0))).collect();
-    let append_to = |o: &mut Stereo, a: usize, x: &Stereo, k: f32| {
+    let mix_in = |o: &mut Stereo, a: usize, x: &Stereo, k: f32| {
         let l = x.l.len().min(m.saturating_sub(a));
         if o.l.len() < a + l {
             o.l.resize(a + l, 0.0);
@@ -277,32 +277,32 @@ pub fn render_all(sz: &Samples, h: &[Event], cps: f64, origin: usize, m: usize, 
             o.r[a + i] += x.r[i] * k
         }
     };
-    let same_as = Dupes::new(h);
-    let single = |bar: &i64, xs: &[&Event]| {
-        let az = (((*bar as f64 / cps - 0.06) * SR as f64).max(0.0) as usize).max(origin);
+    let dupes = Dupes::new(h);
+    let render_bar = |bar: &i64, xs: &[&Event]| {
+        let bar_start = (((*bar as f64 / cps - 0.06) * SR as f64).max(0.0) as usize).max(start0);
         let mut o = [0; 3].map(Stereo::new);
         for (b, d, v) in xs.iter() {
             if n(v, "_level").is_none_or(|x| x > 0.0) {
                 crate::host::add_progress(1)
             }
-            let Some((i0, sound)) = same_as.play_name(sz, *b, *d, v, cps) else {
-                *absent.lock().unwrap().entry(s(v, "s").unwrap_or_default()).or_default() += 1;
+            let Some((i0, sound)) = dupes.render_note(sz, *b, *d, v, cps) else {
+                *missing.lock().unwrap().entry(s(v, "s").unwrap_or_default()).or_default() += 1;
                 continue;
             };
             let (x, place) = &*sound;
-            if i0 < az {
+            if i0 < bar_start {
                 continue;
             }
-            let a = i0 - az;
-            if a + az - origin >= m {
+            let a = i0 - bar_start;
+            if a + bar_start - start0 >= m {
                 continue;
             }
             let dry = n(v, "dry").unwrap_or(1.0) as f32;
             if dry != 0.0 {
-                append_to(&mut o[0], a, x, dry)
+                mix_in(&mut o[0], a, x, dry)
             }
-            for (j, (k, exists, y)) in [("delay", has_echo(v), &place[0]), ("room", exists(v, "room"), &place[1])].into_iter().enumerate() {
-                if !exists {
+            for (j, (k, on, y)) in [("delay", has_echo(v), &place[0]), ("room", is_on(v, "room"), &place[1])].into_iter().enumerate() {
+                if !on {
                     continue;
                 }
                 let w = n(v, k).unwrap() as f32;
@@ -313,17 +313,17 @@ pub fn render_all(sz: &Samples, h: &[Event], cps: f64, origin: usize, m: usize, 
                             *x *= w + y
                         }
                     }
-                    append_to(&mut o[j + 1], a, &x, 1.0)
+                    mix_in(&mut o[j + 1], a, &x, 1.0)
                 } else {
-                    append_to(&mut o[j + 1], a, x, w)
+                    mix_in(&mut o[j + 1], a, x, w)
                 }
             }
         }
-        (az - origin, o)
+        (bar_start - start0, o)
     };
     par_map(&todo, |_, (oi, bar, xs)| {
-        let (a, o) = single(bar, xs);
-        for (g, o) in [&outer, &echoes[*oi], &rooms[&find_index[*oi]].2].into_iter().zip(&o) {
+        let (a, o) = render_bar(bar, xs);
+        for (g, o) in [&outer, &echoes[*oi], &rooms[&room_of[*oi]].2].into_iter().zip(&o) {
             if !o.l.is_empty() {
                 let mut g = g.lock().unwrap();
                 if g.l.capacity() == 0 {
@@ -331,22 +331,22 @@ pub fn render_all(sz: &Samples, h: &[Event], cps: f64, origin: usize, m: usize, 
                     g.l.reserve_exact(m);
                     g.r.reserve_exact(m)
                 }
-                append_to(&mut g, a, o, 1.0)
+                mix_in(&mut g, a, o, 1.0)
             }
         }
     });
-    let reset = origin as f64 / SR as f64;
+    let start_sec = start0 as f64 / SR as f64;
     // for each stretch with the same settings
     let rooms: Vec<(Vec<(f64, Params)>, u32, Stereo)> =
         rooms.into_values().map(|(e, t, g)| (e, t, g.into_inner().unwrap())).filter(|x| !x.2.l.is_empty()).collect();
     let echoes: Vec<Stereo> = echoes.into_iter().map(|g| g.into_inner().unwrap()).collect();
     let mut todo: Vec<(&Stereo, usize, usize, usize, &Params, u32)> = vec![];
-    for (e, seed_of, g) in &rooms {
+    for (e, seed, g) in &rooms {
         for (j, (t, v)) in e.iter().enumerate() {
-            let a = if j == 0 { 0 } else { ((t - reset).max(0.0) * SR as f64) as usize };
-            let b = e.get(j + 1).map_or(m, |x| ((x.0 - reset).max(0.0) * SR as f64) as usize).min(m);
+            let a = if j == 0 { 0 } else { ((t - start_sec).max(0.0) * SR as f64) as usize };
+            let b = e.get(j + 1).map_or(m, |x| ((x.0 - start_sec).max(0.0) * SR as f64) as usize).min(m);
             if a < b {
-                todo.extend([0, 1].map(|c| (g, c, a, b, v, *seed_of)))
+                todo.extend([0, 1].map(|c| (g, c, a, b, v, *seed)))
             }
         }
     }
@@ -362,14 +362,14 @@ pub fn render_all(sz: &Samples, h: &[Event], cps: f64, origin: usize, m: usize, 
             *x += y
         }
     };
-    par_map(&todo, |_, (g, c, a, b, v, seed_of)| {
+    par_map(&todo, |_, (g, c, a, b, v, seed)| {
         let x = if *c == 0 { &g.l } else { &g.r };
         let x = &x[(*a).min(x.len())..(*b).min(x.len())];
         if x.iter().all(|x| *x == 0.0) {
             return;
         }
-        let ir = ir_cache.lock().unwrap().entry(format!("{v:?}{seed_of}")).or_default().clone();
-        let ir = &ir.get_or_init(|| reverb_ir(sz, v, *seed_of))[*c];
+        let ir = ir_cache.lock().unwrap().entry(format!("{v:?}{seed}")).or_default().clone();
+        let ir = &ir.get_or_init(|| reverb_ir(sz, v, *seed))[*c];
         let mut o = zero((x.len() + ir.len()).min(b - a));
         convolve(x, ir, &mut o);
         add_outer(*c, *a, &o)
@@ -383,12 +383,12 @@ pub fn render_all(sz: &Samples, h: &[Event], cps: f64, origin: usize, m: usize, 
             Some(q) => q.echoes.clone(),
             None => vec![(0.0, n(v, "delaytime").unwrap_or(0.375), n(v, "delayfeedback").unwrap_or(0.5))],
         };
-        let bi = e.iter().map(|x| x.1.max(0.003) * (1.0 + 1e-5f64.ln() / x.2.max(1e-3).ln())).fold(0.0, f64::max);
-        let l = (g.l.len() + (bi * SR as f64) as usize + SR / 10).min(m);
+        let tail = e.iter().map(|x| x.1.max(0.003) * (1.0 + 1e-5f64.ln() / x.2.max(1e-3).ln())).fold(0.0, f64::max);
+        let l = (g.l.len() + (tail * SR as f64) as usize + SR / 10).min(m);
         for (c, x) in [&g.l, &g.r].into_iter().enumerate() {
             let (mut u, mut o, mut j) = (vec![0f32; l + 1], vec![0f32; l], 0);
             for i in 0..l {
-                while j + 1 < e.len() && (e[j + 1].0 - reset) * SR as f64 <= i as f64 {
+                while j + 1 < e.len() && (e[j + 1].0 - start_sec) * SR as f64 <= i as f64 {
                     j += 1
                 }
                 let p = i as f64 - (e[j].1 * SR as f64).max(128.0);
@@ -405,13 +405,13 @@ pub fn render_all(sz: &Samples, h: &[Event], cps: f64, origin: usize, m: usize, 
     let mut out = outer.into_inner().unwrap();
     out.l.resize(m, 0.0);
     out.r.resize(m, 0.0);
-    let q = absent.into_inner().unwrap();
+    let q = missing.into_inner().unwrap();
     if !q.is_empty() {
         eprintln!("sounds that could not be played: {q:?}")
     }
     out
 }
-fn expect(d: &[Event]) -> std::collections::BTreeSet<String> {
+fn needed_sounds(d: &[Event]) -> std::collections::BTreeSet<String> {
     let mut o = std::collections::BTreeSet::new();
     for (_, _, v) in d {
         o.insert(s(v, "_sound").or(s(v, "s")).unwrap_or_default());
@@ -424,10 +424,10 @@ fn expect(d: &[Event]) -> std::collections::BTreeSet<String> {
 }
 /// The bars to update first: just ahead of what is playing, before the rest. Wraps around at the end of the song
 #[derive(Clone, Copy)]
-pub struct Dest {
-    pub start_index: f64,
+pub struct Window {
+    pub start: f64,
     pub length: f64,
-    pub program: f64,
+    pub total: f64,
 }
 /// Number of notes left for later
 pub static REMAINING: AtomicUsize = AtomicUsize::new(0);
@@ -482,13 +482,13 @@ pub fn update_mix(
     secs: f64,
     dir: &str,
     flow: Option<&Flow>,
-    target: Option<Dest>,
+    target: Option<Window>,
 ) -> (Stereo, usize) {
     let m = (secs * SR as f64) as usize;
     std::fs::create_dir_all(dir).unwrap();
     let (fo, fh) = (format!("{dir}/mix.f32"), format!("{dir}/mix.haps"));
     let postfix: Vec<String> = h.iter().map(hash_key).collect();
-    let order = format!(
+    let header = format!(
         "{:?} {m} {:?} {cps} {:?}",
         std::fs::metadata(format!("{sound_dir}/index.txt")).and_then(|x| x.modified()).ok(),
         std::env::current_exe().and_then(std::fs::metadata).and_then(|x| x.modified()).ok(),
@@ -500,47 +500,47 @@ pub fn update_mix(
     };
     let before = std::fs::read_to_string(&fh).unwrap_or_default();
     let mut ml = before.lines();
-    let same_as = ml.next() == Some(order.as_str());
-    let mut to_num = BTreeMap::<&str, i32>::new();
+    let dupes = ml.next() == Some(header.as_str());
+    let mut counts = BTreeMap::<&str, i32>::new();
     let mut o = Stereo::new(0);
-    if same_as && let Some(x) = load_mix(&fo, m) {
+    if dupes && let Some(x) = load_mix(&fo, m) {
         o = x;
         for l in ml {
-            *to_num.entry(l).or_default() -= 1
+            *counts.entry(l).or_default() -= 1
         }
     }
-    let mut before: Vec<&str> = if to_num.is_empty() { vec![] } else { before.lines().skip(1).collect() };
+    let mut before: Vec<&str> = if counts.is_empty() { vec![] } else { before.lines().skip(1).collect() };
     for l in &postfix {
-        *to_num.entry(l).or_default() += 1
+        *counts.entry(l).or_default() += 1
     }
     // if the notes to subtract and add outnumber the song, dropping the old mix and rendering the new notes is faster
-    if !before.is_empty() && to_num.values().filter(|c| **c != 0).count() >= postfix.len() {
+    if !before.is_empty() && counts.values().filter(|c| **c != 0).count() >= postfix.len() {
         before.clear();
-        to_num.clear();
+        counts.clear();
         o = Stereo::new(0);
         for l in &postfix {
-            *to_num.entry(l).or_default() += 1
+            *counts.entry(l).or_default() += 1
         }
     }
     // changes outside the range wait, and the old notes stay for now
-    let many = to_num.values().filter(|c| **c != 0).count() > FEW;
+    let many = counts.values().filter(|c| **c != 0).count() > FEW;
     let outer = |l: &str| {
         let t: f64 = l.split('\t').next().and_then(|t| t.parse().ok()).unwrap_or(0.0);
-        many && target.is_some_and(|s| (t - s.start_index).rem_euclid(s.program) >= s.length)
+        many && target.is_some_and(|s| (t - s.start).rem_euclid(s.total) >= s.length)
     };
-    let rest_of = to_num.iter().filter(|(l, c)| **c != 0 && outer(l)).count();
-    REMAINING.fetch_add(rest_of, Relaxed);
-    let to_render: i32 = to_num.values().filter(|c| **c > 0).sum();
+    let left = counts.iter().filter(|(l, c)| **c != 0 && outer(l)).count();
+    REMAINING.fetch_add(left, Relaxed);
+    let to_render: i32 = counts.values().filter(|c| **c > 0).sum();
     crate::host::add_progress(postfix.len().saturating_sub(to_render as usize));
-    let now_val: Vec<&str> = if rest_of == 0 {
+    let now: Vec<&str> = if left == 0 {
         postfix.iter().map(|x| x.as_str()).collect()
     } else {
         before.into_iter().filter(|l| outer(l)).chain(postfix.iter().map(|x| x.as_str()).filter(|l| !outer(l))).collect()
     };
     let mut d = vec![];
-    for (l, c) in to_num {
+    for (l, c) in counts {
         if c != 0 && !outer(l) {
-            let Some(mut x) = read_in(l) else { continue };
+            let Some(mut x) = from_line(l) else { continue };
             x.2.insert("_level".into(), ParamVal::Num(n(&x.2, "_level").unwrap_or(1.0) * c as f64));
             d.push(x)
         }
@@ -550,7 +550,7 @@ pub fn update_mix(
         return (o, 0);
     }
     d.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let sz = Samples::read_in(sound_dir, &expect(&d));
+    let sz = Samples::load(sound_dir, &needed_sounds(&d));
     let a = ((d[0].0 / cps - 0.1) * SR as f64).max(0.0) as usize;
     if a >= m {
         stretch(&mut o);
@@ -569,11 +569,11 @@ pub fn update_mix(
         }
     }
     save_mix(&fo, &o).unwrap();
-    std::fs::write(&fh, order + "\n" + &now_val.join("\n") + "\n").unwrap();
+    std::fs::write(&fh, header + "\n" + &now.join("\n") + "\n").unwrap();
     (o, d.len())
 }
 /// cut / scut: a recording stops when the next one with the same number starts. The time it stops (seconds) is written into the note
-fn tokenize(h: &mut [Event], cps: f64) {
+fn apply_cuts(h: &mut [Event], cps: f64) {
     let (mut cut, mut scut) = (BTreeMap::<String, usize>::new(), BTreeMap::<String, (f64, Vec<usize>)>::new());
     for i in 0..h.len() {
         let v = &h[i].2;
@@ -608,10 +608,17 @@ fn tokenize(h: &mut [Event], cps: f64) {
     }
 }
 /// The whole song. What is sent to bus(n) is mixed first, and s("bus:n") plays that mix like an instrument. Returns the song and the number of notes rendered
-pub fn render_song(sound_dir: &str, h: &[Event], cps: f64, secs: f64, dir: &str, within: Option<Dest>) -> Result<(Stereo, usize), String> {
+pub fn render_song(
+    sound_dir: &str,
+    h: &[Event],
+    cps: f64,
+    secs: f64,
+    dir: &str,
+    within: Option<Window>,
+) -> Result<(Stereo, usize), String> {
     let mut h = h.to_vec();
-    tokenize(&mut h, cps);
-    let flow = Flow::inspect(&h, cps);
+    apply_cuts(&mut h, cps);
+    let flow = Flow::scan(&h, cps);
     // group by destination. "" is the main output, others are bus numbers
     let mut target: BTreeMap<String, Vec<Event>> = BTreeMap::from([(String::new(), vec![])]);
     for (a, d, v) in &h {
@@ -624,7 +631,7 @@ pub fn render_song(sound_dir: &str, h: &[Event], cps: f64, secs: f64, dir: &str,
         }
         let (bus, bg) = (v.remove("bus"), n(&v, "busgain").unwrap_or(1.0));
         v.remove("busgain");
-        let sends = [has_echo(&v), exists(&v, "room")];
+        let sends = [has_echo(&v), is_on(&v, "room")];
         let q = &flow[&out_key(&v)];
         if !sends[0] {
             for k in ["delay", "delaytime", "delayfeedback"] {
@@ -663,16 +670,17 @@ pub fn render_song(sound_dir: &str, h: &[Event], cps: f64, secs: f64, dir: &str,
     }
     let m = (secs * SR as f64) as usize;
     let mut sz = Samples(Default::default(), Default::default());
-    let mut to_num = 0;
+    let mut counts = 0;
     crate::host::start_progress(target.values().map(|x| x.len()).sum());
-    let mut rest_of: Vec<String> = target.keys().rev().cloned().collect();
+    let mut left: Vec<String> = target.keys().rev().cloned().collect();
     loop {
-        let Some(i) = rest_of.iter().position(|k| {
-            (!k.is_empty() || rest_of.len() == 1) && target[k].iter().flat_map(|x| bus_list(&x.2)).all(|b| !rest_of.contains(&b))
-        }) else {
+        let Some(i) = left
+            .iter()
+            .position(|k| (!k.is_empty() || left.len() == 1) && target[k].iter().flat_map(|x| bus_list(&x.2)).all(|b| !left.contains(&b)))
+        else {
             return Err("a bus feeds back into itself".into());
         };
-        let k = rest_of.remove(i);
+        let k = left.remove(i);
         // orbits whose settings change, or that have djf or duck, keep a mix of their own and get their finish on every run
         let mut cost_by_name = BTreeMap::<String, f64>::new();
         for (_, d, v) in &target[&k] {
@@ -695,9 +703,9 @@ pub fn render_song(sound_dir: &str, h: &[Event], cps: f64, secs: f64, dir: &str,
             };
             let dir = is_heavy.map_or(dir.clone(), |s| format!("{dir}/heavy_{}", s.replace('/', "_")));
             let (mut x, c) = update_mix(sound_dir, &f, cps, secs, &dir, q, within);
-            to_num += c;
+            counts += c;
             if !b.is_empty() {
-                let mut y = Samples::read_in(sound_dir, &expect(&b));
+                let mut y = Samples::load(sound_dir, &needed_sounds(&b));
                 y.1 = std::mem::take(&mut sz.1);
                 let z = render_all(&y, &b, cps, 0, m, q);
                 sz.1 = y.1;
@@ -706,7 +714,7 @@ pub fn render_song(sound_dir: &str, h: &[Event], cps: f64, secs: f64, dir: &str,
                 }
             }
             if let Some(q) = q {
-                q.finalize(&mut x)
+                q.finish(&mut x)
             }
             if o.l.iter().all(|x| *x == 0.0) && o.r.iter().all(|x| *x == 0.0) {
                 o = x
@@ -717,7 +725,7 @@ pub fn render_song(sound_dir: &str, h: &[Event], cps: f64, secs: f64, dir: &str,
             }
         }
         if k.is_empty() {
-            return Ok((o, to_num));
+            return Ok((o, counts));
         }
         sz.1.insert(k, o);
     }
@@ -740,19 +748,19 @@ pub fn stem(sound_dir: &str, h: &[Event], cps: f64, secs: f64, dir: &str) -> Res
 type Ducks = Vec<(f64, f64, f64, f64)>;
 fn duck_plan(h: &[Event], cps: f64) -> BTreeMap<String, Ducks> {
     let mut o: BTreeMap<String, Ducks> = BTreeMap::new();
-    let mut exists = std::collections::BTreeSet::new();
-    let sequence = |v: &Params, k: &str, d: f64| match v.get(k) {
+    let mut is_on = std::collections::BTreeSet::new();
+    let numbers = |v: &Params, k: &str, d: f64| match v.get(k) {
         Some(ParamVal::List(l)) => l.iter().map(|x| x.num().unwrap_or(d)).collect(),
         Some(x) => vec![x.num().unwrap_or(d)],
         None => vec![d],
     };
     for (t, _, v) in h {
-        exists.insert(out_key(v));
+        is_on.insert(out_key(v));
         let Some(d) = v.get("duckorbit") else { continue };
         let target = if let ParamVal::List(l) = d { l.iter().map(|x| x.str()).collect() } else { vec![d.str()] };
-        let (on, at, amount) = (sequence(v, "duckonset", 0.0), sequence(v, "duckattack", 0.1), sequence(v, "duckdepth", 1.0));
+        let (on, at, amount) = (numbers(v, "duckonset", 0.0), numbers(v, "duckattack", 0.1), numbers(v, "duckdepth", 1.0));
         for (i, s) in target.into_iter().enumerate() {
-            if exists.contains(&s) {
+            if is_on.contains(&s) {
                 let g = |l: &Vec<f64>| *l.get(i).unwrap_or(&l[0]);
                 o.entry(s).or_default().push((t / cps, g(&on), g(&at).max(0.002), g(&amount)))
             }
@@ -763,26 +771,26 @@ fn duck_plan(h: &[Event], cps: f64) -> BTreeMap<String, Ducks> {
 /// The volume curve of the scheduled ducking. If the next one comes on the way back up, it goes down again from there
 fn duck_curve(e: &Ducks, m: usize) -> Vec<f32> {
     let mut o = vec![1f32; m];
-    let mut now_val = 1f64;
-    let write_out = |o: &mut Vec<f32>, t0: f64, t1: f64, a: f64, b: f64, finish_at: f64| {
-        let (p, q) = ((t0 * SR as f64).ceil().max(0.0) as usize, (t1.min(finish_at) * SR as f64).ceil().max(0.0) as usize);
+    let mut now = 1f64;
+    let ramp = |o: &mut Vec<f32>, t0: f64, t1: f64, a: f64, b: f64, until: f64| {
+        let (p, q) = ((t0 * SR as f64).ceil().max(0.0) as usize, (t1.min(until) * SR as f64).ceil().max(0.0) as usize);
         let k = (b / a).ln() / (t1 - t0).max(1e-9);
         for i in p..q.min(m) {
             o[i] = (a * (k * (i as f64 / SR as f64 - t0)).exp()) as f32
         }
-        let t = finish_at.min(t1);
+        let t = until.min(t1);
         a * (k * (t - t0).max(0.0)).exp()
     };
     for (i, (t, on, at, amount)) in e.iter().enumerate() {
         let t0 = (t - 0.01).max(0.0);
-        let finish_at = e.get(i + 1).map_or(f64::INFINITY, |x| (x.0 - 0.01).max(0.0));
-        let floor_to = (1.0 - amount.sqrt()).max(0.01).min(now_val);
-        let v = write_out(&mut o, t0, t + on, now_val, floor_to, finish_at);
-        now_val = if finish_at <= t + on {
+        let until = e.get(i + 1).map_or(f64::INFINITY, |x| (x.0 - 0.01).max(0.0));
+        let floor_to = (1.0 - amount.sqrt()).max(0.01).min(now);
+        let v = ramp(&mut o, t0, t + on, now, floor_to, until);
+        now = if until <= t + on {
             v
         } else {
-            let v = write_out(&mut o, t + on, t + on + at, floor_to, 1.0, finish_at);
-            if finish_at < t + on + at { v } else { 1.0 }
+            let v = ramp(&mut o, t + on, t + on + at, floor_to, 1.0, until);
+            if until < t + on + at { v } else { 1.0 }
         }
     }
     o

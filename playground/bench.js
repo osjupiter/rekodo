@@ -59,7 +59,7 @@ const runs = {
     area().setSelectionRange(end, end); const back = new w.InputEvent('beforeinput', { inputType: 'deleteContentBackward', bubbles: true, cancelable: true }); area().dispatchEvent(back)
     check('Backspace removes a whole tag', area().value === short.slice(0, at) + short.slice(end)); d.execCommand('undo'); check('Undo brings it back', area().value === short)
     area().setSelectionRange(at, end); const cut = take('cut'); check('Cut takes the full bytes', cut === uri && !area().value.includes('#1')); paste(cut); check('Paste puts them back', area().value === short)
-    const states = []; for (const c of ['undo', 'undo', 'redo', 'redo']) { d.execCommand(c); states.push(area().value) }
+    const states = []; for (const c of ['undo', 'undo', 'redo', 'redo']) { d.execCommand(c); states.push(area().value.slice(0, 60)) }
     check('Undo and redo', area().value === short, area().value === short ? '' : JSON.stringify(states)); setScore(score); check('Pasting over everything', area().value === short, JSON.stringify(area().value))
     area().setSelectionRange(end + 3, end + 3); await sleep(50); area().setSelectionRange(at + 3, at + 3); await sleep(50); check('The caret stays out of tags', area().selectionStart <= at || area().selectionStart >= end, String(area().selectionStart - at))
     let r = await until(() => press('play'), DONE); check('Plays', true, r.text)

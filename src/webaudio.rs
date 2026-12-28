@@ -23,7 +23,7 @@ pub enum AudioObj {
 pub struct Context {
     sr: f64,
     n: usize,
-    finish_at: J,
+    end: J,
 }
 /// One node. inputs = (the node it comes from, which output, which input here)
 pub struct Node {
@@ -33,7 +33,7 @@ pub struct Node {
     z: RefCell<HashMap<String, J>>,
     inputs: RefCell<Vec<(Rc<Node>, usize, usize)>>,
     target: RefCell<Vec<Dest>>,
-    formants: usize,
+    outputs: usize,
     when: Cell<(f64, f64, f64, f64)>,
 }
 #[derive(Clone)]
@@ -64,10 +64,10 @@ thread_local! { static MASTER: RefCell<Option<(J, Rc<Context>, Rc<Node>)>> = con
 fn js_obj(m: AudioObj) -> J {
     object(Inner::AudioObj(m), [])
 }
-fn typed(x: &J) -> R<Rc<TypedArray>> {
+fn as_typed(x: &J) -> R<Rc<TypedArray>> {
     if let J::TypedArray(t) = x { Ok(t.clone()) } else { Err("expected a Float32Array".into()) }
 }
-fn new_node(name: &'static str, sr: f64, formants: usize, t: &[(&'static str, f64)]) -> Rc<Node> {
+fn new_node(name: &'static str, sr: f64, outs: usize, t: &[(&'static str, f64)]) -> Rc<Node> {
     Rc::new(Node {
         name,
         sr,
@@ -77,11 +77,11 @@ fn new_node(name: &'static str, sr: f64, formants: usize, t: &[(&'static str, f6
         z: RefCell::default(),
         inputs: RefCell::default(),
         target: RefCell::default(),
-        formants,
+        outputs: outs,
         when: Cell::new((f64::INFINITY, 0.0, f64::INFINITY, f64::INFINITY)),
     })
 }
-fn new_buffer(sr: f64, ch: Vec<Vec<f32>>) -> J {
+fn audio_buffer(sr: f64, ch: Vec<Vec<f32>>) -> J {
     let n = ch.first().map_or(0, |c| c.len());
     js_obj(AudioObj::WaveBuf(Rc::new(WaveBuf { sr, n, ch: ch.iter().map(|c| TypedArray::f32s(c)).collect() })))
 }
@@ -90,10 +90,10 @@ fn master() -> (J, Rc<Context>, Rc<Node>) {
     MASTER.with_borrow_mut(|z| {
         z.get_or_insert_with(|| {
             let sr = SR as f64;
-            let g = new_node("Zentai", sr, 1, &[("gain", 1.0)]);
-            let o = new_node("Owari", sr, 2, &[]);
+            let g = new_node("Master", sr, 1, &[("gain", 1.0)]);
+            let o = new_node("Destination", sr, 2, &[]);
             connect(&g, &o, 0, 0);
-            let base_url = Rc::new(Context { sr, n: 0, finish_at: js_obj(AudioObj::Node(o)) });
+            let base_url = Rc::new(Context { sr, n: 0, end: js_obj(AudioObj::Node(o)) });
             g.z.borrow_mut().insert("context".into(), js_obj(AudioObj::Context(base_url.clone())));
             (obj([("output", obj([("destinationGain", js_obj(AudioObj::Node(g.clone())))]))]), base_url, g)
         })
@@ -119,8 +119,8 @@ pub fn construct(n: &str, a: &[J]) -> R<J> {
     }
     let g = |i: usize, k: &str, d: f64| -> R<f64> {
         if let Some(x @ J::Obj(_)) = a.first() {
-            let v = fetch(x, k)?;
-            return if v.absent() { Ok(d) } else { v.number_of() };
+            let v = get_prop(x, k)?;
+            return if v.absent() { Ok(d) } else { v.num() };
         }
         num_arg(a, i, d)
     };
@@ -128,11 +128,11 @@ pub fn construct(n: &str, a: &[J]) -> R<J> {
     if !((1.0..2e8).contains(&k) && (1.0..=32.0).contains(&ch) && (3000.0..=768000.0).contains(&sr)) {
         return throw("OfflineAudioContext(channels, length, sampleRate) got invalid numbers");
     }
-    let finish_at = js_obj(AudioObj::Node(new_node("Owari", sr, ch as usize, &[])));
-    Ok(js_obj(AudioObj::Context(Rc::new(Context { sr, n: k as usize, finish_at }))))
+    let end = js_obj(AudioObj::Node(new_node("Destination", sr, ch as usize, &[])));
+    Ok(js_obj(AudioObj::Context(Rc::new(Context { sr, n: k as usize, end: end }))))
 }
 impl AudioObj {
-    pub fn pat_kind(&self) -> &'static str {
+    pub fn kind(&self) -> &'static str {
         match self {
             AudioObj::Context(_) => "OfflineAudioContext",
             AudioObj::Node(_) => "AudioNode",
@@ -140,12 +140,12 @@ impl AudioObj {
             AudioObj::WaveBuf(_) => "AudioBuffer",
         }
     }
-    pub fn fetch(&self, n: &str) -> R<J> {
+    pub fn get(&self, n: &str) -> R<J> {
         Ok(match self {
             AudioObj::Context(b) => match n {
                 "sampleRate" => J::Num(b.sr),
                 "length" => J::Num(b.n as f64),
-                "destination" => b.finish_at.clone(),
+                "destination" => b.end.clone(),
                 "currentTime" => J::Num(if b.n == 0 { NOW.get() } else { 0.0 }),
                 "state" => J::str("running"),
                 _ => J::Undef,
@@ -173,9 +173,9 @@ impl AudioObj {
         })
     }
     /// Changes a parameter or type. Stops on unknown names
-    pub fn put(&self, n: &str, v: &J) -> R<()> {
+    pub fn set(&self, n: &str, v: &J) -> R<()> {
         match self {
-            AudioObj::Param(t) if n == "value" => t.v.set(v.number_of()?),
+            AudioObj::Param(t) if n == "value" => t.v.set(v.num()?),
             AudioObj::Node(f) => {
                 if !matches!(
                     n,
@@ -217,7 +217,7 @@ impl AudioObj {
         };
         Ok(Some(match self {
             AudioObj::Context(b) => {
-                let f = |name, formants, t: &[(&'static str, f64)]| js_obj(AudioObj::Node(new_node(name, b.sr, formants, t)));
+                let f = |name, outs, t: &[(&'static str, f64)]| js_obj(AudioObj::Node(new_node(name, b.sr, outs, t)));
                 match n {
                     "createGain" => f("Gain", 1, &[("gain", 1.0)]),
                     "createBiquadFilter" => f("BiquadFilter", 1, &[("frequency", 350.0), ("detune", 0.0), ("Q", 1.0), ("gain", 0.0)]),
@@ -239,15 +239,17 @@ impl AudioObj {
                     "createConstantSource" => f("ConstantSource", 1, &[("offset", 1.0)]),
                     "createChannelSplitter" => f("ChannelSplitter", k(0, 6.0)? as usize, &[]),
                     "createChannelMerger" => f("ChannelMerger", k(0, 6.0)? as usize, &[]),
-                    "createBuffer" => new_buffer(k(2, b.sr)?, vec![vec![0.0; k(1, 0.0)?.max(0.0) as usize]; k(0, 1.0)?.max(1.0) as usize]),
+                    "createBuffer" => {
+                        audio_buffer(k(2, b.sr)?, vec![vec![0.0; k(1, 0.0)?.max(0.0) as usize]; k(0, 1.0)?.max(1.0) as usize])
+                    }
                     "decodeAudioData" => {
-                        let J::Obj(o) = exists(a, 0) else { return throw("decodeAudioData needs an ArrayBuffer") };
+                        let J::Obj(o) = arg(a, 0) else { return throw("decodeAudioData needs an ArrayBuffer") };
                         let Inner::Buf(z) = &o.n else { return throw("decodeAudioData needs an ArrayBuffer") };
                         let r = match assets::decode(z.b(), b.sr as usize) {
-                            Ok(c) => new_buffer(b.sr, c),
+                            Ok(c) => audio_buffer(b.sr, c),
                             Err(e) => return throw(&e),
                         };
-                        if !exists(a, 1).absent() {
+                        if !arg(a, 1).absent() {
                             call(&a[1], std::slice::from_ref(&r))?;
                         }
                         r
@@ -256,21 +258,21 @@ impl AudioObj {
                         if b.n == 0 {
                             return Ok(None);
                         }
-                        let J::Obj(o) = &b.finish_at else { return Ok(None) };
+                        let J::Obj(o) = &b.end else { return Ok(None) };
                         let Inner::AudioObj(AudioObj::Node(f)) = &o.n else { return Ok(None) };
-                        new_buffer(b.sr, arith(f, b.n, None)?)
+                        audio_buffer(b.sr, render(f, b.n, None)?)
                     }
                     "resume" | "suspend" | "close" => J::Undef,
                     _ => return Ok(None),
                 }
             }
             AudioObj::Node(f) => match n {
-                "connect" => match change(&exists(a, 0))? {
+                "connect" => match change(&arg(a, 0))? {
                     AudioObj::Node(g) => {
                         let (o, i) = (k(1, 0.0)? as usize, k(2, 0.0)? as usize);
-                        if f.name == "ChannelSplitter" && o >= f.formants
+                        if f.name == "ChannelSplitter" && o >= f.outputs
                             || f.name != "ChannelSplitter" && o > 0
-                            || g.name == "ChannelMerger" && i >= g.formants
+                            || g.name == "ChannelMerger" && i >= g.outputs
                         {
                             return throw("connect: no input or output with that number");
                         }
@@ -285,7 +287,7 @@ impl AudioObj {
                     _ => return throw("connect: invalid destination"),
                 },
                 "disconnect" => {
-                    let only = if exists(a, 0).absent() { None } else { Some(change(&a[0])?) };
+                    let only = if arg(a, 0).absent() { None } else { Some(change(&a[0])?) };
                     f.target.borrow_mut().retain(|s| {
                         let matching = match (&only, s) {
                             (None, _) => true,
@@ -325,7 +327,7 @@ impl AudioObj {
                     "setValueCurveAtTime" => Automation::Line(
                         k(1, 0.0)?,
                         k(2, 0.0)?,
-                        arranged(&exists(a, 0))?.iter().map(|x| x.number_of().map(|x| x as f32)).collect::<R<_>>()?,
+                        iterate(&arg(a, 0))?.iter().map(|x| x.num().map(|x| x as f32)).collect::<R<_>>()?,
                     ),
                     "cancelScheduledValues" | "cancelAndHoldAtTime" => {
                         let i = k(0, 0.0)?;
@@ -346,7 +348,7 @@ impl AudioObj {
                 },
                 "copyToChannel" | "copyFromChannel" => {
                     let (s, c, z) =
-                        (typed(&exists(a, 0))?, typed(b.ch.get(k(1, 0.0)? as usize).unwrap_or(&J::Undef))?, k(2, 0.0)? as usize);
+                        (as_typed(&arg(a, 0))?, as_typed(b.ch.get(k(1, 0.0)? as usize).unwrap_or(&J::Undef))?, k(2, 0.0)? as usize);
                     if n == "copyToChannel" {
                         for i in 0..s.n {
                             c.set(i + z, s.get(i))
@@ -366,25 +368,25 @@ impl AudioObj {
         if let AudioObj::WaveBuf(b) = self {
             let mut v = vec![b.sr.to_bits(), b.n as u64];
             for c in &b.ch {
-                v.push(assets::hash_key(0xcbf29ce484222325, typed(c).ok()?.b()))
+                v.push(assets::hash_key(0xcbf29ce484222325, as_typed(c).ok()?.b()))
             }
             Some(v)
         } else {
             None
         }
     }
-    pub fn write_out(&self, o: &mut Vec<u8>) -> Option<()> {
+    pub fn serialize(&self, o: &mut Vec<u8>) -> Option<()> {
         let AudioObj::WaveBuf(b) = self else { return None };
         for x in [b.sr as u64, b.n as u64, b.ch.len() as u64] {
             o.extend(x.to_le_bytes())
         }
         for c in &b.ch {
-            o.extend(typed(c).ok()?.b())
+            o.extend(as_typed(c).ok()?.b())
         }
         Some(())
     }
 }
-pub fn read_in(b: &[u8], i: &mut usize) -> Option<J> {
+pub fn deserialize(b: &[u8], i: &mut usize) -> Option<J> {
     let mut g = || {
         *i += 8;
         Some(u64::from_le_bytes(b.get(*i - 8..*i)?.try_into().ok()?) as usize)
@@ -395,7 +397,7 @@ pub fn read_in(b: &[u8], i: &mut usize) -> Option<J> {
         v.push(b.get(*i..*i + n * 4)?.as_chunks::<4>().0.iter().map(|x| f32::from_le_bytes([x[0], x[1], x[2], x[3]])).collect());
         *i += n * 4
     }
-    Some(new_buffer(sr as f64, v))
+    Some(audio_buffer(sr as f64, v))
 }
 impl Automation {
     fn when(&self) -> f64 {
@@ -452,7 +454,7 @@ impl Param {
 // ---------- computing the graph ----------
 type Flow = Vec<Vec<f32>>; // one waveform per channel
 /// A node being computed: waveforms per output, incoming waveforms (delays only), z = filter memory, p = oscillator phase
-struct Inner2 {
+struct Running {
     f: Rc<Node>,
     ch: usize,
     de: Vec<Flow>,
@@ -460,8 +462,8 @@ struct Inner2 {
     z: Vec<[f64; 2]>,
     p: f64,
 }
-fn arith(finish_at: &Rc<Node>, n: usize, origin: Option<&Stereo>) -> R<Flow> {
-    let mut v: Vec<Rc<Node>> = vec![finish_at.clone()];
+fn render(end: &Rc<Node>, n: usize, origin: Option<&Stereo>) -> R<Flow> {
+    let mut v: Vec<Rc<Node>> = vec![end.clone()];
     let find_index = |v: &[Rc<Node>], f: &Rc<Node>| v.iter().position(|x| Rc::ptr_eq(x, f));
     let parents = |f: &Node| -> Vec<Rc<Node>> {
         f.inputs
@@ -481,8 +483,8 @@ fn arith(finish_at: &Rc<Node>, n: usize, origin: Option<&Stereo>) -> R<Flow> {
         i += 1
     }
     let e: Vec<Vec<usize>> = v.iter().map(|f| parents(f).iter().map(|x| find_index(&v, x).unwrap()).collect()).collect();
-    let tuple_fn = cycles_in(&e);
-    let mut s: Vec<Inner2> = v.iter().map(|f| Inner2 { f: f.clone(), ch: 1, de: vec![], incoming: vec![], z: vec![], p: 0.0 }).collect();
+    let tuple_fn = loop_order(&e);
+    let mut s: Vec<Running> = v.iter().map(|f| Running { f: f.clone(), ch: 1, de: vec![], incoming: vec![], z: vec![], p: 0.0 }).collect();
     // settle the number of channels. There can be loops, so repeat until nothing changes
     let prop = |f: &Node, k: &str| f.z.borrow().get(k).cloned().unwrap_or(J::Undef);
     let bufch = |f: &Node| match prop(f, "buffer") {
@@ -496,26 +498,26 @@ fn arith(finish_at: &Rc<Node>, n: usize, origin: Option<&Stereo>) -> R<Flow> {
         for i in 0..v.len() {
             let m = v[i].inputs.borrow().iter().map(|x| s[find_index(&v, &x.0).unwrap()].ch).max().unwrap_or(1);
             s[i].ch = match v[i].name {
-                "Zentai" | "StereoPanner" => 2,
+                "Master" | "StereoPanner" => 2,
                 "BufferSource" => bufch(&v[i]),
                 "Convolver" => m.min(2).max(bufch(&v[i]).min(2)),
-                "ChannelMerger" | "Owari" => v[i].formants,
+                "ChannelMerger" | "Destination" => v[i].outputs,
                 "ChannelSplitter" | "Oscillator" | "ConstantSource" => 1,
                 _ => m,
             }
         }
     }
     for x in &mut s {
-        x.de = vec![vec![vec![0.0; n]; x.ch]; if x.f.name == "ChannelSplitter" { x.f.formants } else { 1 }];
+        x.de = vec![vec![vec![0.0; n]; x.ch]; if x.f.name == "ChannelSplitter" { x.f.outputs } else { 1 }];
         x.z = vec![[0.0; 2]; x.ch];
-        if x.f.name == "Zentai"
+        if x.f.name == "Master"
             && let Some(m) = origin
         {
             x.de[0] = vec![m.l.clone(), m.r.clone()]
         }
     }
     // sum the waveforms that arrive at input k of node i. c = number of channels wanted
-    let expect = |s: &[Inner2], inputs: &[(usize, usize)], c: usize, a: usize, b: usize, separate: bool| -> Flow {
+    let gather = |s: &[Running], inputs: &[(usize, usize)], c: usize, a: usize, b: usize, separate: bool| -> Flow {
         let mut o = vec![vec![0f32; b - a]; c];
         for (j, d) in inputs {
             let w = &s[*j].de[(*d).min(s[*j].de.len() - 1)];
@@ -544,19 +546,19 @@ fn arith(finish_at: &Rc<Node>, n: usize, origin: Option<&Stereo>) -> R<Flow> {
         }
         o
     };
-    let nn = |t: &Rc<Param>, s: &[Inner2], a: usize, b: usize, sr: f64| -> Result<Vec<f64>, f64> {
+    let nn = |t: &Rc<Param>, s: &[Running], a: usize, b: usize, sr: f64| -> Result<Vec<f64>, f64> {
         let inputs: Vec<(usize, usize)> = t.inputs.borrow().iter().map(|x| (find_index(&v, &x.0).unwrap(), x.1)).collect();
         if inputs.is_empty() && t.events.borrow().is_empty() {
             return Err(t.v.get());
         }
         let automated = if t.events.borrow().is_empty() { None } else { Some(()) };
-        let w = expect(s, &inputs, 1, a, b, false);
+        let w = gather(s, &inputs, 1, a, b, false);
         Ok((a..b).map(|i| automated.map_or(t.v.get(), |_| t.at(i as f64 / sr)) + w[0][i - a] as f64).collect())
     };
-    let susumu = |s: &mut Vec<Inner2>, i: usize, a: usize, b: usize, cycles_in: bool| -> R<()> {
+    let step = |s: &mut Vec<Running>, i: usize, a: usize, b: usize, in_loop: bool| -> R<()> {
         let f = v[i].clone();
         let sr = f.sr;
-        let t = |s: &[Inner2], k: &str| nn(&f.t.iter().find(|x| x.0 == k).unwrap().1, s, a, b, sr);
+        let t = |s: &[Running], k: &str| nn(&f.t.iter().find(|x| x.0 == k).unwrap().1, s, a, b, sr);
         let g = |t: &Result<Vec<f64>, f64>, i: usize| match t {
             Ok(v) => v[i],
             Err(x) => *x,
@@ -565,7 +567,7 @@ fn arith(finish_at: &Rc<Node>, n: usize, origin: Option<&Stereo>) -> R<Flow> {
         let total: Vec<(usize, usize)> = inputs.iter().map(|x| (x.0, x.1)).collect();
         let c = s[i].ch;
         let de: Vec<Flow> = match f.name {
-            "Zentai" => {
+            "Master" => {
                 let k = t(s, "gain");
                 for y in &mut s[i].de[0] {
                     for (i, y) in y[a..b].iter_mut().enumerate() {
@@ -574,9 +576,9 @@ fn arith(finish_at: &Rc<Node>, n: usize, origin: Option<&Stereo>) -> R<Flow> {
                 }
                 return Ok(());
             }
-            "Owari" => vec![expect(s, &total, c, a, b, c > 2)],
+            "Destination" => vec![gather(s, &total, c, a, b, c > 2)],
             "Gain" => {
-                let mut x = expect(s, &total, c, a, b, false);
+                let mut x = gather(s, &total, c, a, b, false);
                 let k = t(s, "gain");
                 for y in &mut x {
                     for (i, y) in y.iter_mut().enumerate() {
@@ -587,18 +589,18 @@ fn arith(finish_at: &Rc<Node>, n: usize, origin: Option<&Stereo>) -> R<Flow> {
             }
             "ChannelSplitter" => {
                 let m = total.iter().map(|x| s[x.0].ch).max().unwrap_or(1);
-                let x = expect(s, &total, m, a, b, false);
-                (0..f.formants).map(|k| vec![x.get(k).cloned().unwrap_or(vec![0.0; b - a])]).collect()
+                let x = gather(s, &total, m, a, b, false);
+                (0..f.outputs).map(|k| vec![x.get(k).cloned().unwrap_or(vec![0.0; b - a])]).collect()
             }
             "ChannelMerger" => vec![
-                (0..f.formants)
+                (0..f.outputs)
                     .map(|k| {
-                        expect(s, &inputs.iter().filter(|x| x.2 == k).map(|x| (x.0, x.1)).collect::<Vec<_>>(), 1, a, b, false).remove(0)
+                        gather(s, &inputs.iter().filter(|x| x.2 == k).map(|x| (x.0, x.1)).collect::<Vec<_>>(), 1, a, b, false).remove(0)
                     })
                     .collect(),
             ],
             "WaveShaper" => {
-                let mut x = expect(s, &total, c, a, b, false);
+                let mut x = gather(s, &total, c, a, b, false);
                 if let J::TypedArray(k) = prop(&f, "curve") {
                     let k = k.vec32();
                     let m = k.len();
@@ -618,17 +620,17 @@ fn arith(finish_at: &Rc<Node>, n: usize, origin: Option<&Stereo>) -> R<Flow> {
                 vec![x]
             }
             "BiquadFilter" => {
-                let mut x = expect(s, &total, c, a, b, false);
+                let mut x = gather(s, &total, c, a, b, false);
                 let ty = prop(&f, "type");
                 let ty = if ty.absent() { "lowpass".to_string() } else { ty.text() };
                 let (h, d, q, db) = (t(s, "frequency"), t(s, "detune"), t(s, "Q"), t(s, "gain"));
-                let run_loop = [&h, &d, &q, &db].iter().any(|x| x.is_ok());
-                let k = |i: usize| filter_stage(&ty, g(&h, i) * 2f64.powf(g(&d, i) / 1200.0), g(&q, i), g(&db, i), sr);
+                let process = [&h, &d, &q, &db].iter().any(|x| x.is_ok());
+                let k = |i: usize| biquad_coeffs(&ty, g(&h, i) * 2f64.powf(g(&d, i) / 1200.0), g(&q, i), g(&db, i), sr);
                 let mut e = k(0)?;
-                let ks = if run_loop { (0..b - a).map(k).collect::<R<Vec<_>>>()? } else { vec![] };
+                let ks = if process { (0..b - a).map(k).collect::<R<Vec<_>>>()? } else { vec![] };
                 for (y, z) in x.iter_mut().zip(&mut s[i].z) {
                     for (i, y) in y.iter_mut().enumerate() {
-                        if run_loop {
+                        if process {
                             e = ks[i]
                         }
                         let p = *y as f64;
@@ -642,9 +644,9 @@ fn arith(finish_at: &Rc<Node>, n: usize, origin: Option<&Stereo>) -> R<Flow> {
             }
             "Delay" => {
                 let k = t(s, "delayTime");
-                let upper = prop(&f, "max").number_of().unwrap_or(1.0) * sr;
-                if !cycles_in {
-                    s[i].incoming = expect(s, &total, c, a, b, false)
+                let upper = prop(&f, "max").num().unwrap_or(1.0) * sr;
+                if !in_loop {
+                    s[i].incoming = gather(s, &total, c, a, b, false)
                 }
                 let x = &s[i].incoming;
                 vec![
@@ -653,7 +655,7 @@ fn arith(finish_at: &Rc<Node>, n: usize, origin: Option<&Stereo>) -> R<Flow> {
                             let w: &[f32] = x.get(q).or(x.first()).map_or(&[], |x| x);
                             (0..b - a)
                                 .map(|i| {
-                                    let d = (g(&k, i) * sr).clamp(if cycles_in { 128.0 } else { 0.0 }, upper.max(128.0));
+                                    let d = (g(&k, i) * sr).clamp(if in_loop { 128.0 } else { 0.0 }, upper.max(128.0));
                                     let p = (a + i) as f64 - d;
                                     if p <= -1.0 {
                                         return 0.0;
@@ -671,7 +673,7 @@ fn arith(finish_at: &Rc<Node>, n: usize, origin: Option<&Stereo>) -> R<Flow> {
             "StereoPanner" => {
                 let k = t(s, "pan");
                 let m = total.iter().map(|x| s[x.0].ch).max().unwrap_or(1).min(2);
-                let x = expect(s, &total, m, a, b, false);
+                let x = gather(s, &total, m, a, b, false);
                 let mut o = vec![vec![0f32; b - a]; 2];
                 for i in 0..b - a {
                     let p = g(&k, i).clamp(-1.0, 1.0);
@@ -695,7 +697,7 @@ fn arith(finish_at: &Rc<Node>, n: usize, origin: Option<&Stereo>) -> R<Flow> {
                 vec![o]
             }
             "Convolver" => {
-                if cycles_in {
+                if in_loop {
                     return Err("a Convolver cannot be part of a loop".into());
                 }
                 let J::Obj(o) = prop(&f, "buffer") else { return Ok(()) };
@@ -703,7 +705,7 @@ fn arith(finish_at: &Rc<Node>, n: usize, origin: Option<&Stereo>) -> R<Flow> {
                 if h.sr != sr {
                     return throw("the sample rate of the Convolver buffer does not match");
                 }
-                let mut h = h.ch.iter().map(|c| Ok(typed(c)?.vec32())).collect::<R<Flow>>()?;
+                let mut h = h.ch.iter().map(|c| Ok(as_typed(c)?.vec32())).collect::<R<Flow>>()?;
                 if h.len() > 2 {
                     return Err("a Convolver buffer can have at most 2 channels".into());
                 }
@@ -714,7 +716,7 @@ fn arith(finish_at: &Rc<Node>, n: usize, origin: Option<&Stereo>) -> R<Flow> {
                     h.iter_mut().flatten().for_each(|x| *x *= k)
                 }
                 let m = total.iter().map(|x| s[x.0].ch).max().unwrap_or(1).min(2);
-                let x = expect(s, &total, m, a, b, false);
+                let x = gather(s, &total, m, a, b, false);
                 vec![
                     (0..c)
                         .map(|q| {
@@ -731,10 +733,10 @@ fn arith(finish_at: &Rc<Node>, n: usize, origin: Option<&Stereo>) -> R<Flow> {
                 let (t0, at, offs_len, t1) = f.when.get();
                 let (k, d) = (t(s, "playbackRate"), t(s, "detune"));
                 let l = prop(&f, "loop").truthy();
-                let (l0, l1) = (prop(&f, "loopStart").number_of()?, prop(&f, "loopEnd").number_of()?);
+                let (l0, l1) = (prop(&f, "loopStart").num()?, prop(&f, "loopEnd").num()?);
                 let nh = h.n as f64;
                 let (l0, l1) = if l1 > l0 && l0 >= 0.0 { (l0 * h.sr, (l1 * h.sr).min(nh)) } else { (0.0, nh) };
-                let h2 = h.ch.iter().map(|c| Ok(typed(c)?.vec32())).collect::<R<Flow>>()?;
+                let h2 = h.ch.iter().map(|c| Ok(as_typed(c)?.vec32())).collect::<R<Flow>>()?;
                 let mut o = vec![vec![0f32; b - a]; c];
                 let mut p = if a == 0 { f64::NAN } else { s[i].p };
                 for i in 0..b - a {
@@ -816,7 +818,7 @@ fn arith(finish_at: &Rc<Node>, n: usize, origin: Option<&Stereo>) -> R<Flow> {
     };
     for k in &tuple_fn {
         if k.len() == 1 && !e[k[0]].contains(&k[0]) {
-            susumu(&mut s, k[0], 0, n, false)?;
+            step(&mut s, k[0], 0, n, false)?;
             continue;
         }
         // a loop: delays first give out what they heard up to the last block, then the rest in order, and at the end the inputs are stored
@@ -826,7 +828,7 @@ fn arith(finish_at: &Rc<Node>, n: usize, origin: Option<&Stereo>) -> R<Flow> {
         }
         let e2: Vec<Vec<usize>> =
             opt_num.iter().map(|i| e[*i].iter().filter_map(|j| opt_num.iter().position(|x| x == j)).collect()).collect();
-        let list_of: Vec<usize> = cycles_in(&e2).into_iter().flatten().map(|i| opt_num[i]).collect();
+        let list_of: Vec<usize> = loop_order(&e2).into_iter().flatten().map(|i| opt_num[i]).collect();
         for i in &slow_nodes {
             s[*i].incoming = vec![vec![0.0; n]; s[*i].ch]
         }
@@ -834,15 +836,15 @@ fn arith(finish_at: &Rc<Node>, n: usize, origin: Option<&Stereo>) -> R<Flow> {
         while a < n {
             let b = (a + 128).min(n);
             for i in &slow_nodes {
-                susumu(&mut s, *i, a, b, true)?
+                step(&mut s, *i, a, b, true)?
             }
             for i in &list_of {
-                susumu(&mut s, *i, a, b, true)?
+                step(&mut s, *i, a, b, true)?
             }
             for i in &slow_nodes {
                 let z: Vec<(usize, usize)> = v[*i].inputs.borrow().iter().map(|x| (find_index(&v, &x.0).unwrap(), x.1)).collect();
                 let c = s[*i].ch;
-                for (d, w) in expect(&s, &z, c, a, b, false).into_iter().enumerate() {
+                for (d, w) in gather(&s, &z, c, a, b, false).into_iter().enumerate() {
                     s[*i].incoming[d][a..b].copy_from_slice(&w)
                 }
             }
@@ -852,7 +854,7 @@ fn arith(finish_at: &Rc<Node>, n: usize, origin: Option<&Stereo>) -> R<Flow> {
     Ok(s.swap_remove(0).de.swap_remove(0))
 }
 /// Orders the nodes from the inputs on, with each loop as one group
-fn cycles_in(e: &[Vec<usize>]) -> Vec<Vec<usize>> {
+fn loop_order(e: &[Vec<usize>]) -> Vec<Vec<usize>> {
     struct S<'a> {
         e: &'a [Vec<usize>],
         order: Vec<usize>,
@@ -900,7 +902,7 @@ fn cycles_in(e: &[Vec<usize>]) -> Vec<Vec<usize>> {
     s.o
 }
 /// Filter coefficients. Q is in decibels for lowpass and highpass
-fn filter_stage(ty: &str, hz: f64, q: f64, db: f64, sr: f64) -> R<[f64; 5]> {
+fn biquad_coeffs(ty: &str, hz: f64, q: f64, db: f64, sr: f64) -> R<[f64; 5]> {
     let w = PI * (hz / (sr / 2.0)).clamp(0.0, 1.0);
     let (s, c) = w.sin_cos();
     let a = 10f64.powf(db / 40.0);
@@ -938,7 +940,7 @@ fn filter_stage(ty: &str, hz: f64, q: f64, db: f64, sr: f64) -> R<[f64; 5]> {
 /// If the score put effects on the output of the whole song, runs the finished song through them
 pub fn run_master(o: Stereo) -> R<Stereo> {
     let Some((_, base_url, g)) = MASTER.with_borrow(|z| z.clone()) else { return Ok(o) };
-    let J::Obj(w) = &base_url.finish_at else { return Ok(o) };
+    let J::Obj(w) = &base_url.end else { return Ok(o) };
     let Inner::AudioObj(AudioObj::Node(f)) = &w.n else { return Ok(o) };
     if f.inputs.borrow().len() == 1
         && Rc::ptr_eq(&f.inputs.borrow()[0].0, &g)
@@ -948,7 +950,7 @@ pub fn run_master(o: Stereo) -> R<Stereo> {
         return Ok(o);
     }
     let n = o.len();
-    let mut v = arith(f, n, Some(&o))?;
+    let mut v = render(f, n, Some(&o))?;
     let r = v.pop().unwrap();
     Ok(Stereo { l: v.pop().unwrap(), r })
 }

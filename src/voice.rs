@@ -27,12 +27,12 @@ pub struct Zone {
 /// From name to sound. Soundfonts and drums come from sound_dir/index.txt. Recordings of the score and processed sounds come from the cache under "#key@original pitch"
 pub struct Samples(pub HashMap<String, Vec<Zone>>, pub HashMap<String, Stereo>); // the second one holds the mixes of the buses
 impl Samples {
-    pub fn read_in(dir: &str, expect: &BTreeSet<String>) -> Self {
+    pub fn load(dir: &str, needed: &BTreeSet<String>) -> Self {
         let mut m: HashMap<String, Vec<Zone>> = HashMap::new();
         for l in fs::read_to_string(format!("{dir}/index.txt")).unwrap_or_default().lines() {
             let w: Vec<&str> = l.split(' ').collect();
             let name = w[0].to_lowercase();
-            if !expect.contains(&name) {
+            if !needed.contains(&name) {
                 continue;
             }
             let g = |i: usize| w[i].parse::<f64>().unwrap();
@@ -59,9 +59,9 @@ impl Samples {
                 ch,
             });
         }
-        for n in expect {
+        for n in needed {
             if let Some((k, b)) = n.strip_prefix('#').and_then(|x| x.split_once('@'))
-                && let Some(ch) = u64::from_str_radix(k, 16).ok().and_then(crate::assets::fetch)
+                && let Some(ch) = u64::from_str_radix(k, 16).ok().and_then(crate::assets::load_clip)
             {
                 m.insert(n.clone(), vec![Zone { font: false, lo: 0.0, hi: 127.0, base: b.parse().unwrap(), ls: 0.0, le: 0.0, ch }]);
             }
@@ -74,7 +74,7 @@ pub fn wf(kind: &str, f: f32, q: f32) -> Biq {
     Biq::new(kind, f, if kind == "bp" { q } else { 10f32.powf(q / 20.0) }, 0.0)
 }
 /// Vowel shapes: frequency, gain and sharpness of five peaks
-fn formants(s: &str) -> Option<[[f32; 3]; 5]> {
+fn vowel_shape(s: &str) -> Option<[[f32; 3]; 5]> {
     let (f, g, q) = match s {
         "a" => ([660, 1120, 2750, 3000, 3350], [1.0, 0.5012, 0.0708, 0.0631, 0.0126], [80, 90, 120, 130, 140]),
         "e" => ([440, 1800, 2700, 3000, 3300], [1.0, 0.1995, 0.1259, 0.1, 0.1], [70, 80, 100, 120, 120]),
@@ -101,25 +101,25 @@ pub fn quantize(i0: usize, t0: f64) -> f64 {
     ((i0 as f64 - t0 * SR as f64) * 16.0).round().clamp(0.0, 15.0) / 16.0 / SR as f64
 }
 /// First sample
-pub fn start_index(v: &Params, t0: f64) -> usize {
+pub fn start_sample(v: &Params, t0: f64) -> usize {
     let t0 = if v.contains_key("stretch") { t0 - 0.04 } else { t0 };
     (t0 * SR as f64).ceil().max(0.0) as usize
 }
 /// When reusing a note, the waveform is the same if all of this is the same
-pub fn placement(v: &Params, t0: f64) -> (i64, usize, usize) {
-    let (i0, t0) = (start_index(v, t0), if v.contains_key("stretch") { t0 - 0.04 } else { t0 });
+pub fn reuse_key(v: &Params, t0: f64) -> (i64, usize, usize) {
+    let (i0, t0) = (start_sample(v, t0), if v.contains_key("stretch") { t0 - 0.04 } else { t0 });
     let t = Timing::new(t0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, i0);
-    ((quantize(i0, t0) * SR as f64 * 16.0).round() as i64, t.inner(0), t.reset())
+    ((quantize(i0, t0) * SR as f64 * 16.0).round() as i64, t.inner(0), t.block_start())
 }
 /// Plays a note at t0 seconds. bar = bars from the start of the song (for lfo phases). Returns the first sample, the sound, and the changing amounts sent to delay and reverb. None if there is no sound
-pub fn play_name(sz: &Samples, v: &Params, t0: f64, dur: f64, cycle_pos: f64, cps: f64) -> Option<(usize, Stereo, [Option<Vec<f32>>; 2])> {
-    let (i0, t0) = (start_index(v, t0), if v.contains_key("stretch") { t0 - 0.04 } else { t0 });
+pub fn render(sz: &Samples, v: &Params, t0: f64, dur: f64, cycle_pos: f64, cps: f64) -> Option<(usize, Stereo, [Option<Vec<f32>>; 2])> {
+    let (i0, t0) = (start_sample(v, t0), if v.contains_key("stretch") { t0 - 0.04 } else { t0 });
     let sub = quantize(i0, t0);
     let fxr = n(v, "FXrelease").unwrap_or(0.0);
     let rel = n(v, "release").unwrap_or(0.01);
     let t = Timing::new(t0, sub, dur, DrawCurve::new(v, dur, 1.0, ENV_DEFAULTS).end(), dur + rel.max(fxr), cycle_pos, cps, i0);
-    let span_len = ((t.finish_at.max(t.end) + 0.1) * SR as f64) as usize + tail_len(v);
-    let (mut l, mut r, modulation) = origin(sz, v, &t, span_len)?;
+    let span_len = ((t.effects_end.max(t.end) + 0.1) * SR as f64) as usize + tail_len(v);
+    let (mut l, mut r, modulation) = make_source(sz, v, &t, span_len)?;
     if l.is_empty() {
         return Some((i0, Stereo::new(0), [None, None]));
     }
@@ -142,11 +142,11 @@ pub fn play_name(sz: &Samples, v: &Params, t0: f64, dur: f64, cycle_pos: f64, cp
     if let Some(ParamVal::List(f)) = v.get("FX") {
         for (i, f) in f.iter().enumerate() {
             if let ParamVal::Obj(f) = f {
-                apply_fx(sz, &f.iter().cloned().collect(), &t, &modulation, Some(i), s(v, "ftype"), &mut l, &mut r)
+                run_effects(sz, &f.iter().cloned().collect(), &t, &modulation, Some(i), s(v, "ftype"), &mut l, &mut r)
             }
         }
     }
-    apply_fx(sz, v, &t, &modulation, None, None, &mut l, &mut r);
+    run_effects(sz, v, &t, &modulation, None, None, &mut l, &mut r);
     if fxr > rel {
         let (a, b) = (((dur + rel - sub) * SR as f64) as usize, ((dur + fxr - sub) * SR as f64) as usize);
         for c in [&mut l, &mut r] {
@@ -210,7 +210,7 @@ fn tail_len(v: &Params) -> usize {
     ((7.0 * b / std::f64::consts::PI * SR as f64) as usize).clamp(2400, SR) + (k * SR as f64) as usize
 }
 /// The effects of a note, in Strudel's order. If r is empty, left and right are the same. fx = which FX(…) this is (None for the outer controls)
-fn apply_fx(
+fn run_effects(
     sz: &Samples,
     v: &Params,
     t: &Timing,
@@ -220,13 +220,13 @@ fn apply_fx(
     l: &mut Vec<f32>,
     r: &mut Vec<f32>,
 ) {
-    let y = |name: &[&str], now_val: f64, sh: bool| modulation.curve_of(fx, name, now_val, sh);
+    let y = |name: &[&str], now: f64, sh: bool| modulation.curve_of(fx, name, now, sh);
     let block_phase = |y: &Option<Vec<f32>>, i: usize| y.as_ref().map_or(0.0, |y| y[t.block_phase(i)] as f64);
     if let Some(p) = n(v, "stretch") {
         let y = y(&["stretch"], p, false);
         for c in [&mut *l, &mut *r] {
             if !c.is_empty() {
-                *c = stretch(c, t.program(0), &|i| p + y.as_ref().map_or(0.0, |y| y[i.min(y.len() - 1)] as f64))
+                *c = stretch(c, t.from_song_start(0), &|i| p + y.as_ref().map_or(0.0, |y| y[i.min(y.len() - 1)] as f64))
             }
         }
     }
@@ -254,10 +254,10 @@ fn apply_fx(
     }
     let ftype = s(v, "ftype").or(ftype);
     for name in &FILTERS {
-        filter_stage(v, t, modulation, fx, ftype.as_deref(), name, l, r)
+        filter(v, t, modulation, fx, ftype.as_deref(), name, l, r)
     }
     if let Some(k) = s(v, "vowel")
-        && let Some(k) = formants(&k)
+        && let Some(k) = vowel_shape(&k)
     {
         let y = y(&["vowel"], k[0][0] as f64, true);
         for c in [&mut *l, &mut *r] {
@@ -320,28 +320,28 @@ fn apply_fx(
         }
         if let Some(d) = n(v, "distort") {
             let pg = (n(v, "distortvol").unwrap_or(1.0) as f32).clamp(0.001, 1.0);
-            let pat_kind = shape_index(v.get("distorttype"));
+            let shape = shape_index(v.get("distorttype"));
             let k0 = d.exp_m1() as f32;
             for (i, x) in c.iter_mut().enumerate() {
                 let k = yd.as_ref().map_or(k0, |y| (d + y[i] as f64).exp_m1() as f32);
-                *x = pg * distortion(pat_kind, *x, k)
+                *x = pg * distortion(shape, *x, k)
             }
         }
     }
     let trem_rate = n(v, "tremolosync").map(|x| x * t.cps).or(n(v, "tremolo"));
     if let Some(f) = trem_rate {
         let (dp, ph) = (n(v, "tremolodepth").unwrap_or(1.0), n(v, "tremolophase").unwrap_or(0.0));
-        let pat_kind = v.get("tremoloshape");
-        let sk = n(v, "tremoloskew").unwrap_or(if pat_kind.is_some() { 0.5 } else { 1.0 });
-        let pat_kind = shape_no(pat_kind);
+        let wave = v.get("tremoloshape");
+        let sk = n(v, "tremoloskew").unwrap_or(if wave.is_some() { 0.5 } else { 1.0 });
+        let wave = shape_no(wave);
         let (yf, yg) = (y(&["tremolo", "tremolosync"], f, true), y(&["tremolodepth"], (1.0 - dp).max(0.0), false));
         let lf = Lfo {
-            pat_kind,
+            shape: wave,
             rate: &|i| f + yf.as_ref().map_or(0.0, |y| y[i] as f64),
             depth: &|_| dp,
             dc: 0.0,
             skew: sk,
-            iso: t.cycle_pos() / t.cps * f + ph,
+            start_phase: t.cycle_pos() / t.cps * f + ph,
             curve: 1.5,
             width: Some((0.0, 1.0)),
         }
@@ -418,12 +418,12 @@ fn apply_fx(
             );
             let e = |y: &Option<Vec<f32>>, i: usize| y.as_ref().map_or(0.0, |y| y[i] as f64);
             let lf = Lfo {
-                pat_kind: 0,
+                shape: 0,
                 rate: &|i| f + e(&yf, i),
                 depth: &|i| sw * 2.0 + e(&yd, i),
                 dc: -0.5,
                 skew: 0.5,
-                iso: t.t0() * f,
+                start_phase: t.t0() * f,
                 curve: 1.0,
                 width: Some((-sw, sw)),
             }
@@ -488,12 +488,12 @@ fn apply_fx(
     }
 }
 /// The impulse response: the recording (ir) if there is one, otherwise a computed room
-pub fn reverb_ir(sz: &Samples, v: &Params, seed_of: u32) -> [Vec<f32>; 2] {
+pub fn reverb_ir(sz: &Samples, v: &Params, seed: u32) -> [Vec<f32>; 2] {
     let d = n(v, "roomsize").unwrap_or(2.0);
     if let Some(z) = s(v, "ir").and_then(|x| sz.0.get(&x)) {
         return clip_ir(&z[0].ch, d, n(v, "irspeed").unwrap_or(1.0), n(v, "irbegin").unwrap_or(0.0));
     }
-    room_ir(d, n(v, "roomfade").unwrap_or(0.1), n(v, "roomlp").unwrap_or(15000.0), n(v, "roomdim").unwrap_or(1000.0), seed_of)
+    room_ir(d, n(v, "roomfade").unwrap_or(0.1), n(v, "roomlp").unwrap_or(15000.0), n(v, "roomdim").unwrap_or(1000.0), seed)
 }
 /// The three kinds of filter: type and control names
 type Name = [&'static str; 14];
@@ -557,7 +557,7 @@ const FILTERS: [(&str, Name); 3] = [
     ),
 ];
 /// Cuts highs or lows. ftype: 12db, ladder (lowpass only), 24db (applied twice). Moves if there are env or lfo controls
-fn filter_stage(
+fn filter(
     v: &Params,
     t: &Timing,
     modulation: &Modulation,
@@ -570,21 +570,20 @@ fn filter_stage(
     let (kind, name) = (name.0, &name.1);
     let Some(f) = n(v, name[0]) else { return };
     let q = n(v, name[1]).unwrap_or(1.0);
-    let pat_kind = ftype.map_or(0, |x| match x {
+    let model = ftype.map_or(0, |x| match x {
         "ladder" => 1,
         "24db" => 2,
         x => crate::js::parse_num(x).map_or(0, |x| x.rem_euclid(3.0) as usize),
     });
     let e = adsr4(v, [name[2], name[3], name[4], name[5]]);
-    let cycle_pos = if pat_kind == 2 { 2 } else { 1 };
-    let lad = pat_kind == 1 && kind == "lp";
+    let cycle_pos = if model == 2 { 2 } else { 1 };
+    let lad = model == 1 && kind == "lp";
     let curve_of = if e.iter().all(|x| x.is_none()) && n(v, name[6]).is_none() {
         None
     } else {
         let env = n(v, name[6]).unwrap_or(1.0);
-        let fanchor_amt = env.abs() * n(v, "fanchor").unwrap_or(0.0);
-        let (mut a, mut b) =
-            ((2f64.powf(-fanchor_amt) * f).clamp(0.0, 20000.0), (2f64.powf(env.abs() - fanchor_amt) * f).clamp(0.0, 20000.0));
+        let anchor = env.abs() * n(v, "fanchor").unwrap_or(0.0);
+        let (mut a, mut b) = ((2f64.powf(-anchor) * f).clamp(0.0, 20000.0), (2f64.powf(env.abs() - anchor) * f).clamp(0.0, 20000.0));
         if env < 0.0 {
             (a, b) = (b, a)
         }
@@ -596,16 +595,16 @@ fn filter_stage(
         let rate = rate.unwrap_or(t.cps);
         Some(
             Lfo {
-                pat_kind: shape_no(v.get(name[11])),
+                shape: shape_no(v.get(name[11])),
                 rate: &|_| rate,
                 depth: &|_| d,
                 dc: n(v, name[12]).unwrap_or(-0.5),
                 skew: n(v, name[13]).unwrap_or(0.5),
-                iso: t.cycle_pos() / t.cps * rate,
+                start_phase: t.cycle_pos() / t.cps * rate,
                 curve: 1.0,
                 width: Some((30.0 - f, 20000.0 - f)),
             }
-            .curve_of(&t.finish_at(t.dur), l.len()),
+            .curve_of(&t.effects_end(t.dur), l.len()),
         )
     } else {
         None
@@ -622,7 +621,7 @@ fn filter_stage(
         }
         return;
     }
-    let now_val = |i: usize| {
+    let now = |i: usize| {
         curve_of.as_ref().map_or(f, |e| e.at(t.t(i))) + lf.as_ref().map_or(0.0, |y| y[i] as f64) + yf.as_ref().map_or(0.0, |y| y[i] as f64)
     };
     if lad {
@@ -637,7 +636,7 @@ fn filter_stage(
             let (mut p, mut z, mut w) = ([0f64; 4], [0f64; 3], 0.0);
             for i in 0..c.len() {
                 if i == 0 || t.inner(i) == 0 {
-                    w = (now_val(i) * TAU / SR as f64).min(1.0)
+                    w = (now(i) * TAU / SR as f64).min(1.0)
                 }
                 let o = p[3] * 0.360891 + z[0] * 0.41729 + z[1] * 0.177896 + z[2] * 0.0439725;
                 z = [p[3], z[0], z[1]];
@@ -650,7 +649,7 @@ fn filter_stage(
         }
         return;
     }
-    let ks: Vec<[f64; 5]> = (0..l.len()).map(|i| Moving::coeffs(kind, now_val(i), q + yq.as_ref().map_or(0.0, |y| y[i] as f64))).collect();
+    let ks: Vec<[f64; 5]> = (0..l.len()).map(|i| Moving::coeffs(kind, now(i), q + yq.as_ref().map_or(0.0, |y| y[i] as f64))).collect();
     for c in [l, r] {
         let mut z = [Moving::default(), Moving::default()];
         for (x, k) in c.iter_mut().zip(&ks) {
@@ -670,12 +669,12 @@ fn shape_index(v: Option<&ParamVal>) -> usize {
         None => 0,
     }
 }
-fn distortion(pat_kind: usize, x: f32, k: f32) -> f32 {
+fn distortion(shape: usize, x: f32, k: f32) -> f32 {
     let soft = |x: f64, k: f64| (x * (1.0 + k)).tanh();
     let fold = |x: f64, k: f64| 1.0 - (((1.0 + 0.5 * k) * x + 1.0).rem_euclid(4.0) - 2.0).abs();
     let sq = |x: f64| x / (1.0 + x);
     let (a, b) = (x as f64, k as f64);
-    match pat_kind {
+    match shape {
         0 => (1.0 + k) * x / (1.0 + k * x.abs()),
         1 => (x * (1.0 + k)).tanh(),
         2 => ((1.0 + k) * x).clamp(-1.0, 1.0),
@@ -687,10 +686,10 @@ fn distortion(pat_kind: usize, x: f32, k: f32) -> f32 {
         }
         4 | 5 => {
             let g = 1.0 + 2.0 * b;
-            let bi = 0.07 * sq(b.ln_1p());
-            let y = soft(a + bi, 2.0 * b) - soft(if pat_kind == 5 { bi } else { bi - a }, 2.0 * b);
-            let h = 1.0 / (g * bi).cosh();
-            soft(y / (if pat_kind == 5 { 1.0 } else { 2.0 } * g * h * h).max(1e-8), b) as f32
+            let ringing = 0.07 * sq(b.ln_1p());
+            let y = soft(a + ringing, 2.0 * b) - soft(if shape == 5 { ringing } else { ringing - a }, 2.0 * b);
+            let h = 1.0 / (g * ringing).cosh();
+            soft(y / (if shape == 5 { 1.0 } else { 2.0 } * g * h * h).max(1e-8), b) as f32
         }
         _ => {
             let kl = 10.0 * b.ln_1p();
@@ -757,20 +756,20 @@ fn transient(a: f64, get_num: f64, t: &Timing, l: &mut [f32], r: &mut [f32]) {
     let mut avg = 1f64;
     let mut z = [[0f64; 2]; 2];
     let m = l.len();
-    let b0 = t.reset();
+    let b0 = t.block_start();
     for c in [&mut *l, &mut *r] {
         for x in c.iter_mut().take(b0) {
             *x = 0.0
         }
     }
     for k in (b0..m).step_by(128) {
-        let finish_at = t.is_past(k);
+        let ended = t.is_past(k);
         for (c, z) in [&mut *l, &mut *r].into_iter().zip(&mut z) {
             if c.is_empty() {
                 continue;
             }
             for x in &mut c[k..(k + 128).min(m)] {
-                if finish_at {
+                if ended {
                     *x = 0.0;
                     continue;
                 }
@@ -793,8 +792,8 @@ fn stretch(x: &[f32], i0: usize, p: &dyn Fn(usize) -> f64) -> Vec<f32> {
     let w: Vec<f32> = (0..N).map(|i| 0.5 * (1.0 - (2.0 * PI * i as f32 / N as f32).cos()) * 1.62).collect();
     let m = x.len();
     let mut o = vec![0f32; m + N];
-    let iso = (i0 % 128) as i64;
-    let mut k = -iso;
+    let offset = (i0 % 128) as i64;
+    let mut k = -offset;
     while k < m as i64 {
         let mut re: Vec<f32> = (0..N)
             .map(|i| {

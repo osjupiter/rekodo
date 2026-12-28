@@ -2,8 +2,8 @@
 //! compiles the loop to short instructions on numbered registers, and runs them. If anything in the loop cannot be compiled, it does nothing and interp.rs runs the loop as usual. The answer is the same either way
 use crate::{
     interp::{
-        Func, Inner, J, Kind, TypedArray, arith, arr, arranged, call, construct, fetch, get_key, load_ta, method, modulo, outer, put,
-        rng_next, store_ta,
+        Func, Inner, J, Kind, TypedArray, arith, arr, call, construct, get_key, get_prop, iterate, load_ta, method, modulo, outer,
+        rng_next, set_key, store_ta,
     },
     js::*,
 };
@@ -101,7 +101,7 @@ enum At {
 type Q<T> = Result<T, ()>;
 #[derive(Default)]
 struct Memory {
-    pat_kind: HashMap<Key, Kt>,
+    kind_of: HashMap<Key, Kt>,
     refit: bool,
 } // variables that get reassigned and their types. When a type changes, compile again from the start
 struct Function {
@@ -109,10 +109,10 @@ struct Function {
     f: Option<Rc<Func>>,
     resume: Option<(Key, Vec<usize>)>,
 }
-struct Builder1<'a> {
+struct Compiler<'a> {
     e: &'a [J],
     m: &'a mut Memory,
-    change: HashMap<Key, At>,
+    read_slot: HashMap<Key, At>,
     outer: Vec<(Key, At, J)>,
     c: Vec<I>,
     f0: Vec<f64>,
@@ -128,7 +128,7 @@ struct Builder1<'a> {
     returns: Vec<(Vec<usize>, Vec<usize>)>,
     mark: usize,
 }
-fn pat_kind(a: &At) -> Kt {
+fn kind_of(a: &At) -> Kt {
     match a {
         At::K(J::Num(_)) | At::F(_, false) => Kt::NumLit,
         At::K(J::Bool(_)) | At::F(_, true) => Kt::Method,
@@ -136,14 +136,14 @@ fn pat_kind(a: &At) -> Kt {
     }
 }
 /// Could this expression assign to a variable?
-fn can_change(s: &ExprNode) -> bool {
-    let n = |v: &Args| v.iter().any(|x| can_change(&x.1));
+fn may_assign(s: &ExprNode) -> bool {
+    let n = |v: &Args| v.iter().any(|x| may_assign(&x.1));
     match &s.k {
         K::DrawCurve(..) | K::IncDec(..) | K::Call(..) | K::New(..) => true,
         K::Math(_, a) | K::List(a) => n(a),
-        K::Member(a, ..) | K::SubF(_, a) | K::Chain(a) => can_change(a),
-        K::Key(a, b, _) | K::Binary(_, a, b) | K::Seq(a, b) => can_change(a) || can_change(b),
-        K::Ternary(a, b, c) => can_change(a) || can_change(b) || can_change(c),
+        K::Member(a, ..) | K::SubF(_, a) | K::Chain(a) => may_assign(a),
+        K::Key(a, b, _) | K::Binary(_, a, b) | K::Seq(a, b) => may_assign(a) || may_assign(b),
+        K::Ternary(a, b, c) => may_assign(a) || may_assign(b) || may_assign(c),
         _ => false,
     }
 }
@@ -158,13 +158,13 @@ const VIEWS: [(&str, Kind, usize); 8] = [
     ("Float32", Kind::F32, 4),
     ("Float64", Kind::F64, 8),
 ];
-impl Builder1<'_> {
-    fn target(&mut self) -> Q<D> {
+impl Compiler<'_> {
+    fn new_reg(&mut self) -> Q<D> {
         self.f0.push(0.0);
         self.fixed.push(false);
         (self.f0.len() - 1).try_into().map_err(|_| ())
     }
-    fn jtarget(&mut self) -> Q<D> {
+    fn new_jreg(&mut self) -> Q<D> {
         self.j0.push(J::Undef);
         self.jfixed.push(false);
         (self.j0.len() - 1).try_into().map_err(|_| ())
@@ -173,14 +173,14 @@ impl Builder1<'_> {
         if let Some(d) = self.kf.get(&x.to_bits()) {
             return Ok(*d);
         }
-        let d = self.target()?;
+        let d = self.new_reg()?;
         self.f0[d as usize] = x;
         self.fixed[d as usize] = true;
         self.kf.insert(x.to_bits(), d);
         Ok(d)
     }
     fn kj(&mut self, x: J) -> Q<D> {
-        let d = self.jtarget()?;
+        let d = self.new_jreg()?;
         self.j0[d as usize] = x;
         self.jfixed[d as usize] = true;
         Ok(d)
@@ -218,7 +218,7 @@ impl Builder1<'_> {
     fn f(&mut self, a: &At) -> Q<D> {
         match a {
             At::K(j) => {
-                let x = j.number_of().map_err(|_| ())?;
+                let x = j.num().map_err(|_| ())?;
                 self.kf(x)
             }
             At::F(d, _) => Ok(*d),
@@ -228,11 +228,11 @@ impl Builder1<'_> {
                     && !self.jfixed[d as usize]
                     && self.mark < self.c.len()
                 {
-                    let f = self.target()?;
+                    let f = self.new_reg()?;
                     *self.c.last_mut().unwrap() = I::JGetN(f, x, k);
                     return Ok(f);
                 }
-                let d = self.target()?;
+                let d = self.new_reg()?;
                 self.t(I::JNumber(d, *j));
                 Ok(d)
             }
@@ -242,7 +242,7 @@ impl Builder1<'_> {
         match a {
             At::K(j) => self.kj(j.clone()),
             At::F(f, b) => {
-                let d = self.jtarget()?;
+                let d = self.new_jreg()?;
                 self.t(if *b { I::JBoxB(d, *f) } else { I::JBox(d, *f) });
                 Ok(d)
             }
@@ -294,7 +294,7 @@ impl Builder1<'_> {
         Ok(())
     }
     // ----- variables -----
-    fn hash_key(&self, b: &Slot) -> Q<(Key, Option<J>)> {
+    fn slot_key(&self, b: &Slot) -> Q<(Key, Option<J>)> {
         let k = self.funcs.last().unwrap();
         let r = match &k.f {
             None => match &self.e.get(b.i).ok_or(())? {
@@ -318,19 +318,19 @@ impl Builder1<'_> {
         };
         if let Ok((_, Some(J::Outer(_)))) = r { Err(()) } else { r }
     }
-    fn change(&mut self, b: &Slot) -> Q<At> {
-        let (k, v) = self.hash_key(b)?;
+    fn read_slot(&mut self, b: &Slot) -> Q<At> {
+        let (k, v) = self.slot_key(b)?;
         if let Key::Store(usize::MAX, _) = k {
             return Ok(At::K(v.unwrap()));
         }
-        if let Some(a) = self.change.get(&k) {
+        if let Some(a) = self.read_slot.get(&k) {
             return Ok(a.clone());
         }
         let v = v.ok_or(())?;
-        if let Some(t) = self.m.pat_kind.get(&k).copied() {
+        if let Some(t) = self.m.kind_of.get(&k).copied() {
             let a = self.alloc_reg(t)?;
             self.outer.push((k, a.clone(), v));
-            self.change.insert(k, a.clone());
+            self.read_slot.insert(k, a.clone());
             Ok(a)
         } else {
             Ok(At::K(v))
@@ -338,22 +338,22 @@ impl Builder1<'_> {
     }
     fn alloc_reg(&mut self, t: Kt) -> Q<At> {
         Ok(if t == Kt::J {
-            let d = self.jtarget()?;
+            let d = self.new_jreg()?;
             self.jfixed[d as usize] = true;
             At::J(d)
         } else {
-            let d = self.target()?;
+            let d = self.new_reg()?;
             self.fixed[d as usize] = true;
             At::F(d, t == Kt::Method)
         })
     }
     /// Writes a value of matching type. If it does not match, widens the type and starts over
-    fn place(&mut self, k: Key, a: &At) -> Q<At> {
-        let t = pat_kind(a);
-        let Some(b) = self.change.get(&k).cloned() else { return Err(()) };
-        let bt = self.m.pat_kind.get(&k).copied().unwrap_or(t);
+    fn store(&mut self, k: Key, a: &At) -> Q<At> {
+        let t = kind_of(a);
+        let Some(b) = self.read_slot.get(&k).cloned() else { return Err(()) };
+        let bt = self.m.kind_of.get(&k).copied().unwrap_or(t);
         if bt != Kt::J && t != bt {
-            self.m.pat_kind.insert(k, Kt::J);
+            self.m.kind_of.insert(k, Kt::J);
             self.m.refit = true;
             return Err(());
         }
@@ -372,24 +372,24 @@ impl Builder1<'_> {
         if self.funcs.last().unwrap().f.is_none() && b.object.get() {
             return Err(());
         }
-        let k = self.hash_key(b)?.0;
-        if let Some(t) = self.m.pat_kind.get(&k).copied() {
-            if !self.change.contains_key(&k) {
+        let k = self.slot_key(b)?.0;
+        if let Some(t) = self.m.kind_of.get(&k).copied() {
+            if !self.read_slot.contains_key(&k) {
                 let v = self.alloc_reg(t)?;
-                self.change.insert(k, v);
+                self.read_slot.insert(k, v);
             }
-            self.place(k, &a)?;
+            self.store(k, &a)?;
             return Ok(());
         }
         let v = match a {
             At::F(s, h) if self.fixed[s as usize] => {
-                let d = self.target()?;
+                let d = self.new_reg()?;
                 self.fixed[d as usize] = true;
                 self.t(I::Copy1(d, s));
                 At::F(d, h)
             }
             At::J(s) if self.jfixed[s as usize] => {
-                let d = self.jtarget()?;
+                let d = self.new_jreg()?;
                 self.jfixed[d as usize] = true;
                 self.t(I::JCopy(d, s));
                 At::J(d)
@@ -404,48 +404,48 @@ impl Builder1<'_> {
             }
             a => a,
         };
-        self.change.insert(k, v);
+        self.read_slot.insert(k, v);
         Ok(())
     }
     /// Assigns to a variable
-    fn put(&mut self, b: &Slot, a: &At) -> Q<At> {
-        let (k, v) = self.hash_key(b)?;
+    fn assign(&mut self, b: &Slot, a: &At) -> Q<At> {
+        let (k, v) = self.slot_key(b)?;
         if let Key::Store(usize::MAX, _) = k {
             return Err(());
         }
-        if !self.m.pat_kind.contains_key(&k) {
-            let before = match self.change.get(&k) {
-                Some(At::K(J::Undef)) => pat_kind(a),
-                Some(x) => pat_kind(x),
+        if !self.m.kind_of.contains_key(&k) {
+            let before = match self.read_slot.get(&k) {
+                Some(At::K(J::Undef)) => kind_of(a),
+                Some(x) => kind_of(x),
                 None => match &v {
-                    Some(v) => pat_kind(&At::K(v.clone())),
-                    None => pat_kind(a),
+                    Some(v) => kind_of(&At::K(v.clone())),
+                    None => kind_of(a),
                 },
             };
-            self.m.pat_kind.insert(k, if before == pat_kind(a) { before } else { Kt::J });
+            self.m.kind_of.insert(k, if before == kind_of(a) { before } else { Kt::J });
             self.m.refit = true;
             return Err(());
         }
-        if !self.change.contains_key(&k) {
-            self.change(b)?;
+        if !self.read_slot.contains_key(&k) {
+            self.read_slot(b)?;
         }
-        self.place(k, a)
+        self.store(k, a)
     }
     fn destructure(&mut self, k: &PatternX, a: At) -> Q<()> {
         match k {
             PatternX::Name(b) => self.declare(b, a),
             PatternX::DefaultTo(k, d) => {
                 let v = match &a {
-                    At::K(J::Undef) => self.expr_of(d)?,
+                    At::K(J::Undef) => self.expr(d)?,
                     At::K(_) | At::F(..) => a,
                     At::J(j) => {
                         let g = Key::ExprNode(k as *const _ as usize, self.funcs.last().unwrap().id);
                         let t = self.t(I::JUndef(*j, 0));
-                        self.dispatch(g, &a)?;
+                        self.merge_into(g, &a)?;
                         let o = self.t(I::Jump(0));
                         self.land_here(vec![t]);
-                        let b = self.expr_of(d)?;
-                        let r = self.dispatch(g, &b)?;
+                        let b = self.expr(d)?;
+                        let r = self.merge_into(g, &b)?;
                         self.land_here(vec![o]);
                         r
                     }
@@ -457,7 +457,7 @@ impl Builder1<'_> {
                 for (i, k) in v.iter().enumerate() {
                     if let Some(k) = k {
                         let i = self.kf(i as f64)?;
-                        let d = self.jtarget()?;
+                        let d = self.new_jreg()?;
                         self.t(I::JGet(d, j, i));
                         self.destructure(k, At::J(d))?
                     }
@@ -468,7 +468,7 @@ impl Builder1<'_> {
                 let j = self.j(&a)?;
                 for (n, k) in v {
                     let n = self.kj(J::Str(n.clone()))?;
-                    let d = self.jtarget()?;
+                    let d = self.new_jreg()?;
                     self.t(I::JName(d, j, n));
                     self.destructure(k, At::J(d))?
                 }
@@ -478,13 +478,13 @@ impl Builder1<'_> {
         }
     }
     /// Brings the results of both branches into one register
-    fn dispatch(&mut self, k: Key, a: &At) -> Q<At> {
-        self.m.pat_kind.entry(k).or_insert_with(|| pat_kind(a));
-        if !self.change.contains_key(&k) {
-            let o = self.alloc_reg(self.m.pat_kind[&k])?;
-            self.change.insert(k, o);
+    fn merge_into(&mut self, k: Key, a: &At) -> Q<At> {
+        self.m.kind_of.entry(k).or_insert_with(|| kind_of(a));
+        if !self.read_slot.contains_key(&k) {
+            let o = self.alloc_reg(self.m.kind_of[&k])?;
+            self.read_slot.insert(k, o);
         }
-        self.place(k, a)
+        self.store(k, a)
     }
     // ----- expressions -----
     fn binary(&mut self, k: &str, a: At, b: At) -> Q<At> {
@@ -493,7 +493,7 @@ impl Builder1<'_> {
         {
             return Ok(At::K(arith(k, x, y).map_err(|_| ())?));
         }
-        let (typed, tb) = (pat_kind(&a), pat_kind(&b));
+        let (typed, tb) = (kind_of(&a), kind_of(&b));
         let en = EN.iter().position(|x| *x == k).ok_or(())? as u8;
         let comparing = matches!(k, "<" | ">" | "<=" | ">=");
         let same_as = matches!(k, "==" | "===" | "!=" | "!==");
@@ -507,11 +507,11 @@ impl Builder1<'_> {
         {
             let (x, y) = (self.j(&a)?, self.j(&b)?);
             return Ok(if comparing || same_as || k == "in" {
-                let d = self.target()?;
+                let d = self.new_reg()?;
                 self.t(I::JCompare(d, x, y, en));
                 At::F(d, true)
             } else {
-                let d = self.jtarget()?;
+                let d = self.new_jreg()?;
                 self.t(I::JArith(d, x, y, en));
                 At::J(d)
             });
@@ -528,7 +528,7 @@ impl Builder1<'_> {
             *self.c.last_mut().unwrap() = I::MulAdd(d, p, q, x);
             return Ok(At::F(d, false));
         }
-        let d = self.target()?;
+        let d = self.new_reg()?;
         let i = match k {
             "+" => I::AddF(d, x, y),
             "-" => I::SubF(d, x, y),
@@ -547,16 +547,16 @@ impl Builder1<'_> {
         self.t(i);
         Ok(At::F(d, comparing || same_as))
     }
-    fn left_first(&mut self, a: &ExprNode, b: &ExprNode, number_of: bool) -> Q<At> {
-        let mut x = self.expr_of(a)?;
-        if number_of && let At::J(_) = x {
+    fn left_first(&mut self, a: &ExprNode, b: &ExprNode, call_number: bool) -> Q<At> {
+        let mut x = self.expr(a)?;
+        if call_number && let At::J(_) = x {
             x = At::F(self.f(&x)?, false)
         }
-        if can_change(b) {
+        if may_assign(b) {
             if let At::F(s, h) = x
                 && self.fixed[s as usize]
             {
-                let d = self.target()?;
+                let d = self.new_reg()?;
                 self.t(I::Copy1(d, s));
                 self.fixed[d as usize] = true;
                 return Ok(At::F(d, h));
@@ -564,7 +564,7 @@ impl Builder1<'_> {
             if let At::J(s) = x
                 && self.jfixed[s as usize]
             {
-                let d = self.jtarget()?;
+                let d = self.new_jreg()?;
                 self.t(I::JCopy(d, s));
                 self.jfixed[d as usize] = true;
                 return Ok(At::J(d));
@@ -603,7 +603,7 @@ impl Builder1<'_> {
             }
             _ => {}
         }
-        let a = self.expr_of(s)?;
+        let a = self.expr(s)?;
         Ok(match a {
             At::K(j) => {
                 if j.truthy() == truthy {
@@ -640,7 +640,7 @@ impl Builder1<'_> {
             if *s {
                 return Err(());
             }
-            let q = self.expr_of(x)?;
+            let q = self.expr(x)?;
             if let At::K(j) = &q
                 && j.callable()
             {
@@ -648,16 +648,16 @@ impl Builder1<'_> {
             }
             let q = if let At::F(s, h) = q
                 && self.fixed[s as usize]
-                && a.iter().any(|x| can_change(&x.1))
+                && a.iter().any(|x| may_assign(&x.1))
             {
-                let d = self.target()?;
+                let d = self.new_reg()?;
                 self.t(I::Copy1(d, s));
                 At::F(d, h)
             } else if let At::J(s) = q
                 && self.jfixed[s as usize]
-                && a.iter().any(|x| can_change(&x.1))
+                && a.iter().any(|x| may_assign(&x.1))
             {
-                let d = self.jtarget()?;
+                let d = self.new_jreg()?;
                 self.t(I::JCopy(d, s));
                 At::J(d)
             } else {
@@ -667,7 +667,7 @@ impl Builder1<'_> {
         }
         let h = self.j0.len() as D;
         for _ in &v {
-            self.jtarget()?;
+            self.new_jreg()?;
         }
         for (i, x) in v.iter().enumerate() {
             let s = self.j(x)?;
@@ -675,23 +675,23 @@ impl Builder1<'_> {
         }
         Ok((h, v.len() as D))
     }
-    fn seed_of(&mut self, t: &Rc<TypedArray>) -> Q<D> {
+    fn array_slot(&mut self, t: &Rc<TypedArray>) -> Q<D> {
         if let Some(i) = self.typed.iter().position(|x| Rc::ptr_eq(x, t)) {
             return Ok(i as D);
         }
         self.typed.push(t.clone());
         Ok(self.typed.len() as D - 1)
     }
-    fn fetch(&mut self, x: &At, k: &At) -> Q<At> {
-        if let (At::K(J::TypedArray(t)), Kt::NumLit) = (x, pat_kind(k)) {
-            let (s, i, k) = (t.s, self.seed_of(t)?, self.f(k)?);
-            let d = self.target()?;
+    fn load_index(&mut self, x: &At, k: &At) -> Q<At> {
+        if let (At::K(J::TypedArray(t)), Kt::NumLit) = (x, kind_of(k)) {
+            let (s, i, k) = (t.s, self.array_slot(t)?, self.f(k)?);
+            let d = self.new_reg()?;
             self.t(if s == Kind::F32 { I::Load32(d, i, k) } else { I::Load(d, i, k) });
             return Ok(At::F(d, false));
         }
         let j = self.j(x)?;
-        let d = self.jtarget()?;
-        if pat_kind(k) == Kt::NumLit {
+        let d = self.new_jreg()?;
+        if kind_of(k) == Kt::NumLit {
             let k = self.f(k)?;
             self.t(I::JGet(d, j, k));
         } else {
@@ -700,7 +700,7 @@ impl Builder1<'_> {
         }
         Ok(At::J(d))
     }
-    fn expr_of(&mut self, s: &ExprNode) -> Q<At> {
+    fn expr(&mut self, s: &ExprNode) -> Q<At> {
         if self.c.len() > 20000 {
             return Err(());
         }
@@ -712,12 +712,12 @@ impl Builder1<'_> {
             K::Constant(v) => At::K(v.clone()),
             K::Mini(_) | K::Re(..) | K::Obj(_) | K::Func(_) | K::Chain(_) => return Err(()),
             K::Name(r) => match r.b.get() {
-                Some(b) => self.change(b)?,
+                Some(b) => self.read_slot(b)?,
                 None => At::K(outer(&r.name).map_err(|_| ())?),
             },
             K::List(v) => {
                 let (h, n) = self.jargs(v)?;
-                let d = self.jtarget()?;
+                let d = self.new_jreg()?;
                 self.t(I::JList(d, h, n));
                 At::J(d)
             }
@@ -727,10 +727,10 @@ impl Builder1<'_> {
                 }
                 let mut v = vec![];
                 for (i, x) in a.iter().enumerate() {
-                    let q = if let Some((_, y)) = a[i + 1..].iter().find(|y| can_change(&y.1)) {
+                    let q = if let Some((_, y)) = a[i + 1..].iter().find(|y| may_assign(&y.1)) {
                         self.left_first(&x.1, y, true)?
                     } else {
-                        self.expr_of(&x.1)?
+                        self.expr(&x.1)?
                     };
                     if let At::F(d, h) = q
                         && !self.fixed[d as usize]
@@ -743,12 +743,11 @@ impl Builder1<'_> {
                     }
                 }
                 if !matches!(f, NumLit::Rand) && v.iter().all(|x| matches!(x, At::K(_))) {
-                    let v =
-                        v.iter().map(|x| if let At::K(j) = x { j.number_of().map_err(|_| ()) } else { Err(()) }).collect::<Q<Vec<_>>>()?;
+                    let v = v.iter().map(|x| if let At::K(j) = x { j.num().map_err(|_| ()) } else { Err(()) }).collect::<Q<Vec<_>>>()?;
                     return Ok(At::K(J::Num(crate::interp::math(*f, &v))));
                 }
                 let v = v.iter().map(|x| self.f(x)).collect::<Q<Vec<_>>>()?;
-                let d = self.target()?;
+                let d = self.new_reg()?;
                 match (f, &v[..]) {
                     (NumLit::Rand, _) => {
                         self.t(I::Rand(d));
@@ -782,13 +781,13 @@ impl Builder1<'_> {
                         let m = |d, x, y| if matches!(f, NumLit::Max) { I::Max(d, x, y) } else { I::Min(d, x, y) };
                         let mut x = *x;
                         for (i, y) in r.iter().enumerate() {
-                            let e = if i + 1 == r.len() { d } else { self.target()? };
+                            let e = if i + 1 == r.len() { d } else { self.new_reg()? };
                             self.t(m(e, x, *y));
                             x = e
                         }
                     }
                     (NumLit::Hypot, [x, y]) => {
-                        let q = self.target()?;
+                        let q = self.new_reg()?;
                         self.t(I::MulF(q, *x, *x));
                         self.t(I::MulAdd(q, *y, *y, q));
                         self.t(I::ParamVal(d, q));
@@ -803,15 +802,15 @@ impl Builder1<'_> {
                         && let [(false, i), (false, v), r @ ..] = &a[..]
                         && (VIEWS[s].2 == 1 || matches!(r, [(false, ExprNode { k: K::Constant(J::Bool(true)), .. })]))
                     {
-                        let At::K(J::Obj(o)) = self.expr_of(x)? else { return Err(()) };
+                        let At::K(J::Obj(o)) = self.expr(x)? else { return Err(()) };
                         let Inner::View(b, a, n) = &o.n else { return Err(()) };
                         let i = self.left_first(i, v, true)?;
-                        let v = self.expr_of(v)?;
+                        let v = self.expr(v)?;
                         let (v, i) = (self.f(&v)?, self.f(&i)?);
                         let t = Rc::new(TypedArray { s: Kind::U8, b: b.clone(), a: *a, n: *n });
                         let t = match self.typed.iter().position(|x| x.s == Kind::U8 && Rc::ptr_eq(&x.b, b) && x.a == *a && x.n == *n) {
                             Some(i) => i as D,
-                            None => self.seed_of(&t)?,
+                            None => self.array_slot(&t)?,
                         };
                         self.t(I::StoreB(t, i, v, s as u8));
                         return Ok(At::K(J::Undef));
@@ -821,33 +820,33 @@ impl Builder1<'_> {
                     {
                         return Err(());
                     }
-                    let x = self.expr_of(x)?;
+                    let x = self.expr(x)?;
                     if let At::K(J::Obj(_) | J::V(_) | J::Func(_) | J::Native(_)) = x {
                         return Err(());
                     }
                     let j = self.j(&x)?;
                     let n = self.kj(J::Str(n.clone()))?;
                     let (h, k) = self.jargs(a)?;
-                    let d = self.jtarget()?;
+                    let d = self.new_jreg()?;
                     self.t(I::JMethod(d, j, n, h, k));
                     return Ok(At::J(d));
                 }
-                match self.expr_of(f)? {
+                match self.expr(f)? {
                     At::K(J::Func(f)) => {
                         let mut v = vec![];
                         for (s, x) in a {
                             if *s {
                                 return Err(());
                             }
-                            let q = self.expr_of(x)?;
+                            let q = self.expr(x)?;
                             let q = match q {
                                 At::F(s, h) if self.fixed[s as usize] => {
-                                    let d = self.target()?;
+                                    let d = self.new_reg()?;
                                     self.t(I::Copy1(d, s));
                                     At::F(d, h)
                                 }
                                 At::J(s) if self.jfixed[s as usize] => {
-                                    let d = self.jtarget()?;
+                                    let d = self.new_jreg()?;
                                     self.t(I::JCopy(d, s));
                                     At::J(d)
                                 }
@@ -866,7 +865,7 @@ impl Builder1<'_> {
                     At::K(f @ (J::Native(_) | J::V(_))) => {
                         let j = self.kj(f)?;
                         let (h, k) = self.jargs(a)?;
-                        let d = self.jtarget()?;
+                        let d = self.new_jreg()?;
                         self.t(I::JCall(d, j, h, k));
                         At::J(d)
                     }
@@ -874,19 +873,19 @@ impl Builder1<'_> {
                 }
             }
             K::New(f, a) => {
-                let At::K(J::Obj(o)) = self.expr_of(f)? else { return Err(()) };
+                let At::K(J::Obj(o)) = self.expr(f)? else { return Err(()) };
                 let Inner::Construct(n) = &o.n else { return Err(()) };
                 if !n.ends_with("Array") {
                     return Err(());
                 }
                 let n = self.kj(J::Str(n.clone()))?;
                 let (h, k) = self.jargs(a)?;
-                let d = self.jtarget()?;
+                let d = self.new_jreg()?;
                 self.t(I::JNew(d, n, h, k));
                 At::J(d)
             }
             K::Member(x, n, false) => {
-                let x = self.expr_of(x)?;
+                let x = self.expr(x)?;
                 if let (At::K(J::TypedArray(t)), "length") = (&x, &**n) {
                     return Ok(At::K(J::Num(t.n as f64)));
                 }
@@ -895,7 +894,7 @@ impl Builder1<'_> {
                 }
                 let j = self.j(&x)?;
                 let n = self.kj(J::Str(n.clone()))?;
-                let d = self.jtarget()?;
+                let d = self.new_jreg()?;
                 self.t(I::JName(d, j, n));
                 At::J(d)
             }
@@ -911,44 +910,44 @@ impl Builder1<'_> {
                             _ => J::Undef,
                         })
                         .collect());
-                    let k = self.expr_of(k)?;
-                    return self.fetch(&At::K(l), &k);
+                    let k = self.expr(k)?;
+                    return self.load_index(&At::K(l), &k);
                 }
                 let x = self.left_first(x, k, false)?;
-                let k = self.expr_of(k)?;
-                self.fetch(&x, &k)?
+                let k = self.expr(k)?;
+                self.load_index(&x, &k)?
             }
             K::SubF(k, x) => match *k {
                 "-" => {
-                    let a = self.expr_of(x)?;
+                    let a = self.expr(x)?;
                     if let At::K(j) = &a {
-                        return Ok(At::K(J::Num(-j.number_of().map_err(|_| ())?)));
+                        return Ok(At::K(J::Num(-j.num().map_err(|_| ())?)));
                     }
                     let x = self.f(&a)?;
-                    let d = self.target()?;
+                    let d = self.new_reg()?;
                     self.t(I::Sign(d, x));
                     At::F(d, false)
                 }
                 "+" => {
-                    let a = self.expr_of(x)?;
+                    let a = self.expr(x)?;
                     if let At::K(j) = &a {
-                        return Ok(At::K(J::Num(j.number_of().map_err(|_| ())?)));
+                        return Ok(At::K(J::Num(j.num().map_err(|_| ())?)));
                     }
                     At::F(self.f(&a)?, false)
                 }
                 "~" => {
-                    let a = self.expr_of(x)?;
+                    let a = self.expr(x)?;
                     let x = self.f(&a)?;
-                    let d = self.target()?;
+                    let d = self.new_reg()?;
                     self.t(I::Neg(d, x));
                     At::F(d, false)
                 }
                 "!" => {
                     let t = self.branch(x, true)?;
-                    let a = self.dispatch(g, &At::K(J::Bool(true)))?;
+                    let a = self.merge_into(g, &At::K(J::Bool(true)))?;
                     let o = self.t(I::Jump(0));
                     self.land_here(t);
-                    self.dispatch(g, &At::K(J::Bool(false)))?;
+                    self.merge_into(g, &At::K(J::Bool(false)))?;
                     self.land_here(vec![o]);
                     a
                 }
@@ -956,18 +955,18 @@ impl Builder1<'_> {
             },
             K::Binary("&&", a, b) | K::Binary("||", a, b) => {
                 let ou = matches!(s.k, K::Binary("||", ..));
-                let a = self.expr_of(a)?;
+                let a = self.expr(a)?;
                 if let At::K(j) = &a {
-                    return if j.truthy() == ou { Ok(a) } else { self.expr_of(b) };
+                    return if j.truthy() == ou { Ok(a) } else { self.expr(b) };
                 }
-                let r = self.dispatch(g, &a)?;
+                let r = self.merge_into(g, &a)?;
                 let t = match r {
                     At::F(d, _) => self.t(if ou { I::JumpTrue(d, 0) } else { I::JumpFalse(d, 0) }),
                     At::J(d) => self.t(if ou { I::JTruthy(d, 0) } else { I::JFalsy(d, 0) }),
                     _ => return Err(()),
                 };
-                let b = self.expr_of(b)?;
-                self.dispatch(g, &b)?;
+                let b = self.expr(b)?;
+                self.merge_into(g, &b)?;
                 self.land_here(vec![t]);
                 r
             }
@@ -975,27 +974,27 @@ impl Builder1<'_> {
                 if let K::Key(x, k, false) = &a.k {
                     let x = self.left_first(x, k, false)?;
                     if let At::K(J::TypedArray(t)) = &x {
-                        let k = self.expr_of(k)?;
-                        if pat_kind(&k) != Kt::NumLit {
+                        let k = self.expr(k)?;
+                        if kind_of(&k) != Kt::NumLit {
                             return Err(());
                         }
-                        let (i, kk) = (self.seed_of(t)?, self.f(&k)?);
+                        let (i, kk) = (self.array_slot(t)?, self.f(&k)?);
                         let n = self.t(I::JumpInside(i, kk, 0));
-                        let v = self.expr_of(b)?;
-                        self.dispatch(g, &v)?;
+                        let v = self.expr(b)?;
+                        self.merge_into(g, &v)?;
                         let o = self.t(I::Jump(0));
                         self.land_here(vec![n]);
-                        let v = self.fetch(&x, &At::F(kk, false))?;
-                        let r = self.dispatch(g, &v)?;
+                        let v = self.load_index(&x, &At::F(kk, false))?;
+                        let r = self.merge_into(g, &v)?;
                         self.land_here(vec![o]);
                         return Ok(r);
                     }
                 }
-                let a = self.expr_of(a)?;
+                let a = self.expr(a)?;
                 match a {
                     At::K(j) => {
                         if j.absent() {
-                            self.expr_of(b)?
+                            self.expr(b)?
                         } else {
                             At::K(j)
                         }
@@ -1003,11 +1002,11 @@ impl Builder1<'_> {
                     At::F(..) => return Err(()),
                     At::J(d) => {
                         let n = self.t(I::JNullish(d, 0));
-                        self.dispatch(g, &a)?;
+                        self.merge_into(g, &a)?;
                         let o = self.t(I::Jump(0));
                         self.land_here(vec![n]);
-                        let b = self.expr_of(b)?;
-                        let r = self.dispatch(g, &b)?;
+                        let b = self.expr(b)?;
+                        let r = self.merge_into(g, &b)?;
                         self.land_here(vec![o]);
                         r
                     }
@@ -1015,30 +1014,30 @@ impl Builder1<'_> {
             }
             K::Binary(k, a, b) => {
                 let a = self.left_first(a, b, matches!(*k, "-" | "*" | "/" | "%" | "**"))?;
-                let b = self.expr_of(b)?;
+                let b = self.expr(b)?;
                 self.binary(k, a, b)?
             }
             K::Ternary(c, a, b) => {
-                if let At::K(j) = &{ if let K::Name(_) = c.k { self.expr_of(c)? } else { At::F(0, false) } } {
-                    return self.expr_of(if j.truthy() { a } else { b });
+                if let At::K(j) = &{ if let K::Name(_) = c.k { self.expr(c)? } else { At::F(0, false) } } {
+                    return self.expr(if j.truthy() { a } else { b });
                 }
                 let t = self.branch(c, false)?;
-                let x = self.expr_of(a)?;
-                self.dispatch(g, &x)?;
+                let x = self.expr(a)?;
+                self.merge_into(g, &x)?;
                 let o = self.t(I::Jump(0));
                 self.land_here(t);
-                let y = self.expr_of(b)?;
-                let r = self.dispatch(g, &y)?;
+                let y = self.expr(b)?;
+                let r = self.merge_into(g, &y)?;
                 self.land_here(vec![o]);
                 r
             }
             K::Seq(a, b) => {
-                self.expr_of(a)?;
-                self.expr_of(b)?
+                self.expr(a)?;
+                self.expr(b)?
             }
-            K::DrawCurve(k, a, b) => self.write_out(k, a, |z| z.expr_of(b), can_change(b))?.1,
+            K::DrawCurve(k, a, b) => self.assign_op(k, a, |z| z.expr(b), may_assign(b))?.1,
             K::IncDec(d, before, a) => {
-                let r = self.write_out("+", a, |_| Ok(At::K(J::Num(*d))), !*before)?;
+                let r = self.assign_op("+", a, |_| Ok(At::K(J::Num(*d))), !*before)?;
                 if *before { r.1 } else { r.0 }
             }
             _ => return Err(()),
@@ -1048,33 +1047,33 @@ impl Builder1<'_> {
     fn discard(&mut self, s: &ExprNode) -> Q<()> {
         match &s.k {
             K::IncDec(d, _, a) => {
-                self.write_out("+", a, |_| Ok(At::K(J::Num(*d))), false)?;
+                self.assign_op("+", a, |_| Ok(At::K(J::Num(*d))), false)?;
             }
             K::Seq(a, b) => {
                 self.discard(a)?;
                 self.discard(b)?
             }
             _ => {
-                self.expr_of(s)?;
+                self.expr(s)?;
             }
         }
         Ok(())
     }
     /// (old value, new value). Keeps a copy of the old one if asked to
-    fn write_out(&mut self, k: &str, a: &ExprNode, b: impl FnOnce(&mut Self) -> Q<At>, fetch: bool) -> Q<(At, At)> {
+    fn assign_op(&mut self, k: &str, a: &ExprNode, b: impl FnOnce(&mut Self) -> Q<At>, fetch: bool) -> Q<(At, At)> {
         if matches!(k, "&&" | "||" | "??") {
             return Err(());
         }
         let copied_reg = |z: &mut Self, a: At| -> Q<At> {
             Ok(match a {
                 At::F(s, h) if fetch => {
-                    let d = z.target()?;
+                    let d = z.new_reg()?;
                     z.t(I::Copy1(d, s));
                     z.fixed[d as usize] = true;
                     At::F(d, h)
                 }
                 At::J(s) if fetch => {
-                    let d = z.jtarget()?;
+                    let d = z.new_jreg()?;
                     z.t(I::JCopy(d, s));
                     z.jfixed[d as usize] = true;
                     At::J(d)
@@ -1087,19 +1086,19 @@ impl Builder1<'_> {
                 let c = r.b.get().ok_or(())?;
                 if k.is_empty() {
                     let v = b(self)?;
-                    let r = self.put(c, &v)?;
+                    let r = self.assign(c, &v)?;
                     return Ok((At::K(J::Undef), r));
                 }
-                let m = self.change(c)?;
+                let m = self.read_slot(c)?;
                 let before = copied_reg(self, m)?;
                 let v = b(self)?;
                 let n = self.binary(k, before.clone(), v)?;
-                Ok((before, self.put(c, &n)?))
+                Ok((before, self.assign(c, &n)?))
             }
             K::Key(x, i, false) => {
-                let x = self.expr_of(x)?;
+                let x = self.expr(x)?;
                 let x = copied_reg(self, x)?;
-                let i = self.expr_of(i)?;
+                let i = self.expr(i)?;
                 let i = copied_reg(self, i)?;
                 if let At::F(d, _) = i {
                     self.fixed[d as usize] = true
@@ -1107,18 +1106,18 @@ impl Builder1<'_> {
                 let before = if k.is_empty() {
                     At::K(J::Undef)
                 } else {
-                    let m = self.fetch(&x, &i)?;
+                    let m = self.load_index(&x, &i)?;
                     copied_reg(self, m)?
                 };
                 let v = b(self)?;
                 let n = if k.is_empty() { v } else { self.binary(k, before.clone(), v)? };
-                if let (At::K(J::TypedArray(t)), Kt::NumLit) = (&x, pat_kind(&i)) {
-                    let (s, t, i, v) = (t.s, self.seed_of(t)?, self.f(&i)?, self.f(&n)?);
+                if let (At::K(J::TypedArray(t)), Kt::NumLit) = (&x, kind_of(&i)) {
+                    let (s, t, i, v) = (t.s, self.array_slot(t)?, self.f(&i)?, self.f(&n)?);
                     self.t(if s == Kind::F32 { I::Store32(t, i, v) } else { I::DrawCurve(t, i, v) });
-                    return Ok((before, if let At::K(_) = n { n } else { At::F(v, pat_kind(&n) == Kt::Method) }));
+                    return Ok((before, if let At::K(_) = n { n } else { At::F(v, kind_of(&n) == Kt::Method) }));
                 }
                 let j = self.j(&x)?;
-                if pat_kind(&i) == Kt::NumLit {
+                if kind_of(&i) == Kt::NumLit {
                     let i = self.f(&i)?;
                     if let At::F(v, false) = n {
                         self.t(I::JSetN(j, i, v));
@@ -1133,14 +1132,14 @@ impl Builder1<'_> {
                 Ok((before, n))
             }
             K::Member(x, n, false) => {
-                let x = self.expr_of(x)?;
+                let x = self.expr(x)?;
                 let x = copied_reg(self, x)?;
                 let j = self.j(&x)?;
                 let i = self.kj(J::Str(n.clone()))?;
                 let before = if k.is_empty() {
                     At::K(J::Undef)
                 } else {
-                    let d = self.jtarget()?;
+                    let d = self.new_jreg()?;
                     self.t(I::JName(d, j, i));
                     At::J(d)
                 };
@@ -1160,15 +1159,15 @@ impl Builder1<'_> {
         }
         self.id += 1;
         let id = self.id;
-        let hash_key = Key::ExprNode(Rc::as_ptr(f) as usize, id);
-        self.funcs.push(Function { id, f: Some(f.clone()), resume: Some((hash_key, vec![])) });
+        let slot_key = Key::ExprNode(Rc::as_ptr(f) as usize, id);
+        self.funcs.push(Function { id, f: Some(f.clone()), resume: Some((slot_key, vec![])) });
         let returns = std::mem::take(&mut self.returns);
         for (i, (k, d)) in f.d.params.iter().enumerate() {
             if let PatternX::RestOf(_) = k {
                 return Err(());
             }
             let v = match (a.get(i), d) {
-                (None | Some(At::K(J::Undef)), Some(d)) => self.expr_of(d)?,
+                (None | Some(At::K(J::Undef)), Some(d)) => self.expr(d)?,
                 (Some(At::J(_)), Some(_)) => return Err(()),
                 (Some(v), _) => v.clone(),
                 _ => At::K(J::Undef),
@@ -1177,7 +1176,7 @@ impl Builder1<'_> {
         }
         let r = match &f.d.as_pat {
             MiniX::ExprNode(s) => {
-                let a = self.expr_of(s)?;
+                let a = self.expr(s)?;
                 match a {
                     At::F(d, _) => self.fixed[d as usize] = true,
                     At::J(d) => self.jfixed[d as usize] = true,
@@ -1186,16 +1185,16 @@ impl Builder1<'_> {
                 a
             }
             MiniX::Stmt(b) => {
-                let mut finish_at = false;
+                let mut finish = false;
                 for x in b {
-                    if finish_at {
+                    if finish {
                         return Err(());
                     }
                     if let Stmt::Return(Some(s)) = x
                         && self.funcs.last().unwrap().resume.as_ref().unwrap().1.is_empty()
-                        && !self.change.contains_key(&hash_key)
+                        && !self.read_slot.contains_key(&slot_key)
                     {
-                        let a = self.expr_of(s)?;
+                        let a = self.expr(s)?;
                         match a {
                             At::F(d, _) => self.fixed[d as usize] = true,
                             At::J(d) => self.jfixed[d as usize] = true,
@@ -1207,15 +1206,15 @@ impl Builder1<'_> {
                     }
                     self.stmt(x)?;
                     if let Stmt::Return(_) = x {
-                        finish_at = true
+                        finish = true
                     }
                 }
-                if !finish_at {
-                    self.dispatch(hash_key, &At::K(J::Undef))?;
+                if !finish {
+                    self.merge_into(slot_key, &At::K(J::Undef))?;
                 }
                 let v = std::mem::take(&mut self.funcs.last_mut().unwrap().resume.as_mut().unwrap().1);
                 self.land_here(v);
-                self.change[&hash_key].clone()
+                self.read_slot[&slot_key].clone()
             }
         };
         self.funcs.pop();
@@ -1230,16 +1229,16 @@ impl Builder1<'_> {
             Stmt::Declare(v) => {
                 for (k, s) in v {
                     let a = match s {
-                        Some(s) => self.expr_of(s)?,
+                        Some(s) => self.expr(s)?,
                         None => {
                             let PatternX::Name(b) = k else { return Err(()) };
-                            let g = self.hash_key(b)?.0;
-                            match self.m.pat_kind.get(&g) {
+                            let g = self.slot_key(b)?.0;
+                            match self.m.kind_of.get(&g) {
                                 Some(Kt::NumLit) => At::K(J::Num(f64::NAN)),
                                 Some(Kt::Method) => At::K(J::Bool(false)),
                                 Some(Kt::J) => At::K(J::Undef),
                                 None => {
-                                    self.change.insert(g, At::K(J::Undef));
+                                    self.read_slot.insert(g, At::K(J::Undef));
                                     continue;
                                 }
                             }
@@ -1284,24 +1283,24 @@ impl Builder1<'_> {
             }
             Stmt::Of(f, false) => {
                 let (k, s, b, _) = &**f;
-                let v = self.expr_of(s)?;
+                let v = self.expr(s)?;
                 let j = self.j(&v)?;
-                let l = self.jtarget()?;
+                let l = self.new_jreg()?;
                 self.t(I::JSort(l, j));
                 self.jfixed[l as usize] = true;
-                let (i, n, unit) = (self.target()?, self.target()?, self.kf(1.0)?);
+                let (i, n, unit) = (self.new_reg()?, self.new_reg()?, self.kf(1.0)?);
                 self.fixed[i as usize] = true;
                 self.fixed[n as usize] = true;
                 let z = self.kf(0.0)?;
                 self.t(I::Copy1(i, z));
                 let name = self.kj(J::str("length"))?;
-                let q = self.jtarget()?;
+                let q = self.new_jreg()?;
                 self.t(I::JName(q, l, name));
                 self.t(I::JNumber(n, q));
                 let t = self.c.len();
                 self.mark = t;
                 let o = self.t(I::JumpNlt(i, n, 0));
-                let d = self.jtarget()?;
+                let d = self.new_jreg()?;
                 self.t(I::JGet(d, l, i));
                 self.jfixed[d as usize] = true;
                 self.destructure(k, At::J(d))?;
@@ -1323,11 +1322,11 @@ impl Builder1<'_> {
             }
             Stmt::Return(s) => {
                 let a = match s {
-                    Some(s) => self.expr_of(s)?,
+                    Some(s) => self.expr(s)?,
                     None => At::K(J::Undef),
                 };
                 let g = self.funcs.last().unwrap().resume.as_ref().ok_or(())?.0;
-                self.dispatch(g, &a)?;
+                self.merge_into(g, &a)?;
                 let t = self.t(I::Jump(0));
                 self.funcs.last_mut().unwrap().resume.as_mut().unwrap().1.push(t)
             }
@@ -1376,14 +1375,14 @@ struct Compiled {
     params: Vec<At>,
     with_result: Option<At>,
 }
-fn compile(e: &[J], f: impl Fn(&mut Builder1) -> Q<(Vec<At>, Option<At>)>) -> Option<Compiled> {
+fn compile(e: &[J], f: impl Fn(&mut Compiler) -> Q<(Vec<At>, Option<At>)>) -> Option<Compiled> {
     let mut m = Memory::default();
     for _ in 0..60 {
         m.refit = false;
-        let mut k = Builder1 {
+        let mut k = Compiler {
             e,
             m: &mut m,
-            change: HashMap::new(),
+            read_slot: HashMap::new(),
             outer: vec![],
             c: vec![],
             f0: vec![],
@@ -1400,7 +1399,7 @@ fn compile(e: &[J], f: impl Fn(&mut Builder1) -> Q<(Vec<At>, Option<At>)>) -> Op
             mark: 0,
         };
         let r = f(&mut k);
-        let Builder1 { outer, c, mut f0, mut j0, typed, h1, h2, .. } = k;
+        let Compiler { outer, c, mut f0, mut j0, typed, h1, h2, .. } = k;
         if m.refit {
             continue;
         }
@@ -1408,7 +1407,7 @@ fn compile(e: &[J], f: impl Fn(&mut Builder1) -> Q<(Vec<At>, Option<At>)>) -> Op
         let mut s = vec![];
         for (g, a, v) in outer {
             match &a {
-                At::F(d, _) => f0[*d as usize] = v.number_of().ok()?,
+                At::F(d, _) => f0[*d as usize] = v.num().ok()?,
                 At::J(d) => j0[*d as usize] = v,
                 _ => {}
             }
@@ -1429,7 +1428,7 @@ fn compile(e: &[J], f: impl Fn(&mut Builder1) -> Q<(Vec<At>, Option<At>)>) -> Op
     None
 }
 impl Compiled {
-    fn value_of(&self, a: &At) -> J {
+    fn load(&self, a: &At) -> J {
         match a {
             At::K(j) => j.clone(),
             At::F(d, false) => J::Num(self.f[*d as usize]),
@@ -1440,7 +1439,7 @@ impl Compiled {
     /// Writes the changed variables back to where they came from
     fn write_back(&self, e: &mut [J]) {
         for (k, a) in &self.outer {
-            let v = self.value_of(a);
+            let v = self.load(a);
             match k {
                 Key::Store(0, i) => e[*i] = v,
                 Key::Box1(p) => unsafe {
@@ -1450,7 +1449,7 @@ impl Compiled {
             }
         }
     }
-    fn run_loop(&mut self) -> R<()> {
+    fn run(&mut self) -> R<()> {
         use I::*;
         let n = self.c.len();
         let c = self.c.as_ptr();
@@ -1596,11 +1595,11 @@ impl Compiled {
                     let v = match &j!(x) {
                         J::Arr(a) if i as f64 == k => match a.borrow().get(i) {
                             Some(J::Num(x)) => *x,
-                            Some(v) => v.number_of()?,
+                            Some(v) => v.num()?,
                             None => f64::NAN,
                         },
                         J::TypedArray(t) if i as f64 == k && i < t.n => t.get(i),
-                        x => get_key(x, &J::Num(k))?.number_of()?,
+                        x => get_key(x, &J::Num(k))?.num()?,
                     };
                     s!(d, v)
                 }
@@ -1610,15 +1609,15 @@ impl Compiled {
                 }
                 JName(d, x, k) => {
                     let J::Str(k) = &j!(k) else { unreachable!() };
-                    let v = fetch(&j!(x), k)?;
+                    let v = get_prop(&j!(x), k)?;
                     j!(d) = v
                 }
-                JNumber(d, a) => s!(d, j!(a).number_of()?),
+                JNumber(d, a) => s!(d, j!(a).num()?),
                 JBox(d, a) => j!(d) = J::Num(f!(a)),
                 JBoxB(d, a) => j!(d) = J::Bool(f!(a) != 0.0),
-                JSet(x, k, v) => put(&j!(x), &J::Num(f!(k)), j!(v).clone())?,
-                JSetN(x, k, v) => put(&j!(x), &J::Num(f!(k)), J::Num(f!(v)))?,
-                JSetJ(x, k, v) => put(&j!(x), &j!(k), j!(v).clone())?,
+                JSet(x, k, v) => set_key(&j!(x), &J::Num(f!(k)), j!(v).clone())?,
+                JSetN(x, k, v) => set_key(&j!(x), &J::Num(f!(k)), J::Num(f!(v)))?,
+                JSetJ(x, k, v) => set_key(&j!(x), &j!(k), j!(v).clone())?,
                 JTruthy(a, t) => t!(j!(a).truthy(), t),
                 JFalsy(a, t) => t!(!j!(a).truthy(), t),
                 JNullish(a, t) => t!(j!(a).absent(), t),
@@ -1647,7 +1646,7 @@ impl Compiled {
                     j!(d) = v
                 }
                 JSort(d, a) => {
-                    let v = arr(arranged(&j!(a))?);
+                    let v = arr(iterate(&j!(a))?);
                     j!(d) = v
                 }
             }
@@ -1666,7 +1665,7 @@ pub fn loop_stmt(f: &Loop, e: &mut [J], cycle_pos: usize) -> R<bool> {
         Ok((vec![], None))
     }) {
         Some(mut d) => {
-            let r = d.run_loop();
+            let r = d.run();
             d.write_back(e);
             r.map_err(|x| if x.starts_with("line ") { x } else { format!("line {}: in this loop: {x}", f.ln) })?;
             Ok(true)
@@ -1688,18 +1687,18 @@ impl CallSpec {
     pub fn new(f: &J, n: usize) -> CallSpec {
         CallSpec { f: f.clone(), n, cycle_pos: 0, d: None }
     }
-    fn finish_at(&mut self) {
+    fn finish(&mut self) {
         if let Some((d, _)) = self.d.take() {
             d.write_back(&mut [])
         }
     }
     fn prepare(&mut self, a: &[J]) -> bool {
-        let k = |x: &J| pat_kind(&At::K(x.clone()));
+        let k = |x: &J| kind_of(&At::K(x.clone()));
         if let Some((_, t)) = &self.d {
             if t.iter().zip(a).all(|(t, x)| *t == k(x)) {
                 return true;
             }
-            self.finish_at();
+            self.finish();
             self.cycle_pos = WARMUP + 1;
             return false;
         }
@@ -1731,15 +1730,15 @@ impl CallSpec {
                 At::F(i, _) => {
                     d.f[*i as usize] = match x {
                         J::Num(x) => *x,
-                        x => x.number_of()?,
+                        x => x.num()?,
                     }
                 }
                 At::J(i) => d.j[*i as usize] = x.clone(),
                 _ => {}
             }
         }
-        if let Err(e) = d.run_loop() {
-            self.finish_at();
+        if let Err(e) = d.run() {
+            self.finish();
             self.cycle_pos = WARMUP + 1;
             return Err(e);
         }
@@ -1749,20 +1748,20 @@ impl CallSpec {
         if !self.prepare(a) {
             return call(&self.f, a);
         }
-        self.with_result(a, |d, k| Ok(d.value_of(k)))
+        self.with_result(a, |d, k| Ok(d.load(k)))
     }
-    pub fn number_of(&mut self, a: &[J]) -> R<f64> {
+    pub fn call_number(&mut self, a: &[J]) -> R<f64> {
         if !self.prepare(a) {
-            return call(&self.f, a)?.number_of();
+            return call(&self.f, a)?.num();
         }
         self.with_result(a, |d, k| match k {
             At::F(i, _) => Ok(d.f[*i as usize]),
-            k => d.value_of(k).number_of(),
+            k => d.load(k).num(),
         })
     }
 }
 impl Drop for CallSpec {
     fn drop(&mut self) {
-        self.finish_at()
+        self.finish()
     }
 }

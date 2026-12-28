@@ -17,14 +17,14 @@ for l in SPEC.split(';') { let mut w = l.split(' '); let ks = w.next().unwrap().
 for (name, extra) in [(&["fmh", "fmi"][..], ""), (&["fmi", "fmh"], "fm"), (&["fmenv"], "fme"), (&["fmattack"], "fmatt"), (&["fmwave"], ""), (&["fmdecay"], "fmdec"), (&["fmsustain"], "fmsus"), (&["fmrelease"], "fmrel")] { for i in 1..=8 { let k = if i == 1 { String::new() } else { i.to_string() }; let mut b = vec![]; if i == 1 { b.push(format!("{}1", name[0])) }
         if !extra.is_empty() { b.push(format!("{extra}{k}")); if i == 1 { b.push(format!("{extra}1")) } } put(name.iter().map(|x| format!("{x}{k}")).collect(), b) } }
 for i in 0..=8 { for j in 0..=8 { put(vec![format!("fmi{i}{j}")], vec![format!("fm{i}{j}")]) } } m }) }
-pub fn search(n: &str) -> Option<Ks> {
+pub fn find_control(n: &str) -> Option<Ks> {
     M.with_borrow(|m| m.get(n).cloned())
 }
 pub fn canonical(n: &str) -> String {
-    search(n).map_or(n.into(), |k| k[0].clone())
+    find_control(n).map_or(n.into(), |k| k[0].clone())
 }
 /// Added by createParam / registerControl in a score
-pub fn append_to(ks: Vec<String>, extra: Vec<String>) {
+pub fn add_control(ks: Vec<String>, extra: Vec<String>) {
     M.with_borrow_mut(|m| {
         let ks = Rc::new(ks);
         m.insert(ks[0].clone(), ks.clone());
@@ -34,6 +34,6 @@ pub fn append_to(ks: Vec<String>, extra: Vec<String>) {
     })
 }
 #[allow(dead_code)]
-pub fn program() -> Vec<String> {
+pub fn all_names() -> Vec<String> {
     M.with_borrow(|m| m.keys().cloned().collect())
 }

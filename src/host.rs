@@ -29,7 +29,7 @@ pub fn wait_if_wanted() {
 }
 /// Asks for everything that is not here yet, all at once
 pub fn want_all(u: &[String]) {
-    for u in u.iter().filter(|u| !crate::assets::exists(u)) {
+    for u in u.iter().filter(|u| !crate::assets::is_cached(u)) {
         crate::assets::want_url(u);
     }
     wait_if_wanted()

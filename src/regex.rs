@@ -16,7 +16,7 @@ enum Node {
 type Alts = Vec<Vec<Node>>;
 pub struct Re {
     e: Alts,
-    to_num: usize,
+    groups: usize,
     pub g: bool,
     i: bool,
     s: bool,
@@ -62,7 +62,7 @@ impl Y {
             c => c,
         }
     }
-    fn dispatch(&mut self) -> R<Alts> {
+    fn alternatives(&mut self) -> R<Alts> {
         let mut o = vec![vec![]];
         while let Some(&c) = self.c.get(self.i) {
             self.i += 1;
@@ -134,15 +134,15 @@ impl Y {
                         let d = self.c.get(self.i + 1).copied();
                         self.i += 2;
                         match d {
-                            Some(':') => Node::Group(None, self.dispatch()?),
-                            Some('=') => Node::Dest(true, self.dispatch()?),
-                            Some('!') => Node::Dest(false, self.dispatch()?),
+                            Some(':') => Node::Group(None, self.alternatives()?),
+                            Some('=') => Node::Dest(true, self.alternatives()?),
+                            Some('!') => Node::Dest(false, self.alternatives()?),
                             _ => return Err("(?… in regular expressions is not supported yet".into()),
                         }
                     } else {
                         self.k += 1;
                         let k = self.k;
-                        Node::Group(Some(k), self.dispatch()?)
+                        Node::Group(Some(k), self.alternatives()?)
                     };
                     if self.c.get(self.i) != Some(&')') {
                         return Err("the regular expression has an unclosed (".into());
@@ -191,39 +191,39 @@ impl Y {
 impl Re {
     pub fn new(p: &str, f: &str) -> R<Re> {
         let mut y = Y { c: p.chars().collect(), i: 0, k: 0 };
-        let e = y.dispatch()?;
+        let e = y.alternatives()?;
         if y.i < y.c.len() {
             return Err(format!("cannot read the regular expression /{p}/"));
         }
-        Ok(Re { e, to_num: y.k + 1, g: f.contains('g'), i: f.contains('i'), s: f.contains('s'), m: f.contains('m') })
+        Ok(Re { e, groups: y.k + 1, g: f.contains('g'), i: f.contains('i'), s: f.contains('s'), m: f.contains('m') })
     }
     /// Searches for plain text
-    pub fn text(s: &str) -> Re {
-        Re { e: vec![s.chars().map(Node::Char).collect()], to_num: 1, g: false, i: false, s: false, m: false }
+    pub fn literal(s: &str) -> Re {
+        Re { e: vec![s.chars().map(Node::Char).collect()], groups: 1, g: false, i: false, s: false, m: false }
     }
-    pub fn search(&self, c: &[char], a: usize) -> Option<Hit> {
+    pub fn find(&self, c: &[char], a: usize) -> Option<Hit> {
         (a..=c.len()).find_map(|i| {
-            let mut k = vec![None; self.to_num];
-            let mut finish_at = 0;
-            if self.dispatch(&self.e, c, i, &mut k, &mut |j, _| {
-                finish_at = j;
+            let mut k = vec![None; self.groups];
+            let mut end = 0;
+            if self.alternatives(&self.e, c, i, &mut k, &mut |j, _| {
+                end = j;
                 true
             }) {
-                k[0] = Some((i, finish_at));
+                k[0] = Some((i, end));
                 Some(k)
             } else {
                 None
             }
         })
     }
-    fn dispatch(&self, e: &Alts, c: &[char], i: usize, k: &mut Hit, step_expr: &mut dyn FnMut(usize, &mut Hit) -> bool) -> bool {
-        e.iter().any(|v| self.sequence(v, c, i, k, step_expr))
+    fn alternatives(&self, e: &Alts, c: &[char], i: usize, k: &mut Hit, step_expr: &mut dyn FnMut(usize, &mut Hit) -> bool) -> bool {
+        e.iter().any(|v| self.match_seq(v, c, i, k, step_expr))
     }
-    fn sequence(&self, v: &[Node], c: &[char], i: usize, k: &mut Hit, step_expr: &mut dyn FnMut(usize, &mut Hit) -> bool) -> bool {
+    fn match_seq(&self, v: &[Node], c: &[char], i: usize, k: &mut Hit, step_expr: &mut dyn FnMut(usize, &mut Hit) -> bool) -> bool {
         let Some(f) = v.first() else { return step_expr(i, k) };
-        self.single(f, c, i, k, &mut |j, k| self.sequence(&v[1..], c, j, k, step_expr))
+        self.match_node(f, c, i, k, &mut |j, k| self.match_seq(&v[1..], c, j, k, step_expr))
     }
-    fn single(&self, f: &Node, c: &[char], i: usize, k: &mut Hit, step_expr: &mut dyn FnMut(usize, &mut Hit) -> bool) -> bool {
+    fn match_node(&self, f: &Node, c: &[char], i: usize, k: &mut Hit, step_expr: &mut dyn FnMut(usize, &mut Hit) -> bool) -> bool {
         let coef = |x: char| if self.i { x.to_lowercase().next().unwrap_or(x) } else { x };
         let w = |i: usize| c.get(i).is_some_and(|x| x.is_ascii_alphanumeric() || *x == '_');
         match f {
@@ -237,10 +237,10 @@ impl Re {
                     }) != *n
                 }) && step_expr(i + 1, k)
             }
-            Node::Group(None, e) => self.dispatch(e, c, i, k, step_expr),
+            Node::Group(None, e) => self.alternatives(e, c, i, k, step_expr),
             Node::Group(Some(n), e) => {
                 let before = k[*n];
-                if self.dispatch(e, c, i, k, &mut |j, k| {
+                if self.alternatives(e, c, i, k, &mut |j, k| {
                     let m = k[*n];
                     k[*n] = Some((i, j));
                     step_expr(j, k) || {
@@ -259,7 +259,7 @@ impl Re {
             Node::Boundary(b) => ((i > 0 && w(i - 1)) != w(i)) == *b && step_expr(i, k),
             Node::Dest(b, e) => {
                 let mut q = k.clone();
-                let r = self.dispatch(e, c, i, &mut q, &mut |_, _| true);
+                let r = self.alternatives(e, c, i, &mut q, &mut |_, _| true);
                 if r && *b {
                     *k = q
                 }
@@ -286,7 +286,7 @@ impl Re {
     ) -> bool {
         if let (Node::Char(_) | Node::AnyOf | Node::Builder1(..), true) = (f, y) {
             let mut n = 0;
-            while n < b && self.single(f, c, i + n, k, &mut |_, _| true) {
+            while n < b && self.match_node(f, c, i + n, k, &mut |_, _| true) {
                 n += 1
             }
             return n >= a && (a..=n).rev().any(|n| step_expr(i + n, k));
@@ -295,7 +295,7 @@ impl Re {
             return true;
         }
         if b > 0
-            && self.single(f, c, i, k, &mut |j, k| {
+            && self.match_node(f, c, i, k, &mut |j, k| {
                 (j > i || a > 0) && self.do_repeat(f, a.saturating_sub(1), if b == usize::MAX { b } else { b - 1 }, y, c, j, k, step_expr)
             })
         {

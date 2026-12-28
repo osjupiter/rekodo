@@ -11,13 +11,13 @@ pub enum ParamVal {
 }
 pub type Params = BTreeMap<String, ParamVal>;
 impl ParamVal {
-    pub fn from_val(v: &V) -> ParamVal {
+    pub fn from_value(v: &V) -> ParamVal {
         match v {
             V::Num(x) if x.is_finite() => ParamVal::Num(*x),
             V::Bool(b) => ParamVal::Num(*b as u8 as f64),
             V::Str(s) => ParamVal::Str(s.to_string()),
-            V::List(l) => ParamVal::List(l.iter().map(ParamVal::from_val).collect()),
-            V::Obj(o) => ParamVal::Obj(o.iter().map(|(k, v)| (k.to_string(), ParamVal::from_val(v))).collect()),
+            V::List(l) => ParamVal::List(l.iter().map(ParamVal::from_value).collect()),
+            V::Obj(o) => ParamVal::Obj(o.iter().map(|(k, v)| (k.to_string(), ParamVal::from_value(v))).collect()),
             _ => ParamVal::Undef,
         }
     }
@@ -42,19 +42,19 @@ impl ParamVal {
     pub fn n(&self, k: &str) -> Option<f64> {
         self.get(k).and_then(|x| x.num())
     }
-    pub fn write_out(&self) -> String {
+    pub fn to_text(&self) -> String {
         match self {
             ParamVal::Undef => "null".into(),
             ParamVal::Num(x) => x.to_string(),
-            ParamVal::Str(s) => text(s),
-            ParamVal::List(l) => format!("[{}]", l.iter().map(|x| x.write_out()).collect::<Vec<_>>().join(",")),
+            ParamVal::Str(s) => quote(s),
+            ParamVal::List(l) => format!("[{}]", l.iter().map(|x| x.to_text()).collect::<Vec<_>>().join(",")),
             ParamVal::Obj(o) => {
-                format!("{{{}}}", o.iter().map(|(k, v)| format!("{}:{}", text(k), v.write_out())).collect::<Vec<_>>().join(","))
+                format!("{{{}}}", o.iter().map(|(k, v)| format!("{}:{}", quote(k), v.to_text())).collect::<Vec<_>>().join(","))
             }
         }
     }
 }
-pub fn text(s: &str) -> String {
+pub fn quote(s: &str) -> String {
     let mut o = String::from('"');
     for c in s.chars() {
         match c {
@@ -75,15 +75,15 @@ pub fn s(v: &Params, k: &str) -> Option<String> {
 }
 /// One note as one line: start bar, length, {controls}
 pub fn to_line(x: &(f64, f64, Params)) -> String {
-    format!("{}\t{}\t{{{}}}", x.0, x.1, x.2.iter().map(|(k, v)| format!("{}:{}", text(k), v.write_out())).collect::<Vec<_>>().join(","))
+    format!("{}\t{}\t{{{}}}", x.0, x.1, x.2.iter().map(|(k, v)| format!("{}:{}", quote(k), v.to_text())).collect::<Vec<_>>().join(","))
 }
-pub fn read_in(l: &str) -> Option<(f64, f64, Params)> {
+pub fn from_line(l: &str) -> Option<(f64, f64, Params)> {
     let mut w = l.splitn(3, '\t');
     let (a, d) = (w.next()?.parse().ok()?, w.next()?.parse().ok()?);
-    let ParamVal::Obj(o) = decode(&mut w.next()?.chars().peekable())? else { return None };
+    let ParamVal::Obj(o) = parse_value(&mut w.next()?.chars().peekable())? else { return None };
     Some((a, d, o.into_iter().collect()))
 }
-fn decode(c: &mut Peekable<Chars>) -> Option<ParamVal> {
+fn parse_value(c: &mut Peekable<Chars>) -> Option<ParamVal> {
     fn read_token(c: &mut Peekable<Chars>) -> Option<String> {
         c.next();
         let mut o = String::new();
@@ -108,7 +108,7 @@ fn decode(c: &mut Peekable<Chars>) -> Option<ParamVal> {
                 if *c.peek()? == ',' {
                     c.next();
                 }
-                v.push(decode(c)?)
+                v.push(parse_value(c)?)
             }
             c.next();
             ParamVal::List(v)
@@ -122,7 +122,7 @@ fn decode(c: &mut Peekable<Chars>) -> Option<ParamVal> {
                 }
                 let k = read_token(c)?;
                 c.next();
-                v.push((k, decode(c)?))
+                v.push((k, parse_value(c)?))
             }
             c.next();
             ParamVal::Obj(v)
@@ -139,5 +139,5 @@ fn decode(c: &mut Peekable<Chars>) -> Option<ParamVal> {
 }
 /// From a value in the score
 pub fn collect_params(o: &crate::js::Obj) -> Params {
-    o.iter().filter(|x| !matches!(x.1, V::Undef)).map(|(k, v)| (k.to_string(), ParamVal::from_val(v))).collect()
+    o.iter().filter(|x| !matches!(x.1, V::Undef)).map(|(k, v)| (k.to_string(), ParamVal::from_value(v))).collect()
 }

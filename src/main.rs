@@ -101,13 +101,13 @@ fn strudel(t: &str, file: &[String]) -> Result<String, String> {
     let mut o = t.to_string();
     for p in file {
         let b = fs::read(p).map_err(|_| format!("audio file {p} not found"))?;
-        let pat_kind = match p.rsplit('.').next() {
+        let kind = match p.rsplit('.').next() {
             Some("wav") => "wav",
             Some("ogg") => "ogg",
             Some("flac") => "flac",
             _ => "mpeg",
         };
-        let s = format!("data:audio/{pat_kind};base64,{}", assets::b64_kaku(&b)).into_bytes();
+        let s = format!("data:audio/{kind};base64,{}", assets::b64_encode(&b)).into_bytes();
         let q = s.chunks(4000).map(|c| format!("'{}'", String::from_utf8_lossy(c))).collect::<Vec<_>>().join(",\n    ");
         let before = format!("'{p}'");
         if !o.contains(&before) {
@@ -118,11 +118,11 @@ fn strudel(t: &str, file: &[String]) -> Result<String, String> {
     Ok(o)
 }
 /// Downloads the soundfonts that are not here yet
-fn ensure_fonts(expect: BTreeSet<String>) {
+fn ensure_fonts(needed: BTreeSet<String>) {
     let missing = || -> Vec<String> {
         let t = fs::read_to_string(format!("{}/index.txt", sound_dir())).unwrap_or_default();
         let a: BTreeSet<String> = t.lines().filter_map(|l| l.split(' ').next()).map(|x| x.to_lowercase()).collect();
-        expect.iter().filter(|x| !a.contains(x.as_str())).cloned().collect()
+        needed.iter().filter(|x| !a.contains(x.as_str())).cloned().collect()
     };
     let n = missing();
     if n.is_empty() {
@@ -171,7 +171,10 @@ fn run_main() {
     };
     let pos: Vec<&String> =
         av.iter().enumerate().filter(|(i, x)| !x.starts_with("--") && (*i == 0 || !av[i - 1].starts_with("--"))).map(|x| x.1).collect();
-    let (src, dst) = (pos.first().map_or(if fs::exists("song.js").unwrap_or(false) { "song.js" } else { "kyoku.js" }, |x| x), pos.get(1).map_or("out.wav", |x| x));
+    let (src, dst) = (
+        pos.first().map_or(if fs::exists("song.js").unwrap_or(false) { "song.js" } else { "kyoku.js" }, |x| x),
+        pos.get(1).map_or("out.wav", |x| x),
+    );
     let t = fs::read_to_string(src).unwrap_or_else(|e| die(format!("{src}: {e}")));
     let (mut l, nbar, cps) = score::script(&t, opt("--bars").and_then(|x| x.parse().ok())).unwrap_or_else(|e| die(format!("{src}: {e}")));
     flush_denormals();
@@ -197,7 +200,7 @@ fn run_main() {
         fs::write("cache/notes", l.iter().map(|x| params::to_line(x) + "\n").collect::<String>()).unwrap() // the page draws the record from this
     }
     // From name to sound. For recordings of the score, the one closest in pitch is used. Soundfonts come from fetch_sounds.py, and other names are looked up among the recordings strudel.cc loads by default
-    let origin = |v: &params::Params| {
+    let source_name = |v: &params::Params| {
         let s = name(v);
         if s == "bus" || source::WAVEFORMS.contains(&s.as_str()) || s.starts_with("z_") { None } else { Some(s) }
     };
@@ -207,10 +210,10 @@ fn run_main() {
         .filter_map(|l| l.split(' ').next())
         .map(|x| x.to_lowercase())
         .collect();
-    let order = |v: &params::Params| (n(v, "n").unwrap_or(0.0) + 0.5).floor();
+    let variant = |v: &params::Params| (n(v, "n").unwrap_or(0.0) + 0.5).floor();
     let mut search: BTreeSet<String> = l
         .iter()
-        .filter_map(|(_, _, v)| origin(v).filter(|s| !s.starts_with("gm_") && !(order(v) == 0.0 && on_hand.contains(s))))
+        .filter_map(|(_, _, v)| source_name(v).filter(|s| !s.starts_with("gm_") && !(variant(v) == 0.0 && on_hand.contains(s))))
         .chain(l.iter().flat_map(|x| s(&x.2, "ir")).map(|x| x.to_lowercase()))
         .collect();
     functions::SAMPLE_LIB.with_borrow(|r| {
@@ -218,23 +221,23 @@ fn run_main() {
             search.remove(&x.0);
         }
     });
-    let whole_or_part = functions::find_sounds(&search).unwrap_or_else(die);
+    let real_names = functions::find_sounds(&search).unwrap_or_else(die);
     let t1 = t0.elapsed();
-    let rk = functions::SAMPLE_LIB.take();
-    let rk = &rk;
-    let (mut expect, mut used) = (BTreeSet::new(), BTreeSet::new());
+    let library = functions::SAMPLE_LIB.take();
+    let lib = &library;
+    let (mut needed, mut used) = (BTreeSet::new(), BTreeSet::new());
     let mut ir = |v: &mut Vec<(String, ParamVal)>| {
         if let Some(x) = v.iter().find(|x| x.0 == "ir").map(|x| x.1.str()) {
             let i = v.iter().find(|x| x.0 == "i").and_then(|x| x.1.num()).unwrap_or(1.0);
             let x2 = x.to_lowercase();
-            let x2 = whole_or_part.get(&x2).unwrap_or(&x2);
-            let k: Vec<usize> = (0..rk.sound.len()).filter(|j| rk.sound[*j].0 == *x2).collect();
+            let x2 = real_names.get(&x2).unwrap_or(&x2);
+            let k: Vec<usize> = (0..lib.sound.len()).filter(|j| lib.sound[*j].0 == *x2).collect();
             if k.is_empty() {
                 die::<()>(format!("ir: {x} is not in samples"))
             }
             let j = k[i.max(0.0) as usize % k.len()];
             used.insert(j);
-            v.iter_mut().find(|x| x.0 == "ir").unwrap().1 = ParamVal::Str(format!("#{:016x}@{}", rk.sound[j].2.hash_key, rk.sound[j].1));
+            v.iter_mut().find(|x| x.0 == "ir").unwrap().1 = ParamVal::Str(format!("#{:016x}@{}", lib.sound[j].2.hash_key, lib.sound[j].1));
             v.retain(|x| x.0 != "i")
         }
     };
@@ -253,43 +256,43 @@ fn run_main() {
         }
     }
     for (_, _, v) in &mut l {
-        let Some(s) = origin(v) else { continue };
-        let b = order(v);
+        let Some(s) = source_name(v) else { continue };
+        let b = variant(v);
         if s.starts_with("gm_") {
             let q = if b == 0.0 { s } else { format!("{s}:{b}") };
             v.insert("_sound".into(), ParamVal::Str(q.clone()));
-            expect.insert(q);
+            needed.insert(q);
             continue;
         }
-        let s = whole_or_part.get(&s).cloned().unwrap_or(s);
+        let s = real_names.get(&s).cloned().unwrap_or(s);
         let m = n(v, "freq").map(|f| 12.0 * (f / 440.0).log2() + 69.0).or(n(v, "note")).unwrap_or(36.0);
-        let k: Vec<usize> = (0..rk.sound.len()).filter(|i| rk.sound[*i].0 == s).collect();
-        if let Some(t) = k.iter().map(|i| rk.sound[*i].1).min_by(|a, b| (a - m).abs().total_cmp(&(b - m).abs())) {
-            let k: Vec<usize> = k.into_iter().filter(|i| rk.sound[*i].1 == t).collect();
+        let k: Vec<usize> = (0..lib.sound.len()).filter(|i| lib.sound[*i].0 == s).collect();
+        if let Some(t) = k.iter().map(|i| lib.sound[*i].1).min_by(|a, b| (a - m).abs().total_cmp(&(b - m).abs())) {
+            let k: Vec<usize> = k.into_iter().filter(|i| lib.sound[*i].1 == t).collect();
             let i = k[b.rem_euclid(k.len() as f64) as usize];
-            v.insert("_sound".into(), ParamVal::Str(format!("#{:016x}@{t}", rk.sound[i].2.hash_key)));
-            if rk.sound[i].2.frame > 0 {
-                v.insert("_wt".into(), ParamVal::Num(rk.sound[i].2.frame as f64));
+            v.insert("_sound".into(), ParamVal::Str(format!("#{:016x}@{t}", lib.sound[i].2.hash_key)));
+            if lib.sound[i].2.frame > 0 {
+                v.insert("_wt".into(), ParamVal::Num(lib.sound[i].2.frame as f64));
             }
             used.insert(i);
         } else {
-            expect.insert(s);
+            needed.insert(s);
         }
     }
-    ensure_fonts(expect);
+    ensure_fonts(needed);
     let used: Vec<usize> = used.into_iter().collect();
-    for r in par_map(&used, |_, i| assets::finalize(&rk.sound[*i].2, &rk.sound[*i].0)) {
+    for r in par_map(&used, |_, i| assets::prepare(&lib.sound[*i].2, &lib.sound[*i].0)) {
         r.unwrap_or_else(die)
     }
     host::wait_if_wanted();
     let t2 = t0.elapsed();
     let secs = nbar as f64 / cps + 2.0;
     // --range 8:4 updates only the notes that start in the four bars from bar 8. Running again without it renders just the rest
-    let target = opt("--range").and_then(|x| {
+    let window = opt("--range").and_then(|x| {
         let (a, b) = x.split_once(':')?;
-        Some(mixer::Dest { start_index: a.parse().ok()?, length: b.parse().ok()?, program: nbar as f64 })
+        Some(mixer::Window { start: a.parse().ok()?, length: b.parse().ok()?, total: nbar as f64 })
     });
-    let fna = dst.rsplit('/').next().unwrap();
+    let file_name = dst.rsplit('/').next().unwrap();
     if let Some(d) = opt("--stem") {
         fs::create_dir_all(&d).unwrap();
         for g in l.iter().map(|x| name(&x.2)).collect::<BTreeSet<_>>() {
@@ -301,18 +304,18 @@ fn run_main() {
             return eprintln!("wrote the stems to {d}");
         }
     }
-    let (o, changed) = mixer::render_song(sound_dir(), &l, cps, secs, &format!("cache/{fna}"), target)
+    let (o, changed) = mixer::render_song(sound_dir(), &l, cps, secs, &format!("cache/{file_name}"), window)
         .and_then(|(o, k)| Ok((webaudio::run_master(o)?, k)))
         .unwrap_or_else(die);
     let t3 = t0.elapsed();
     wav(dst, &o, 0, o.len());
     let f = |a: std::time::Duration, b: std::time::Duration| (b - a).as_secs_f32();
-    let rest_of = mixer::REMAINING.load(Relaxed);
+    let left = mixer::REMAINING.load(Relaxed);
     eprintln!(
         "{nbar} bars, {} notes, {} rendered{}  (score {:.2} s, samples {:.2} s, audio {:.2} s, total {:.2} s)",
         l.len(),
         changed.min(l.len()),
-        if rest_of > 0 { format!(", {rest_of} left") } else { String::new() },
+        if left > 0 { format!(", {left} left") } else { String::new() },
         t1.as_secs_f32(),
         f(t1, t2),
         f(t2, t3),

@@ -27,7 +27,7 @@ impl DrawCurve {
         };
         DrawCurve { a, d, s, r, hold, top }
     }
-    pub fn inner(&self, t: f64) -> f64 {
+    pub fn raw(&self, t: f64) -> f64 {
         if t < self.a {
             t / self.a
         } else if t < self.a + self.d {
@@ -41,9 +41,9 @@ impl DrawCurve {
         (if t < 0.0 {
             0.0
         } else if t < self.hold {
-            self.inner(t)
+            self.raw(t)
         } else {
-            self.inner(self.hold) * (1.0 - (t - self.hold) / self.r).max(0.0)
+            self.raw(self.hold) * (1.0 - (t - self.hold) / self.r).max(0.0)
         } * self.top) as f32
     }
     pub fn end(&self) -> f64 {
@@ -125,7 +125,7 @@ pub struct Timing {
     pub sub: f64,
     pub dur: f64,
     pub end: f64,
-    pub finish_at: f64,
+    pub effects_end: f64,
     cycle_pos: f64,
     pub cps: f64,
     i0: usize,
@@ -144,12 +144,12 @@ fn rely_on(x: u8) {
     RELIES_ON.set(RELIES_ON.get() | x)
 }
 impl Timing {
-    pub fn new(t0: f64, sub: f64, dur: f64, end: f64, finish_at: f64, cycle_pos: f64, cps: f64, i0: usize) -> Self {
-        Timing { t0, sub, dur, end, finish_at, cycle_pos, cps, i0 }
+    pub fn new(t0: f64, sub: f64, dur: f64, end: f64, effects_end: f64, cycle_pos: f64, cps: f64, i0: usize) -> Self {
+        Timing { t0, sub, dur, end, effects_end, cycle_pos, cps, i0 }
     }
     /// The same with another end for the effects
-    pub fn finish_at(&self, finish_at: f64) -> Self {
-        Timing { finish_at, ..*self }
+    pub fn effects_end(&self, end: f64) -> Self {
+        Timing { effects_end: end, ..*self }
     }
     /// Seconds from the start of the song
     pub fn t0(&self) -> f64 {
@@ -167,16 +167,16 @@ impl Timing {
         (self.i0 + i) % 128
     }
     /// Samples from the start of the song
-    pub fn program(&self, i: usize) -> usize {
+    pub fn from_song_start(&self, i: usize) -> usize {
         rely_on(CLOCK);
         self.i0 + i
     }
     /// Are we past the end of the effects?
     pub fn is_past(&self, k: usize) -> bool {
-        self.t(k) >= self.finish_at
+        self.t(k) >= self.effects_end
     }
     /// Where the parts that work in 128-sample blocks start
-    pub fn reset(&self) -> usize {
+    pub fn block_start(&self) -> usize {
         rely_on(BLOCK_PHASE);
         (((self.t0 * SR as f64 / 128.0).floor() as i64 + 1) * 128 - self.i0 as i64).max(0) as usize
     }
@@ -222,12 +222,12 @@ pub fn shape_no(v: Option<&ParamVal>) -> usize {
 }
 /// An lfo. rate, depth and so on may move too
 pub struct Lfo<'a> {
-    pub pat_kind: usize,
+    pub shape: usize,
     pub rate: &'a dyn Fn(usize) -> f64,
     pub depth: &'a dyn Fn(usize) -> f64,
     pub dc: f64,
     pub skew: f64,
-    pub iso: f64,
+    pub start_phase: f64,
     pub curve: f64,
     pub width: Option<(f64, f64)>,
 }
@@ -235,8 +235,8 @@ impl Lfo<'_> {
     /// The phase it starts at (in turns), or the swing itself if there is no width
     pub fn curve_of(&self, t: &Timing, m: usize) -> Vec<f32> {
         let mut o = vec![0f32; m];
-        let mut p = self.iso.rem_euclid(1.0);
-        let b0 = t.reset();
+        let mut p = self.start_phase.rem_euclid(1.0);
+        let b0 = t.block_start();
         for k in (b0..m).step_by(128) {
             if t.is_past(k) {
                 break;
@@ -245,7 +245,7 @@ impl Lfo<'_> {
             let (lo, hi) = self.width.unwrap_or((self.dc * d, self.dc * d + d));
             let (lo, hi) = (lo.min(hi), lo.max(hi));
             for y in &mut o[k..(k + 128).min(m)] {
-                let v = (lfo_shape(self.pat_kind, p, self.skew) + self.dc) * d;
+                let v = (lfo_shape(self.shape, p, self.skew) + self.dc) * d;
                 let v = if self.curve == 1.0 { v } else { v.powf(self.curve) };
                 *y = if v.is_nan() { 0.0 } else { v.max(lo).min(hi) as f32 };
                 p += f / SR as f64;
@@ -287,28 +287,24 @@ impl<'a> Modulation<'a> {
         Modulation { v: o, bus, t, m }
     }
     /// The sum of everything that moves one of these names, given the current value and whether it is a frequency
-    pub fn curve_of(&self, fx: Option<usize>, name: &[&str], now_val: f64, is_freq: bool) -> Option<Vec<f32>> {
-        self.deep(fx, name, now_val, is_freq, 0)
+    pub fn curve_of(&self, fx: Option<usize>, name: &[&str], now: f64, is_freq: bool) -> Option<Vec<f32>> {
+        self.deep(fx, name, now, is_freq, 0)
     }
-    fn deep(&self, fx: Option<usize>, name: &[&str], now_val: f64, is_freq: bool, fk: usize) -> Option<Vec<f32>> {
+    fn deep(&self, fx: Option<usize>, name: &[&str], now: f64, is_freq: bool, fk: usize) -> Option<Vec<f32>> {
         if self.v.is_empty() || fk > 3 {
             return None;
         }
-        let now_val = if now_val == 0.0 { 1.0 } else { now_val };
+        let base = if now == 0.0 { 1.0 } else { now };
         let mut o: Option<Vec<f32>> = None;
         for (k, id, x, f) in &self.v {
-            let target = x.get("control").map_or(String::new(), |c| c.str());
+            let to = x.get("control").map_or(String::new(), |c| c.str());
             let sub = x.get("subControl").map_or(String::new(), |c| c.str());
-            let target = if target.starts_with("lfo") || target.starts_with("env") || target.starts_with("bmod") {
-                format!("{target}/{sub}")
-            } else {
-                target
-            };
-            if *f != fx || !name.contains(&target.as_str()) {
+            let control = if to.starts_with("lfo") || to.starts_with("env") || to.starts_with("bmod") { format!("{to}/{sub}") } else { to };
+            if *f != fx || !name.contains(&control.as_str()) {
                 continue;
             }
-            let depth = x.n("depthabs").unwrap_or(x.n("depth").unwrap_or(1.0) * now_val);
-            let width = if is_freq && now_val >= 30.0 { Some((20.0 - now_val, 24000.0 - now_val)) } else { None };
+            let depth = x.n("depthabs").unwrap_or(x.n("depth").unwrap_or(1.0) * base);
+            let width = if is_freq && base >= 30.0 { Some((20.0 - base, 24000.0 - base)) } else { None };
             let read_mod = |s: &[&str], b: f64, sh: bool| {
                 let a: Vec<String> = s.iter().map(|s| format!("{k}_{id}/{s}")).collect();
                 self.deep(None, &a.iter().map(|x| x.as_str()).collect::<Vec<_>>(), b, sh, fk + 1)
@@ -323,12 +319,12 @@ impl<'a> Modulation<'a> {
                         append_to(depth, read_mod(&["depth", "depthabs"], depth, false)),
                     );
                     Lfo {
-                        pat_kind: shape_no(x.get("shape")),
+                        shape: shape_no(x.get("shape")),
                         rate: &r,
                         depth: &d,
                         dc: x.n("dcoffset").unwrap_or(-0.5),
                         skew: x.n("skew").unwrap_or(0.5),
-                        iso: map_time * rate + x.n("phaseoffset").unwrap_or(0.0),
+                        start_phase: map_time * rate + x.n("phaseoffset").unwrap_or(0.0),
                         curve: x.n("curve").unwrap_or(1.0),
                         width,
                     }
@@ -340,7 +336,7 @@ impl<'a> Modulation<'a> {
                     let dc = x.n("dc").unwrap_or(0.0);
                     (0..self.m)
                         .map(|i| {
-                            let j = self.t.program(i);
+                            let j = self.t.from_song_start(i);
                             let b = if j < b.l.len() { (b.l[j] + b.r[j]) as f64 / 2.0 } else { 0.0 };
                             ((b + dc) * depth / 0.3) as f32
                         })
@@ -363,7 +359,7 @@ impl<'a> Modulation<'a> {
 const MODULATABLE: &str = " stretch gain postgain pan tremolo tremolosync tremolodepth cutoff resonance hcutoff hresonance bandf bandq vowel coarse crush shape distort distorttype phaserrate phasersweep phasercenter phaserdepth delay room s note freq detune spread wt warp wtrate wtsync wtdepth warprate warpsync warpdepth pw pwrate pwsweep vib vibmod fmi fmi2 fmi3 fmi4 fmi5 fmi6 fmi7 fmi8 fmh fmh2 fmh3 fmh4 fmh5 fmh6 fmh7 fmh8 lfo env bmod ";
 /// The error for trying to move something that cannot move
 pub fn cannot_modulate(v: &Params) -> Option<String> {
-    let inspect = |v: &dyn Fn(&str) -> Option<ParamVal>, inner: bool| {
+    let scan = |v: &dyn Fn(&str) -> Option<ParamVal>, inner: bool| {
         ["lfo", "env", "bmod"].iter().find_map(|k| {
             if let Some(ParamVal::Obj(l)) = v(k) {
                 l.iter().find_map(|(_, x)| {
@@ -396,12 +392,12 @@ pub fn cannot_modulate(v: &Params) -> Option<String> {
     };
     if let Some(ParamVal::List(f)) = v.get("FX") {
         for f in f {
-            if let Some(e) = inspect(&|k| f.get(k).cloned(), true) {
+            if let Some(e) = scan(&|k| f.get(k).cloned(), true) {
                 return Some(e);
             }
         }
     }
-    inspect(&|k| v.get(k).cloned(), false)
+    scan(&|k| v.get(k).cloned(), false)
 }
 /// The line of env({…}). Its value is set every 128 samples
 fn env(x: &ParamVal, depth: f64, dy: &dyn Fn(usize) -> f64, width: Option<(f64, f64)>, t: &Timing, m: usize) -> Vec<f32> {
@@ -418,12 +414,12 @@ fn env(x: &ParamVal, depth: f64, dy: &dyn Fn(usize) -> f64, width: Option<(f64, 
     };
     let mut o = vec![0f32; m];
     let mut st = 0;
-    for k in (t.reset()..m).step_by(128) {
+    for k in (t.block_start()..m).step_by(128) {
         let e = t.t(k);
-        if e >= t.finish_at {
+        if e >= t.effects_end {
             break;
         }
-        let now_val = |st: i32| {
+        let now = |st: i32| {
             let v = match st {
                 0 => {
                     if a == 0.0 {
@@ -443,14 +439,14 @@ fn env(x: &ParamVal, depth: f64, dy: &dyn Fn(usize) -> f64, width: Option<(f64, 
             } * (depth + dy(k));
             width.map_or(v, |h| v.clamp(h.0, h.1)) as f32
         };
-        o[k] = now_val(st);
+        o[k] = now(st);
         if st == 0 && e >= a {
             st = 1
         }
         if st == 1 && e >= a + d {
             st = 2
         }
-        let v = now_val(st);
+        let v = now(st);
         for y in &mut o[k + 1..(k + 128).min(m)] {
             *y = v
         }

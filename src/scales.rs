@@ -23,7 +23,7 @@ pub struct NoteName {
 /// An interval: number of fifths, number of octaves
 pub type Degree = (i32, i32);
 impl NoteName {
-    pub fn read_in(s: &str) -> Option<NoteName> {
+    pub fn parse(s: &str) -> Option<NoteName> {
         let c = s.chars().next()?.to_ascii_uppercase();
         let step = LETTERS.find(c)? as i32;
         let r = &s[1..];
@@ -41,7 +41,7 @@ impl NoteName {
             oct,
         })
     }
-    fn from_val(f: i32, o: i32) -> NoteName {
+    fn from_fifths(f: i32, o: i32) -> NoteName {
         let step = [3, 0, 4, 1, 5, 2, 6][(f + 1).rem_euclid(7) as usize];
         let alt = (f + 1).div_euclid(7);
         NoteName { step: step as i32, alt, oct: Some(o + 4 * alt + OCTAVE_SHIFT[step]) }
@@ -63,7 +63,7 @@ impl NoteName {
     pub fn transposed(&self, d: Degree) -> NoteName {
         let f = FIFTHS[self.step as usize] + 7 * self.alt;
         let o = self.oct.unwrap_or(0) - OCTAVE_SHIFT[self.step as usize] - 4 * self.alt;
-        let r = NoteName::from_val(f + d.0, o + d.1);
+        let r = NoteName::from_fifths(f + d.0, o + d.1);
         if self.oct.is_none() { NoteName { oct: None, ..r } } else { r }
     }
 }
@@ -105,18 +105,18 @@ pub fn midi2note(m: f64, sharp: bool) -> String {
 type VoicingDict = HashMap<String, Vec<Vec<String>>>;
 struct FnSpec {
     scale_steps: HashMap<String, Rc<Vec<Degree>>>,
-    cycles_in: HashMap<String, (VoicingDict, Option<(String, String)>)>,
+    voicings: HashMap<String, (VoicingDict, Option<(String, String)>)>,
     with_default: String,
-    before: Option<Vec<NoteName>>,
+    last: Option<Vec<NoteName>>,
 }
-thread_local! { static SPEC: RefCell<FnSpec> = RefCell::new({ let mut h = FnSpec { scale_steps: HashMap::new(), cycles_in: HashMap::new(), with_default: "ireal".into(), before: None }; let mut d = String::new();
-for l in include_str!("scales.txt").lines() { let Some((k, l)) = l.split_once(' ') else { continue }; match k { "S" => { let (n, i) = l.split_once('=').unwrap(); let i = Rc::new(i.split(' ').map(|x| parse_interval(x).unwrap()).collect::<Vec<_>>()); for n in n.split('|') { h.scale_steps.insert(n.into(), i.clone()); } } "D" => { d = l.split(' ').next().unwrap().into(); h.cycles_in.insert(d.clone(), Default::default()); } "V" => { let (n, i) = l.rsplit_once('=').unwrap(); h.cycles_in.get_mut(&d).unwrap().0.insert(n.into(), i.split('|').map(|x| x.split(' ').map(String::from).collect()).collect()); } _ => {} } } h }) }
+thread_local! { static SPEC: RefCell<FnSpec> = RefCell::new({ let mut h = FnSpec { scale_steps: HashMap::new(), voicings: HashMap::new(), with_default: "ireal".into(), last: None }; let mut d = String::new();
+for l in include_str!("scales.txt").lines() { let Some((k, l)) = l.split_once(' ') else { continue }; match k { "S" => { let (n, i) = l.split_once('=').unwrap(); let i = Rc::new(i.split(' ').map(|x| parse_interval(x).unwrap()).collect::<Vec<_>>()); for n in n.split('|') { h.scale_steps.insert(n.into(), i.clone()); } } "D" => { d = l.split(' ').next().unwrap().into(); h.voicings.insert(d.clone(), Default::default()); } "V" => { let (n, i) = l.rsplit_once('=').unwrap(); h.voicings.get_mut(&d).unwrap().0.insert(n.into(), i.split('|').map(|x| x.split(' ').map(String::from).collect()).collect()); } _ => {} } } h }) }
 /// Scale name to tonic and intervals
 fn scale_steps(s: &str) -> R<(Option<NoteName>, Rc<Vec<Degree>>)> {
     let s = s.replace(':', " ");
-    let (t, k) = match s.split_once(' ').and_then(|(a, b)| NoteName::read_in(a).map(|o| (o, b))) {
+    let (t, k) = match s.split_once(' ').and_then(|(a, b)| NoteName::parse(a).map(|o| (o, b))) {
         Some((o, b)) => (Some(o), b.to_lowercase()),
-        None if NoteName::read_in(&s).is_some() => return Err(format!("scale {s} has no type (write it like C:major)")),
+        None if NoteName::parse(&s).is_some() => return Err(format!("scale {s} has no type (write it like C:major)")),
         None => (None, s.to_lowercase()),
     };
     SPEC.with_borrow(|h| h.scale_steps.get(&k).cloned()).map(|i| (t, i)).ok_or(format!("unknown scale {s}"))
@@ -149,7 +149,7 @@ fn degree_near(step: f64, s: &str, a: f64) -> R<f64> {
     let n = st.len() as f64;
     Ok(st[k.rem_euclid(n) as usize] as f64 + a - above + (k / n).floor() * 12.0)
 }
-fn align_steps(m: f64, s: &str) -> R<NoteName> {
+fn snap_to_scale(m: f64, s: &str) -> R<NoteName> {
     let (t, i) = scale_steps(s)?;
     let r = NoteName { oct: Some(0), ..t.unwrap_or(NoteName { step: 0, alt: 0, oct: None }) };
     let v: Vec<NoteName> = i.iter().chain([&(0, 1)]).map(|d| r.transposed(*d)).collect();
@@ -168,14 +168,14 @@ pub fn scale(s: &V, p: &Pat) -> Pat {
     p.haps(move |h| {
         h.into_iter()
             .filter_map(|h| {
-                let (o, origin) = match &h.v {
+                let (o, base) = match &h.v {
                     V::Obj(o) => (Some(o.clone()), o.get("note").or(o.get("n")).or(o.get("value")).cloned()),
                     v => (None, Some(v.clone())),
                 };
-                let Some(origin) = origin else { return Some(h) };
+                let Some(origin) = base else { return Some(h) };
                 let r = (|| -> R<V> {
                     if let Some(m) = pitch_of(&origin) {
-                        return Ok(V::str(&align_steps(m, &name)?.name()));
+                        return Ok(V::str(&snap_to_scale(m, &name)?.name()));
                     }
                     let w = origin.text();
                     let (n, shifted) = match parse_num(&w) {
@@ -250,7 +250,7 @@ pub fn scale_transpose(k: &V, p: &Pat) -> Pat {
                     let (t, i) = scale_steps(&s)?;
                     let t = t.unwrap_or(NoteName { step: 0, alt: 0, oct: None });
                     let v: Vec<String> = i.iter().map(|d| t.transposed(*d).pc()).collect();
-                    let o = NoteName::read_in(&n.text()).ok_or(format!("scaleTranspose: {} is not a note name", n.text()))?;
+                    let o = NoteName::parse(&n.text()).ok_or(format!("scaleTranspose: {} is not a note name", n.text()))?;
                     let a = v.iter().position(|x| *x == o.pc()).ok_or(format!("{} is not in the scale {s}", n.text()))? as i32;
                     let (mut j, mut oct, mut name, d) = (a, o.oct.unwrap_or(3), o.pc(), if k < 0.0 { -1 } else { 1 });
                     while ((j - a).abs() as f64) < k.abs() {
@@ -287,7 +287,7 @@ pub fn transpose(k: &V, p: &Pat) -> Pat {
                             },
                         ));
                     }
-                    let Some(o) = NoteName::read_in(&n.text()) else {
+                    let Some(o) = NoteName::parse(&n.text()) else {
                         return if pitch_of(n).is_some() {
                             Ok(V::Num(pitch_of(n).unwrap() + semitones(iv()?) as f64))
                         } else {
@@ -323,16 +323,16 @@ pub fn voicing(v: &V) -> Pat {
         let c = o.get("chord").ok_or("voicing needs a chord")?.text();
         let (root, symbol) = parse_chord(&c).ok_or(format!("cannot read the chord {c}"))?;
         let jn = o.get("dictionary").map_or_else(|| SPEC.with_borrow(|h| h.with_default.clone()), |d| d.text());
-        let pat_kind: Vec<Vec<i32>> = if let Some(V::Obj(d)) = o.get("dictionary") {
+        let shapes: Vec<Vec<i32>> = if let Some(V::Obj(d)) = o.get("dictionary") {
             d.get(&symbol).map(read_voicings)
         } else {
-            SPEC.with_borrow(|h| h.cycles_in.get(&jn).ok_or(format!("unknown voicing dictionary {jn}")).map(|j| j.0.get(&symbol).cloned()))?
+            SPEC.with_borrow(|h| h.voicings.get(&jn).ok_or(format!("unknown voicing dictionary {jn}")).map(|j| j.0.get(&symbol).cloned()))?
         }
         .ok_or(format!("chord {c} is not in the voicing dictionary {jn}"))?
         .iter()
         .map(|v| v.iter().map(|x| accidentals(x)).collect())
         .collect();
-        if pat_kind.iter().all(|v: &Vec<i32>| v.is_empty()) {
+        if shapes.iter().all(|v: &Vec<i32>| v.is_empty()) {
             return Err(format!("chord {c} has no voicings"));
         }
         let anchor_note = match o.get("anchor") {
@@ -355,13 +355,13 @@ pub fn voicing(v: &V) -> Pat {
         }
         let bound = |v: &Vec<i32>| if upper { v[v.len() - 1] } else { v[0] };
         let above: Vec<i32> =
-            pat_kind.iter().map(|v| ((anchor_note.rem_euclid(12) - bound(v) - root.chroma()) * mult).rem_euclid(12)).collect();
+            shapes.iter().map(|v| ((anchor_note.rem_euclid(12) - bound(v) - root.chroma()) * mult).rem_euclid(12)).collect();
         let best = if mode.ends_with("root") { 0 } else { above.iter().enumerate().min_by_key(|x| x.1).unwrap().0 as i32 };
         let shifted = o.get("offset").and_then(|x| x.num()).unwrap_or(0.0);
-        let n = pat_kind.len() as i32;
+        let n = shapes.len() as i32;
         let j = (best + shifted as i32).rem_euclid(n) as usize;
-        let origin = anchor_note - above[j] * mult + (shifted / n as f64).ceil() as i32 * 12 - bound(&pat_kind[j]);
-        let mut m: Vec<i32> = pat_kind[j].iter().map(|x| x + origin).collect();
+        let base = anchor_note - above[j] * mult + (shifted / n as f64).ceil() as i32 * 12 - bound(&shapes[j]);
+        let mut m: Vec<i32> = shapes[j].iter().map(|x| x + base).collect();
         if mode == "duck" {
             m.retain(|x| *x != anchor_note)
         }
@@ -417,12 +417,10 @@ pub fn voicings(d: &str, v: &V) -> Pat {
         let c = v.text();
         let (root, k) = parse_chord(&c).ok_or(format!("cannot read the chord {c}"))?;
         SPEC.with_borrow_mut(|h| {
-            let j = h.cycles_in.get(d).ok_or(format!("unknown voicing dictionary {d}"))?;
+            let j = h.voicings.get(d).ok_or(format!("unknown voicing dictionary {d}"))?;
             let (lo, hi) = j.1.clone().unwrap_or(("F3".into(), "A4".into()));
-            let (lo, hi) = (
-                NoteName::read_in(&lo).ok_or("cannot read the range")?.midi(),
-                NoteName::read_in(&hi).ok_or("cannot read the range")?.midi(),
-            );
+            let (lo, hi) =
+                (NoteName::parse(&lo).ok_or("cannot read the range")?.midi(), NoteName::parse(&hi).ok_or("cannot read the range")?.midi());
             let mut options = vec![];
             for o in j.0.get(&k).into_iter().flatten() {
                 let o: Vec<Degree> = o.iter().filter_map(|x| parse_interval(x)).collect();
@@ -440,14 +438,14 @@ pub fn voicings(d: &str, v: &V) -> Pat {
                 return Err(format!("chord {c} is not in the voicing dictionary {d}"));
             }
             let t = |v: &Vec<NoteName>| v[v.len() - 1].midi();
-            let e = match &h.before {
+            let e = match &h.last {
                 None => options[0].clone(),
                 Some(m) => {
                     let m = t(m);
                     options.iter().min_by_key(|v| (t(v) - m).abs()).unwrap().clone()
                 }
             };
-            h.before = Some(e.clone());
+            h.last = Some(e.clone());
             Ok(Pat::stack_all(e.iter().map(|x| Pat::pure(V::str(&x.name()))).collect()))
         })
     })();
@@ -469,7 +467,7 @@ pub fn add_voicings(n: &str, d: &V, range: Option<&V>) {
     if let V::Obj(d) = d {
         let j: VoicingDict = d.iter().map(|(k, v)| (k.to_string(), read_voicings(v))).collect();
         let r = if let Some(V::List(l)) = range { l.first().zip(l.get(1)).map(|(a, b)| (a.text(), b.text())) } else { None };
-        SPEC.with_borrow_mut(|h| h.cycles_in.insert(n.into(), (j, r)));
+        SPEC.with_borrow_mut(|h| h.voicings.insert(n.into(), (j, r)));
     }
 }
 pub fn voicing_range(n: &str, r: &V) {
@@ -477,7 +475,7 @@ pub fn voicing_range(n: &str, r: &V) {
         && l.len() > 1
     {
         SPEC.with_borrow_mut(|h| {
-            if let Some(j) = h.cycles_in.get_mut(n) {
+            if let Some(j) = h.voicings.get_mut(n) {
                 j.1 = Some((l[0].text(), l[1].text()))
             }
         })

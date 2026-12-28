@@ -1,6 +1,6 @@
 //! Reads the score's script (JavaScript) into a tree. interp.rs runs it, and fastvm.rs speeds up heavy loops such as computing a waveform
 //! It uses no clock and no real random numbers, so a score always gives the same list of notes. Unknown syntax and unknown functions stop with a line number
-pub use crate::interp::{expr_of, run_script};
+pub use crate::interp::{compile_expr, run_script};
 use crate::{
     interp::J,
     mini::mini,
@@ -177,7 +177,7 @@ const SYMBOLS: [&str; 58] = [
 fn tokenize(s: &str) -> R<Vec<(T, usize)>> {
     let c: Vec<char> = s.chars().collect();
     let (mut i, mut ln, mut o): (usize, usize, Vec<(T, usize)>) = (0, 1, vec![]);
-    'soto: while i < c.len() {
+    'tokens: while i < c.len() {
         let ch = c[i];
         let before = |k: &str| c[i..].iter().take(k.len()).copied().eq(k.chars());
         if ch == '\n' {
@@ -310,7 +310,7 @@ fn tokenize(s: &str) -> R<Vec<(T, usize)>> {
                 if before(k) && !(k == "?." && c.get(i + 2).is_some_and(|x| x.is_ascii_digit())) {
                     o.push((T::Punct(k), ln));
                     i += k.len();
-                    continue 'soto;
+                    continue 'tokens;
                 }
             }
             return Err(format!("line {ln}: unexpected character {ch}"));
@@ -417,7 +417,7 @@ pub enum K {
     IncDec(f64, bool, Box<ExprNode>),
     Seq(Box<ExprNode>, Box<ExprNode>),
 }
-fn number_of(n: &str) -> Option<NumLit> {
+fn num_const(n: &str) -> Option<NumLit> {
     use NumLit::*;
     Some(match n {
         "floor" => Call1(f64::floor),
@@ -473,7 +473,7 @@ struct Scope {
     pending: Vec<Rc<VarRef>>,
 } // names made inside one { }, and names that have no home yet
 struct Inner {
-    within: Vec<Scope>,
+    scopes: Vec<Scope>,
     alloc_reg: usize,
 } // a function being read
 pub struct P {
@@ -489,13 +489,13 @@ impl P {
         for x in &t {
             r.push(r[r.len() - 1].wrapping_mul(GOLDEN).wrapping_add(x.0.number()))
         }
-        Ok(P { t, i: 0, f: vec![Inner { within: vec![Scope { name: HashMap::new(), pending: vec![] }], alloc_reg: 0 }], prefix: r })
+        Ok(P { t, i: 0, f: vec![Inner { scopes: vec![Scope { name: HashMap::new(), pending: vec![] }], alloc_reg: 0 }], prefix: r })
     }
     fn hash_key(&self, a: usize) -> u64 {
         self.prefix[self.i].wrapping_sub(self.prefix[a].wrapping_mul(GOLDEN.wrapping_pow((self.i - a) as u32)))
     }
     /// Reads to the end. Functions written with `function` move to the front
-    pub fn program(&mut self) -> R<Vec<Stmt>> {
+    pub fn statements(&mut self) -> R<Vec<Stmt>> {
         let (mut v, mut f) = (vec![], vec![]);
         while self.t[self.i].0 != T::End {
             let fun = self.is_fn_stmt();
@@ -518,9 +518,9 @@ impl P {
         for (t, _) in tokenize(src)? {
             o += &match t {
                 T::Num(x) => crate::interp::num_text(x),
-                T::Str(s, _) => crate::params::text(&s),
+                T::Str(s, _) => crate::params::quote(&s),
                 T::Name(n) if n == "int" => "Math.floor".into(),
-                T::Name(n) if number_of(&n).is_some() || ["PI", "E", "SQRT2", "LN2"].contains(&n.as_str()) => format!("Math.{n}"),
+                T::Name(n) if num_const(&n).is_some() || ["PI", "E", "SQRT2", "LN2"].contains(&n.as_str()) => format!("Math.{n}"),
                 T::Name(n) => n,
                 T::Punct(k) => k.into(),
                 T::Re(a, b) => format!("/{a}/{b}"),
@@ -532,7 +532,7 @@ impl P {
     }
     /// The outermost names and their slots, after everything has been read
     pub fn close(mut self) -> (HashMap<String, Rc<Slot>>, usize) {
-        let h = self.f[0].within.pop().unwrap();
+        let h = self.f[0].scopes.pop().unwrap();
         for r in h.pending {
             if let Some(b) = h.name.get(&*r.name) {
                 Self::resolve(&r, b)
@@ -546,28 +546,28 @@ impl P {
         }
         let _ = r.b.set(b.clone());
     }
-    fn place(&mut self, n: &str) -> Rc<Slot> {
+    fn define(&mut self, n: &str) -> Rc<Slot> {
         let f = self.f.last_mut().unwrap();
         let b = Rc::new(Slot { i: f.alloc_reg, object: Cell::new(false) });
         f.alloc_reg += 1;
-        f.within.last_mut().unwrap().name.insert(n.into(), b.clone());
+        f.scopes.last_mut().unwrap().name.insert(n.into(), b.clone());
         b
     }
     fn refer(&mut self, n: &str, by_ref: bool) -> Rc<VarRef> {
         let r = Rc::new(VarRef { name: n.into(), b: OnceCell::new(), by_ref });
-        self.f.last_mut().unwrap().within.last_mut().unwrap().pending.push(r.clone());
+        self.f.last_mut().unwrap().scopes.last_mut().unwrap().pending.push(r.clone());
         r
     }
     fn open_scope(&mut self) {
-        self.f.last_mut().unwrap().within.push(Scope { name: HashMap::new(), pending: vec![] })
+        self.f.last_mut().unwrap().scopes.push(Scope { name: HashMap::new(), pending: vec![] })
     }
-    fn leave(&mut self) -> Line {
+    fn close_scope(&mut self) -> Line {
         let f = self.f.last_mut().unwrap();
-        let h = f.within.pop().unwrap();
+        let h = f.scopes.pop().unwrap();
         for r in h.pending {
             match h.name.get(&*r.name) {
                 Some(b) => Self::resolve(&r, b),
-                None => f.within.last_mut().unwrap().pending.push(r),
+                None => f.scopes.last_mut().unwrap().pending.push(r),
             }
         }
         h.name.into_values().collect()
@@ -609,7 +609,7 @@ impl P {
             T::End => "end of file".into(),
         }
     }
-    fn expect(&mut self, k: &str) -> R<()> {
+    fn want(&mut self, k: &str) -> R<()> {
         if self.eat(k) {
             Ok(())
         } else {
@@ -625,9 +625,9 @@ impl P {
             self.e("expected a name")
         }
     }
-    fn pat_kind(&mut self) -> R<PatternX> {
+    fn pattern(&mut self) -> R<PatternX> {
         if self.eat("[") {
-            let (mut v, mut rest_of) = (vec![], None);
+            let (mut v, mut rest) = (vec![], None);
             while !self.eat("]") {
                 if self.eat(",") {
                     v.push(None);
@@ -635,48 +635,48 @@ impl P {
                 }
                 if self.eat("...") {
                     let n = self.name()?;
-                    rest_of = Some(self.place(&n))
+                    rest = Some(self.define(&n))
                 } else {
-                    let k = self.pat_kind()?;
+                    let k = self.pattern()?;
                     v.push(Some(self.with_default(k)?))
                 }
                 if !self.is("]") {
-                    self.expect(",")?
+                    self.want(",")?
                 }
             }
-            Ok(PatternX::List(v, rest_of))
+            Ok(PatternX::List(v, rest))
         } else if self.eat("{") {
             let (mut v, mut rest_of) = (vec![], None);
             while !self.eat("}") {
                 if self.eat("...") {
                     let n = self.name()?;
-                    rest_of = Some(self.place(&n))
+                    rest_of = Some(self.define(&n))
                 } else {
                     let n = self.name()?;
-                    let k = if self.eat(":") { self.pat_kind()? } else { PatternX::Name(self.place(&n)) };
+                    let k = if self.eat(":") { self.pattern()? } else { PatternX::Name(self.define(&n)) };
                     v.push((n.into(), self.with_default(k)?))
                 }
                 if !self.is("}") {
-                    self.expect(",")?
+                    self.want(",")?
                 }
             }
             Ok(PatternX::Obj(v, rest_of))
         } else {
             let n = self.name()?;
-            Ok(PatternX::Name(self.place(&n)))
+            Ok(PatternX::Name(self.define(&n)))
         }
     }
     fn with_default(&mut self, k: PatternX) -> R<PatternX> {
-        if self.eat("=") { Ok(PatternX::DefaultTo(k.into(), self.expr_of()?)) } else { Ok(k) }
+        if self.eat("=") { Ok(PatternX::DefaultTo(k.into(), self.expr()?)) } else { Ok(k) }
     }
     fn declare(&mut self) -> R<Stmt> {
         let mut v = vec![];
         loop {
-            let k = self.pat_kind()?;
+            let k = self.pattern()?;
             if !self.is("=") && !matches!(k, PatternX::Name(_)) {
-                self.expect("=")?
+                self.want("=")?
             }
-            v.push((k, if self.eat("=") { Some(self.expr_of()?) } else { None }));
+            v.push((k, if self.eat("=") { Some(self.expr()?) } else { None }));
             if !self.eat(",") {
                 break;
             }
@@ -696,19 +696,19 @@ impl P {
             self.declare()?
         } else if let (T::Name(n), T::Punct(":")) = (self.t[self.i].0.clone(), &self.t[self.i + 1].0) {
             self.i += 2;
-            Stmt::Tags(n, self.expr_of()?)
+            Stmt::Tags(n, self.expr()?)
         } else if self.eat_name("return") {
-            Stmt::Return(if self.is(";") || self.is("}") || self.ln() != ln { None } else { Some(self.sequence()?) })
+            Stmt::Return(if self.is(";") || self.is("}") || self.ln() != ln { None } else { Some(self.comma()?) })
         } else if self.eat_name("break") {
             Stmt::Break
         } else if self.eat_name("continue") {
             Stmt::Next1
         } else if self.eat_name("throw") {
-            Stmt::Throw(self.expr_of()?)
+            Stmt::Throw(self.expr()?)
         } else if self.eat_name("if") {
-            self.expect("(")?;
-            let c = self.sequence()?;
-            self.expect(")")?;
+            self.want("(")?;
+            let c = self.comma()?;
+            self.want(")")?;
             let a = self.stmt()?;
             while self.is(";") && matches!(&self.t[self.i + 1].0, T::Name(x) if x == "else") {
                 self.i += 1
@@ -716,9 +716,9 @@ impl P {
             let b = if self.eat_name("else") { self.stmt()? } else { Stmt::NoneX };
             Stmt::If(c, a.into(), b.into())
         } else if self.eat_name("while") {
-            self.expect("(")?;
-            let c = self.sequence()?;
-            self.expect(")")?;
+            self.want("(")?;
+            let c = self.comma()?;
+            self.want(")")?;
             Stmt::For(
                 Loop { ln, reset: None, cond: Some(c), step_expr: None, as_pat: self.stmt()?, curve_of: vec![], rejects: Cell::new(0) }
                     .into(),
@@ -729,24 +729,24 @@ impl P {
             if !self.eat_name("while") {
                 return self.e("do must be followed by while");
             }
-            self.expect("(")?;
-            let c = self.sequence()?;
-            self.expect(")")?;
+            self.want("(")?;
+            let c = self.comma()?;
+            self.want(")")?;
             Stmt::Degree(b.into(), c)
         } else if self.eat_name("for") {
-            self.expect("(")?;
+            self.want("(")?;
             self.open_scope();
             let here = self.i;
             if self.is_name("const") || self.is_name("let") {
                 self.i += 1;
-                let k = self.pat_kind()?;
+                let k = self.pattern()?;
                 let of = self.is_name("of");
                 if of || self.is_name("in") {
                     self.i += 1;
-                    let s = self.sequence()?;
-                    self.expect(")")?;
+                    let s = self.comma()?;
+                    self.want(")")?;
                     let b = self.stmt()?;
-                    let curve_of = self.leave();
+                    let curve_of = self.close_scope();
                     while self.eat(";") {}
                     return Ok(Stmt::Of((k, s, b, curve_of).into(), !of));
                 }
@@ -758,29 +758,29 @@ impl P {
                 self.i += 1;
                 Some(self.declare()?)
             } else {
-                Some(Stmt::ExprNode(self.sequence()?))
+                Some(Stmt::ExprNode(self.comma()?))
             };
-            self.expect(";")?;
-            let cond = if self.is(";") { None } else { Some(self.sequence()?) };
-            self.expect(";")?;
-            let step_expr = if self.is(")") { None } else { Some(self.sequence()?) };
-            self.expect(")")?;
+            self.want(";")?;
+            let cond = if self.is(";") { None } else { Some(self.comma()?) };
+            self.want(";")?;
+            let step_expr = if self.is(")") { None } else { Some(self.comma()?) };
+            self.want(")")?;
             let as_pat = self.stmt()?;
-            let curve_of = self.leave();
+            let curve_of = self.close_scope();
             Stmt::For(Loop { ln, reset, cond, step_expr, as_pat, curve_of, rejects: Cell::new(0) }.into())
         } else if self.eat_name("try") {
             let b = self.block()?;
             let c = if self.eat_name("catch") {
                 self.open_scope();
                 let k = if self.eat("(") {
-                    let k = self.pat_kind()?;
-                    self.expect(")")?;
+                    let k = self.pattern()?;
+                    self.want(")")?;
                     Some(k)
                 } else {
                     None
                 };
                 let b = self.block()?;
-                Some((k, b, self.leave()).into())
+                Some((k, b, self.close_scope()).into())
             } else {
                 None
             };
@@ -790,7 +790,7 @@ impl P {
             self.eat_name("async");
             self.i += 1;
             let n = self.name()?;
-            let b = self.place(&n);
+            let b = self.define(&n);
             let k = self.fn_paren(false)?;
             Stmt::Declare(vec![(PatternX::Name(b), Some(ExprNode { ln, k }))])
         } else if let T::Name(x) = &self.t[self.i].0
@@ -799,14 +799,14 @@ impl P {
         {
             return self.e(&format!("{x} is not supported (use const, let and =>)"));
         } else {
-            Stmt::ExprNode(self.sequence()?)
+            Stmt::ExprNode(self.comma()?)
         };
         while self.eat(";") {}
         Ok(b)
     }
     /// Inside braces. Functions written with `function` can be called before the place they are written
     fn body(&mut self) -> R<Vec<Stmt>> {
-        self.expect("{")?;
+        self.want("{")?;
         let (mut v, mut f) = (vec![], vec![]);
         while !self.eat("}") {
             let fun = self.is_fn_stmt();
@@ -823,7 +823,7 @@ impl P {
     fn block(&mut self) -> R<Stmt> {
         self.open_scope();
         let v = self.body()?;
-        let s = self.leave();
+        let s = self.close_scope();
         while self.eat(";") {}
         Ok(Stmt::Box1(v, s))
     }
@@ -849,31 +849,31 @@ impl P {
     /// From (a, b = 1, ...c) on. The flag says whether => is required
     fn fn_paren(&mut self, arrow: bool) -> R<K> {
         let a = self.i;
-        self.f.push(Inner { within: vec![Scope { name: HashMap::new(), pending: vec![] }], alloc_reg: 0 });
+        self.f.push(Inner { scopes: vec![Scope { name: HashMap::new(), pending: vec![] }], alloc_reg: 0 });
         let mut h = vec![];
         if self.eat("(") {
             while !self.eat(")") {
                 if self.eat("...") {
                     let n = self.name()?;
-                    h.push((PatternX::RestOf(self.place(&n)), None));
+                    h.push((PatternX::RestOf(self.define(&n)), None));
                     continue;
                 }
-                let k = self.pat_kind()?;
-                let d = if self.eat("=") { Some(self.expr_of()?) } else { None };
+                let k = self.pattern()?;
+                let d = if self.eat("=") { Some(self.expr()?) } else { None };
                 h.push((k, d));
                 if !self.is(")") {
-                    self.expect(",")?
+                    self.want(",")?
                 }
             }
         } else {
-            h.push((self.pat_kind()?, None))
+            h.push((self.pattern()?, None))
         }
         if arrow {
-            self.expect("=>")?
+            self.want("=>")?
         }
-        let as_pat = if self.is("{") { MiniX::Stmt(self.body()?) } else { MiniX::ExprNode(self.expr_of()?) };
+        let as_pat = if self.is("{") { MiniX::Stmt(self.body()?) } else { MiniX::ExprNode(self.expr()?) };
         let mut f = self.f.pop().unwrap();
-        let within = f.within.pop().unwrap();
+        let within = f.scopes.pop().unwrap();
         let mut outer: Vec<(Rc<str>, Rc<Slot>)> = vec![];
         for r in within.pending {
             if let Some(b) = within.name.get(&*r.name) {
@@ -911,17 +911,17 @@ impl P {
         })))
     }
     /// Expressions joined with a comma. The answer is the last one
-    pub fn sequence(&mut self) -> R<ExprNode> {
-        let mut a = self.expr_of()?;
+    pub fn comma(&mut self) -> R<ExprNode> {
+        let mut a = self.expr()?;
         while self.is(",") {
             let ln = self.ln();
             self.i += 1;
-            let b = self.expr_of()?;
+            let b = self.expr()?;
             a = ExprNode { ln, k: K::Seq(a.into(), b.into()) }
         }
         Ok(a)
     }
-    pub fn expr_of(&mut self) -> R<ExprNode> {
+    pub fn expr(&mut self) -> R<ExprNode> {
         if self.is_name("async") && matches!(self.t[self.i + 1].0, T::Name(_) | T::Punct("(")) {
             self.i += 1
         }
@@ -939,9 +939,9 @@ impl P {
         }
         let c = self.binary(0)?;
         if self.eat("?") {
-            let a = self.expr_of()?;
-            self.expect(":")?;
-            let b = self.expr_of()?;
+            let a = self.expr()?;
+            self.want(":")?;
+            let b = self.expr()?;
             return Ok(ExprNode { ln, k: K::Ternary(c.into(), a.into(), b.into()) });
         }
         if let T::Punct(k) = self.t[self.i].0
@@ -954,7 +954,7 @@ impl P {
                 return self.e(&format!("the left side of {k} cannot be assigned to"));
             }
             self.i += 1;
-            let x = self.expr_of()?;
+            let x = self.expr()?;
             return Ok(ExprNode { ln, k: K::DrawCurve(&op[..op.len() - 1], c.into(), x.into()) });
         }
         Ok(c)
@@ -973,7 +973,7 @@ impl P {
             self.i += 1;
             ExprNode { ln, k: K::IncDec(d, true, self.binary(12)?.into()) }
         } else {
-            self.postfix()?
+            self.member()?
         };
         loop {
             let k = match &self.t[self.i].0 {
@@ -1010,14 +1010,14 @@ impl P {
         let mut v = vec![];
         while !self.eat(t) {
             let s = self.eat("...");
-            v.push((s, self.expr_of()?));
+            v.push((s, self.expr()?));
             if !self.is(t) {
-                self.expect(",")?
+                self.want(",")?
             }
         }
         Ok(v)
     }
-    fn postfix(&mut self) -> R<ExprNode> {
+    fn member(&mut self) -> R<ExprNode> {
         let ln = self.ln();
         let t = self.t[self.i].0.clone();
         self.i += 1;
@@ -1055,7 +1055,7 @@ impl P {
                     self.i += 2;
                     K::Num(c)
                 } else if self.t[self.i + 2].0 == T::Punct("(")
-                    && let Some(f) = number_of(&m)
+                    && let Some(f) = num_const(&m)
                 {
                     self.i += 3;
                     K::Math(f, self.args_list(")")?)
@@ -1075,8 +1075,8 @@ impl P {
                 _ => K::Name(self.refer(&n, false)),
             },
             T::Punct("(") => {
-                let s = self.sequence()?;
-                self.expect(")")?;
+                let s = self.comma()?;
+                self.want(")")?;
                 s.k
             }
             T::Punct("[") => {
@@ -1088,9 +1088,9 @@ impl P {
                         continue;
                     }
                     let s = self.eat("...");
-                    v.push((s, self.expr_of()?));
+                    v.push((s, self.expr()?));
                     if !self.is("]") {
-                        self.expect(",")?
+                        self.want(",")?
                     }
                 }
                 K::List(v)
@@ -1100,7 +1100,7 @@ impl P {
                 while !self.eat("}") {
                     let l = self.ln();
                     if self.eat("...") {
-                        v.push((None, self.expr_of()?))
+                        v.push((None, self.expr()?))
                     } else {
                         if self.is_name("async") && matches!(self.t[self.i + 1].0, T::Name(_)) {
                             self.i += 1
@@ -1120,14 +1120,14 @@ impl P {
                             }
                             T::Punct("[") => {
                                 self.i += 1;
-                                let s = self.expr_of()?;
-                                self.expect("]")?;
+                                let s = self.expr()?;
+                                self.want("]")?;
                                 (s, None)
                             }
                             _ => return self.e("expected a property name"),
                         };
                         let x = if self.eat(":") {
-                            self.expr_of()?
+                            self.expr()?
                         } else if self.is("(") {
                             ExprNode { ln: l, k: self.fn_paren(false)? }
                         } else if let Some(n) = same_as {
@@ -1138,7 +1138,7 @@ impl P {
                         v.push((Some(n), x))
                     }
                     if !self.is("}") {
-                        self.expect(",")?
+                        self.want(",")?
                     }
                 }
                 K::Obj(v)
@@ -1161,8 +1161,8 @@ impl P {
                     k: if self.eat("(") {
                         K::Call(a.into(), self.args_list(")")?, true)
                     } else if self.eat("[") {
-                        let b = self.sequence()?;
-                        self.expect("]")?;
+                        let b = self.comma()?;
+                        self.want("]")?;
                         K::Key(a.into(), b.into(), true)
                     } else {
                         K::Member(a.into(), self.name()?.into(), true)
@@ -1171,8 +1171,8 @@ impl P {
             } else if self.eat(".") {
                 a = ExprNode { ln, k: K::Member(a.into(), self.name()?.into(), false) }
             } else if self.eat("[") {
-                let b = self.sequence()?;
-                self.expect("]")?;
+                let b = self.comma()?;
+                self.want("]")?;
                 a = ExprNode { ln, k: K::Key(a.into(), b.into(), false) }
             } else {
                 break;
@@ -1194,5 +1194,5 @@ pub fn i32w(x: f64) -> i32 {
     if x.is_finite() { x.trunc().rem_euclid(4294967296.0) as u32 as i32 } else { 0 }
 }
 pub fn frac(v: &V) -> R<Frac> {
-    v.num().filter(|x| x.is_finite()).map(Frac::from_val).ok_or(format!("expected a number but got {}", v.text()))
+    v.num().filter(|x| x.is_finite()).map(Frac::from_f64).ok_or(format!("expected a number but got {}", v.text()))
 }

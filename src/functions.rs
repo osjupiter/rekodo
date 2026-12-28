@@ -5,13 +5,13 @@
 //! Functions that scores can use, with the same names and meanings as in Strudel. Anything that is not here stops the run as unknown
 use crate::{
     assets::{self, Clip},
-    controls::{self, Ks, search},
+    controls::{self, Ks, find_control},
     interp::json,
     js::*,
     mini::mini,
     pattern::*,
     scales,
-    signal::{self as sg, can_change},
+    signal::{self as sg, map_num},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -43,7 +43,7 @@ struct PlayList {
     each: Option<V>,
 }
 // ---------- arithmetic ----------
-pub fn to_num(v: &V) -> Option<f64> {
+pub fn number(v: &V) -> Option<f64> {
     match v {
         V::Str(s) => parse_num(s).or_else(|| note_num(s)),
         _ => v.num(),
@@ -54,7 +54,7 @@ const ARITH: [&str; 25] = [
     "gte", "eq", "eqt", "ne", "net", "and", "or", "func",
 ];
 const JOIN_MODES: [&str; 9] = ["in", "out", "mix", "squeeze", "squeezein", "squeezeout", "reset", "restart", "poly"];
-fn arith(k: &str, a: &V, b: &V) -> V {
+fn calc(k: &str, a: &V, b: &V) -> V {
     match k {
         "set" => return b.clone(),
         "keep" => return a.clone(),
@@ -88,7 +88,7 @@ fn arith(k: &str, a: &V, b: &V) -> V {
         }
         _ => {}
     }
-    let (Some(x), Some(y)) = (to_num(a), to_num(b)) else {
+    let (Some(x), Some(y)) = (number(a), number(b)) else {
         fail(format!(".{k} cannot combine {} and {}", a.text(), b.text()));
         return V::Undef;
     };
@@ -109,21 +109,21 @@ fn arith(k: &str, a: &V, b: &V) -> V {
 }
 /// Combines the contents of two notes. Only controls that both have are calculated, the others stay as they are
 fn merge(k: &str, a: &V, b: &V) -> V {
-    let object = |v: &V| if let V::Obj(o) = v { o.clone() } else { Rc::new([("value", v.clone())].into_iter().collect::<Obj>()) };
+    let as_object = |v: &V| if let V::Obj(o) = v { o.clone() } else { Rc::new([("value", v.clone())].into_iter().collect::<Obj>()) };
     if !matches!(a, V::Obj(_)) && !matches!(b, V::Obj(_)) {
-        return arith(k, a, b);
+        return calc(k, a, b);
     }
     if k == "keepif" {
-        return arith(k, a, b);
+        return calc(k, a, b);
     }
-    let (x, y) = (object(a), object(b));
+    let (x, y) = (as_object(a), as_object(b));
     if y.len() == 1 && y.contains_key("value") {
         return V::Obj(x);
     }
     let mut o = (*x).clone();
     for (n, v) in y.iter() {
         let q = match x.get(n) {
-            Some(u) => arith(k, u, v),
+            Some(u) => calc(k, u, v),
             None => v.clone(),
         };
         o.insert(n.clone(), q)
@@ -154,12 +154,12 @@ fn combine(p: &Pat, k: &str, how: &str, q: &Pat) -> Pat {
         "mix" => p.join_mix(q, g),
         "squeeze" | "squeezein" => p.squeeze_join(move |a| resolve(&q2, a, true)),
         "squeezeout" => q.squeeze_join(move |b| resolve(&p2, b, false)),
-        "reset" | "restart" => q.write_back(how == "restart", move |b| resolve(&p2, b, false)),
+        "reset" | "restart" => q.restart_join(how == "restart", move |b| resolve(&p2, b, false)),
         _ => {
-            let k = p.to_num;
+            let k = p.steps;
             p.bind_join(Join::Outer, move |b| {
                 let x = resolve(&q2, b, false);
-                match (k, x.to_num) {
+                match (k, x.steps) {
                     (Some(k), Some(n)) if n != ZERO => x.fast(k / n),
                     _ => x,
                 }
@@ -197,11 +197,11 @@ fn each_control(ks: Ks, p: &Pat, v: Option<&V>) -> R<Pat> {
     })
 }
 fn set_control(p: &Pat, n: &str, v: V) -> Pat {
-    let ks = search(n).unwrap();
+    let ks = find_control(n).unwrap();
     set(p, control_map(&ks, v))
 }
 // ---------- small helpers ----------
-fn exists<'a>(a: &'a [V], i: usize, n: &str) -> R<&'a V> {
+fn arg<'a>(a: &'a [V], i: usize, n: &str) -> R<&'a V> {
     a.get(i).ok_or(format!("{n} needs more arguments"))
 }
 /// Passes a pattern to a function. This can happen while a pattern is queried, so errors are kept and reported later
@@ -214,7 +214,7 @@ fn call_pat(f: &V, a: &[V]) -> Pat {
         Pat::silence()
     })
 }
-fn put(f: &V, p: &Pat) -> Pat {
+fn apply(f: &V, p: &Pat) -> Pat {
     call_pat(f, &[V::Pat(p.clone())])
 }
 fn pats(a: &[V]) -> R<Vec<Pat>> {
@@ -223,7 +223,7 @@ fn pats(a: &[V]) -> R<Vec<Pat>> {
 fn opt_num(o: &Obj, k: &str) -> Option<f64> {
     o.get(k).and_then(|x| x.num())
 }
-fn object(v: &V, n: &str) -> Option<Rc<Obj>> {
+fn as_object(v: &V, n: &str) -> Option<Rc<Obj>> {
     if let V::Obj(o) = v {
         Some(o.clone())
     } else {
@@ -231,8 +231,8 @@ fn object(v: &V, n: &str) -> Option<Rc<Obj>> {
         None
     }
 }
-fn write_out(v: &V, n: &str, f: impl FnOnce(&mut Obj)) -> V {
-    let Some(o) = object(v, n) else { return V::Undef };
+fn edit(v: &V, n: &str, f: impl FnOnce(&mut Obj)) -> V {
+    let Some(o) = as_object(v, n) else { return V::Undef };
     let mut o = (*o).clone();
     f(&mut o);
     V::Obj(Rc::new(o))
@@ -265,8 +265,8 @@ fn hap_v(h: &Hap) -> V {
         o.insert("whole", s(w));
         o.insert("duration", V::Num((w.1 - w.0).f()))
     }
-    let start_index = h.start_index();
-    o.insert("hasOnset", V::tuple_fn("hasOnset", move |_| Ok(V::Bool(start_index))));
+    let onset = h.has_onset();
+    o.insert("hasOnset", V::tuple_fn("hasOnset", move |_| Ok(V::Bool(onset))));
     V::Obj(Rc::new(o))
 }
 pub fn euclid(k: i64, n: i64, rot: i64, p: &Pat) -> Pat {
@@ -310,7 +310,7 @@ fn morph(a: &[V], b: &[V], by: Frac) -> Pat {
         })
         .collect();
     Pat::new(move |s| {
-        let c = s.0.floor_time();
+        let c = s.0.floor();
         let q = (s.0 - c, s.0 - c + (s.1 - s.0));
         arc.iter()
             .filter_map(|w| {
@@ -355,11 +355,11 @@ fn as_pat(v: &V) -> Pat {
     }
 }
 /// Records which control is modulated, so that lfo and the like can find it by name later
-fn add_mod(p: &Pat, sort_of: &str, a: &[V]) -> R<Pat> {
-    let Some(V::Obj(o)) = a.first() else { return Err(format!("{sort_of} needs {{ control: …, … }}")) };
+fn add_mod(p: &Pat, kind: &str, a: &[V]) -> R<Pat> {
+    let Some(V::Obj(o)) = a.first() else { return Err(format!("{kind} needs {{ control: …, … }}")) };
     let name = |k: &str| -> String {
         let l = k.to_lowercase();
-        match (sort_of, l.as_str()) {
+        match (kind, l.as_str()) {
             (_, "c") => "control",
             (_, "sc" | "subcontrol") => "subControl",
             ("lfo", "r") => "rate",
@@ -383,9 +383,9 @@ fn add_mod(p: &Pat, sort_of: &str, a: &[V]) -> R<Pat> {
         }
         .into()
     };
-    let s1 = sort_of.to_string();
+    let s1 = kind.to_string();
     let mut p = p.join_with(&a.get(1).map_or(Ok(Pat::pure(V::Undef)), |x| x.pat())?, false, move |v, id| {
-        let v = object(v, &s1)?;
+        let v = as_object(v, &s1)?;
         let mut o = (*v).clone();
         let before = o.iter().next_back().map_or(V::Undef, |(k, v)| {
             V::str(&if let (true, V::Obj(m)) = (["lfo", "env", "bmod"].contains(&&**k), v) {
@@ -407,7 +407,7 @@ fn add_mod(p: &Pat, sort_of: &str, a: &[V]) -> R<Pat> {
         if let V::Undef = v {
             continue;
         }
-        let (k, sort_of) = (name(k), sort_of.to_string());
+        let (k, sort_of) = (name(k), kind.to_string());
         p = p.join_with(&v.pat()?, false, move |v, c| {
             let V::Obj(o) = v else { return None };
             let mut o = (**o).clone();
@@ -449,7 +449,7 @@ fn sequence_pat(v: &V) -> R<Pat> {
 }
 fn fx(p: &Pat, a: &[V]) -> R<Pat> {
     Ok(p.join_with(&arrange_seq(a)?, false, |a, b| {
-        let o = object(a, "FX")?;
+        let o = as_object(a, "FX")?;
         let mut o = (*o).clone();
         let mut l = if let Some(V::List(l)) = o.get("FX") { (**l).clone() } else { vec![] };
         if let V::List(b) = b {
@@ -461,15 +461,15 @@ fn fx(p: &Pat, a: &[V]) -> R<Pat> {
 }
 /// Pattern with one more step removed each time
 fn tapered(p: &Pat, a: &V) -> Vec<Pat> {
-    let Some(k) = p.to_num else { return vec![p.clone()] };
+    let Some(k) = p.steps else { return vec![p.clone()] };
     let (a, n) = match a {
-        V::List(l) => (l.first().and_then(to_num).unwrap_or(0.0), l.get(1).and_then(to_num).unwrap_or(0.0)),
-        v => (to_num(v).unwrap_or(0.0), k.f()),
+        V::List(l) => (l.first().and_then(number).unwrap_or(0.0), l.get(1).and_then(number).unwrap_or(0.0)),
+        v => (number(v).unwrap_or(0.0), k.f()),
     };
     if n == 0.0 || a == 0.0 || k == ZERO {
         return vec![p.clone()];
     }
-    let seg = Frac::from_val(a.abs()) / k;
+    let seg = Frac::from_f64(a.abs()) / k;
     let mut o = vec![];
     let mut i = 0;
     while (i as f64) < n {
@@ -483,16 +483,16 @@ fn tapered(p: &Pat, a: &V) -> Vec<Pat> {
     o
 }
 fn taper_list(v: Vec<Pat>) -> Pat {
-    let k = v.iter().fold(ZERO, |a, p| a + p.to_num.unwrap_or(ZERO));
-    Pat::poly_steps(v.into_iter().map(|p| (Some(p.to_num.unwrap_or(ONE)), p)).collect()).with_steps(Some(k))
+    let k = v.iter().fold(ZERO, |a, p| a + p.steps.unwrap_or(ZERO));
+    Pat::stepcat(v.into_iter().map(|p| (Some(p.steps.unwrap_or(ONE)), p)).collect()).with_steps(Some(k))
 }
 /// Slices a recording into n parts
-fn tokenize(n: i64) -> Vec<(f64, f64)> {
+fn slices(n: i64) -> Vec<(f64, f64)> {
     (0..n.max(0)).map(|i| (i as f64 / n as f64, (i + 1) as f64 / n as f64)).collect()
 }
 fn slice(n: &Pat, i: &Pat, o: &Pat) -> Pat {
-    let (i, o, k) = (i.clone(), o.clone(), i.to_num);
-    n.unwrap_pat(move |n| {
+    let (i, o, k) = (i.clone(), o.clone(), i.steps);
+    n.inner_join(move |n| {
         let (n, o) = (n.clone(), o.clone());
         i.bind_join(Join::Outer, move |i| {
             let (n, i) = (n.clone(), i.num().unwrap_or(0.0));
@@ -571,13 +571,13 @@ fn explain(n: &str) -> Option<String> {
 fn visual_only(n: &str) -> bool {
     E.split(' ').any(|x| x == n || n.strip_prefix('_') == Some(x))
 }
-fn table(n: &str) -> Option<FnSpec> {
+fn spec_of(n: &str) -> Option<FnSpec> {
     thread_local! { static M: HashMap<&'static str, FnSpec> = SPEC.split(';').flat_map(|l| { let mut w = l.split(' '); let name = w.next().unwrap(); let params = w.next().unwrap().parse().unwrap(); let s = w.next().unwrap_or(""); let h = FnSpec { params, split_cycles: !s.contains('n'), with_steps: s.contains('h'), step: s.contains('s'), f: None }; name.split(',').map(move |x| (x, h.clone())) }).collect(); }
     USER_FNS.with_borrow(|j| j.get(n).cloned()).or_else(|| M.with(|m| m.get(n).cloned()))
 }
 /// If an argument is a pattern, runs the function for each of its values and joins the results
 fn run_method(n: &str, h: &FnSpec, a: &[V], p: &Pat) -> R<Pat> {
-    let inner = {
+    let property = {
         let (n, f) = (n.to_string(), h.f.clone());
         move |a: &[V], p: &Pat| match &f {
             Some(f) => {
@@ -589,13 +589,13 @@ fn run_method(n: &str, h: &FnSpec, a: &[V], p: &Pat) -> R<Pat> {
         }
     };
     let r = if h.params == 1 {
-        inner(&[], p)?
+        property(&[], p)?
     } else if !h.split_cycles {
-        inner(&a.iter().map(|x| x.pat().map(V::Pat)).collect::<R<Vec<_>>>()?, p)?
+        property(&a.iter().map(|x| x.pat().map(V::Pat)).collect::<R<Vec<_>>>()?, p)?
     } else {
         let q = a.iter().map(|x| x.pat()).collect::<R<Vec<_>>>()?;
         if q.iter().all(|x| x.pure_val.is_some()) {
-            inner(&q.iter().map(|x| (**x.pure_val.as_ref().unwrap()).clone()).collect::<Vec<_>>(), p)?
+            property(&q.iter().map(|x| (**x.pure_val.as_ref().unwrap()).clone()).collect::<Vec<_>>(), p)?
         } else {
             let mut l = q[0].map(|v| V::list(vec![v]));
             for x in &q[1..] {
@@ -609,15 +609,15 @@ fn run_method(n: &str, h: &FnSpec, a: &[V], p: &Pat) -> R<Pat> {
             let p = p.clone();
             let f = move |v: &V| {
                 let V::List(l) = v else { return Pat::silence() };
-                inner(l, &p).unwrap_or_else(|e| {
+                property(l, &p).unwrap_or_else(|e| {
                     fail(e);
                     Pat::silence()
                 })
             };
-            if h.step { l.step_join(f) } else { l.unwrap_pat(f) }
+            if h.step { l.step_join(f) } else { l.inner_join(f) }
         }
     };
-    Ok(if h.with_steps { r.with_steps(p.to_num) } else { r })
+    Ok(if h.with_steps { r.with_steps(p.steps) } else { r })
 }
 fn call_method(n: &str, h: &FnSpec, a: &[V], p: &Pat) -> R<Pat> {
     if h.params == 2 && a.len() != 1 {
@@ -630,19 +630,19 @@ fn call_method(n: &str, h: &FnSpec, a: &[V], p: &Pat) -> R<Pat> {
 }
 /// The functions themselves. a holds plain values (numbers, text, functions, arrays)
 fn apply_method(name: &str, a: &[V], p: &Pat) -> R<Pat> {
-    let n = |i: usize| exists(a, i, name).and_then(|v| to_num(v).ok_or(format!("{name} needs a number (got {})", v.text())));
-    let b = |i: usize| n(i).and_then(|x| if x.is_finite() { Ok(Frac::from_val(x)) } else { Err(format!("{name} got an invalid number")) });
-    let f = |i: usize, p: &Pat| put(&a[i], p);
+    let n = |i: usize| arg(a, i, name).and_then(|v| number(v).ok_or(format!("{name} needs a number (got {})", v.text())));
+    let b = |i: usize| n(i).and_then(|x| if x.is_finite() { Ok(Frac::from_f64(x)) } else { Err(format!("{name} got an invalid number")) });
+    let f = |i: usize, p: &Pat| apply(&a[i], p);
     let q = |i: usize| as_pat(&a[i]);
     let w = |n: &str, a: &[V]| apply_method(n, a, p);
     let pure_bool = |x: bool| Pat::pure(V::Bool(x));
     let width = |v: &V| -> R<Span> {
         let V::Obj(o) = v else { return Err(format!("{name} needs {{ begin, end }}")) };
-        Ok((Frac::from_val(opt_num(o, "begin").unwrap_or(0.0)), Frac::from_val(opt_num(o, "end").unwrap_or(1.0))))
+        Ok((Frac::from_f64(opt_num(o, "begin").unwrap_or(0.0)), Frac::from_f64(opt_num(o, "end").unwrap_or(1.0))))
     };
-    let number_of = |f: fn(f64) -> f64| {
+    let each_number = |f: fn(f64) -> f64| {
         p.map(move |v| {
-            to_num(&v).map_or_else(
+            number(&v).map_or_else(
                 || {
                     fail(format!("{} is not a number", v.text()));
                     V::Undef
@@ -651,18 +651,18 @@ fn apply_method(name: &str, a: &[V], p: &Pat) -> R<Pat> {
             )
         })
     };
-    let sequence = |v: &V| if let V::List(l) = v { (**l).clone() } else { vec![v.clone()] };
-    let chunk = |start_index: bool, quick: bool| -> R<Pat> {
+    let items = |v: &V| if let V::List(l) = v { (**l).clone() } else { vec![v.clone()] };
+    let chunk = |backwards: bool, quick: bool| -> R<Pat> {
         let k = n(0)? as usize;
         let mut v = vec![pure_bool(true)];
         v.extend((1..k).map(|_| pure_bool(false)));
-        let bin = Pat::sequence(v).iter(b(0)?, start_index);
-        let p = if quick { p.clone() } else { p.loop_stmt(b(0)?) };
+        let bin = Pat::sequence(v).iter(b(0)?, backwards);
+        let p = if quick { p.clone() } else { p.repeat_cycles(b(0)?) };
         let g = f(1, &p);
-        Ok(bin.unwrap_pat(move |v| if v.truthy() { g.clone() } else { p.clone() }))
+        Ok(bin.inner_join(move |v| if v.truthy() { g.clone() } else { p.clone() }))
     };
     let sometimes_by = |x: f64| -> R<Pat> {
-        Ok(Pat::stack_all(vec![sg::thin_out(p, &sg::rand(), x), f(0, &sg::thin_out(p, &can_change(&sg::rand(), |r| 1.0 - r), 1.0 - x))]))
+        Ok(Pat::stack_all(vec![sg::thin_out(p, &sg::rand(), x), f(0, &sg::thin_out(p, &map_num(&sg::rand(), |r| 1.0 - r), 1.0 - x))]))
     };
     let into = |bin: Pat, g: V| -> Pat {
         let p = p.clone();
@@ -671,7 +671,7 @@ fn apply_method(name: &str, a: &[V], p: &Pat) -> R<Pat> {
                 .map(|h| {
                     let v = if h.v.truthy() {
                         let w = h.whole.unwrap_or(h.part);
-                        put(&g, &ribbon(&p, w.0, w.1 - w.0))
+                        apply(&g, &ribbon(&p, w.0, w.1 - w.0))
                     } else {
                         p.clone()
                     };
@@ -679,34 +679,34 @@ fn apply_method(name: &str, a: &[V], p: &Pat) -> R<Pat> {
                 })
                 .collect()
         })
-        .unwrap_pat(as_pat)
+        .inner_join(as_pat)
     };
     let jux = |by: f64, g: &V| -> Pat {
         let pan = move |p: &Pat, z: f64| {
             p.map(move |v| {
-                write_out(&v, "jux", |o| {
+                edit(&v, "jux", |o| {
                     let x = opt_num(o, "pan").unwrap_or(0.5);
                     o.insert("pan", V::Num(x + z))
                 })
             })
         };
-        Pat::stack_all(vec![pan(p, -by / 2.0), put(g, &pan(p, by / 2.0))])
+        Pat::stack_all(vec![pan(p, -by / 2.0), apply(g, &pan(p, by / 2.0))])
     };
     let echo = |t: f64, dt: f64, fb: f64| {
         Pat::stack_all(
             (0..t.max(0.0) as i32)
-                .map(|i| set_control(&p.late(Frac::from_val(dt) * Frac(i as i128, 1)), "gain", V::Num(fb.powi(i))))
+                .map(|i| set_control(&p.late(Frac::from_f64(dt) * Frac(i as i128, 1)), "gain", V::Num(fb.powi(i))))
                 .collect(),
         )
     };
     let tag = |v: &[(&str, V)]| set(p, V::Obj(Rc::new(v.iter().cloned().collect())));
     let loop_at = |k: f64, cps: f64| -> R<Pat> {
-        Ok(set_control(&set_control(p, "speed", V::Num(1.0 / k * cps)), "unit", V::str("c")).slow(Frac::from_val(k)))
+        Ok(set_control(&set_control(p, "speed", V::Num(1.0 / k * cps)), "unit", V::str("c")).slow(Frac::from_f64(k)))
     };
     Ok(match name {
         "arpWith" => {
             let g = a[0].clone();
-            collect_params(p).map(move |v| V::Pat(call_pat(&g, &[v]))).haps(|h| h).unwrap_pat(as_pat).haps(|h| {
+            collect_params(p).map(move |v| V::Pat(call_pat(&g, &[v]))).haps(|h| h).inner_join(as_pat).haps(|h| {
                 h.into_iter()
                     .map(|h| {
                         let v = if let V::Obj(o) = &h.v { o.get("value").cloned().unwrap_or(V::Undef) } else { V::Undef };
@@ -717,11 +717,11 @@ fn apply_method(name: &str, a: &[V], p: &Pat) -> R<Pat> {
         }
         "arp" => {
             let i = q(0);
-            collect_params(p).unwrap_pat(move |v| {
+            collect_params(p).inner_join(move |v| {
                 let v = v.clone();
                 i.map(move |i| {
                     if let V::List(l) = &v {
-                        let k = to_num(&i).unwrap_or(0.0).rem_euclid(l.len() as f64) as usize;
+                        let k = number(&i).unwrap_or(0.0).rem_euclid(l.len() as f64) as usize;
                         if let Some(V::Obj(o)) = l.get(k) { o.get("value").cloned().unwrap_or(V::Undef) } else { V::Undef }
                     } else {
                         V::Undef
@@ -729,27 +729,27 @@ fn apply_method(name: &str, a: &[V], p: &Pat) -> R<Pat> {
                 })
             })
         }
-        "round" => number_of(|x| (x + 0.5).floor()),
-        "floor" => number_of(f64::floor),
-        "ceil" => number_of(f64::ceil),
-        "log2" => number_of(f64::log2),
-        "toBipolar" => number_of(|x| x * 2.0 - 1.0),
-        "fromBipolar" => number_of(|x| (x + 1.0) / 2.0),
+        "round" => each_number(|x| (x + 0.5).floor()),
+        "floor" => each_number(f64::floor),
+        "ceil" => each_number(f64::ceil),
+        "log2" => each_number(f64::log2),
+        "toBipolar" => each_number(|x| x * 2.0 - 1.0),
+        "fromBipolar" => each_number(|x| (x + 1.0) / 2.0),
         "range" => {
             let (x, y) = (n(0)?, n(1)?);
             combine(&combine(p, "mul", "in", &Pat::pure(V::Num(y - x))), "add", "in", &Pat::pure(V::Num(x)))
         }
         "rangex" => {
             let (x, y) = (n(0)?.ln(), n(1)?.ln());
-            can_change(p, move |v| (v * (y - x) + x).exp())
+            map_num(p, move |v| (v * (y - x) + x).exp())
         }
         "range2" => {
             let (x, y) = (n(0)?, n(1)?);
-            can_change(p, move |v| (v + 1.0) / 2.0 * (y - x) + x)
+            map_num(p, move |v| (v + 1.0) / 2.0 * (y - x) + x)
         }
         "ratio" => p.map(|v| {
             if let V::List(l) = &v {
-                V::Num(l.iter().skip(1).filter_map(to_num).fold(l.first().and_then(to_num).unwrap_or(f64::NAN), |a, b| a / b))
+                V::Num(l.iter().skip(1).filter_map(number).fold(l.first().and_then(number).unwrap_or(f64::NAN), |a, b| a / b))
             } else {
                 v
             }
@@ -767,7 +767,7 @@ fn apply_method(name: &str, a: &[V], p: &Pat) -> R<Pat> {
         }
         "ply" => {
             let k = b(0)?;
-            p.squeeze_join(move |v| Pat::pure(v.clone()).fast(k)).with_steps(p.to_num.map(|h| h * k))
+            p.squeeze_join(move |v| Pat::pure(v.clone()).fast(k)).with_steps(p.steps.map(|h| h * k))
         }
         "fast" => p.fast(b(0)?),
         "slow" | "sparsity" => p.slow(b(0)?),
@@ -786,7 +786,7 @@ fn apply_method(name: &str, a: &[V], p: &Pat) -> R<Pat> {
             Pat::slowcat_prime(v)
         }
         "apply" => f(0, p),
-        "cpm" => p.fast(Frac::from_val(n(0)? / 60.0 / CPS.get())),
+        "cpm" => p.fast(Frac::from_f64(n(0)? / 60.0 / CPS.get())),
         "early" => p.early(b(0)?),
         "late" => p.late(b(0)?),
         "zoom" => p.zoom(b(0)?, b(1)?),
@@ -805,7 +805,7 @@ fn apply_method(name: &str, a: &[V], p: &Pat) -> R<Pat> {
             });
             let g2 = g.clone();
             let st = Pat::new(move |s| {
-                g(s.0.floor_time())
+                g(s.0.floor())
                     .into_iter()
                     .enumerate()
                     .filter_map(|(i, h)| Some(Hap { part: overlap(s, h.part)?, v: V::Num(i as f64), ..h }))
@@ -813,12 +813,12 @@ fn apply_method(name: &str, a: &[V], p: &Pat) -> R<Pat> {
             })
             .split_cycles();
             let kz = Pat::new(move |s| {
-                let c = s.0.floor_time();
+                let c = s.0.floor();
                 vec![Hap { whole: Some((c, c + ONE)), part: s, v: V::Num(g2(c).len() as f64), tags: None }]
             })
             .split_cycles();
             let p = p.clone();
-            let hy = kz.unwrap_pat(move |k| p.fast(Frac::from_val(k.num().unwrap_or(0.0))));
+            let hy = kz.inner_join(move |k| p.fast(Frac::from_f64(k.num().unwrap_or(0.0))));
             bite(&hy, &kz, &st)
         }
         "linger" => {
@@ -840,7 +840,7 @@ fn apply_method(name: &str, a: &[V], p: &Pat) -> R<Pat> {
                 Pat::sequence(vec![Pat::silence(), Pat::pure(V::Num(z.f()))]).late(z),
             ]);
             let u = p.slow(k);
-            shifted.unwrap_pat(move |t| u.late(Frac::from_val(t.num().unwrap_or(0.0)))).fast(k)
+            shifted.inner_join(move |t| u.late(Frac::from_f64(t.num().unwrap_or(0.0)))).fast(k)
         }
         "invert" | "inv" => p.map(|v| V::Bool(!v.truthy())),
         "when" => {
@@ -854,7 +854,7 @@ fn apply_method(name: &str, a: &[V], p: &Pat) -> R<Pat> {
         "brak" => {
             let k = Pat::sequence(vec![p.clone(), Pat::silence()]).late(Frac(1, 4));
             let p = p.clone();
-            Pat::slowcat(vec![pure_bool(false), pure_bool(true)]).unwrap_pat(move |v| if v.truthy() { k.clone() } else { p.clone() })
+            Pat::slowcat(vec![pure_bool(false), pure_bool(true)]).inner_join(move |v| if v.truthy() { k.clone() } else { p.clone() })
         }
         "rev" => p.rev(),
         "revv" => {
@@ -884,27 +884,27 @@ fn apply_method(name: &str, a: &[V], p: &Pat) -> R<Pat> {
             p.squeeze_join(move |v| {
                 let mut x = Pat::pure(v.clone());
                 let mut o = vec![];
-                for _ in 0..k.floor_time().0 {
+                for _ in 0..k.floor().0 {
                     o.push(x.clone());
-                    x = put(&g, &x)
+                    x = apply(&g, &x)
                 }
                 Pat::slowcat(o).fast(k)
             })
-            .with_steps(p.to_num.map(|h| h * k))
+            .with_steps(p.steps.map(|h| h * k))
         }
         "plyForEach" | "plyforeach" => {
             let (k, g) = (b(0)?, a[1].clone());
             p.squeeze_join(move |v| {
                 let x = Pat::pure(v.clone());
                 let mut o = vec![x.clone()];
-                o.extend((1..k.floor_time().0).map(|i| call_pat(&g, &[V::Pat(x.clone()), V::Num(i as f64)])));
+                o.extend((1..k.floor().0).map(|i| call_pat(&g, &[V::Pat(x.clone()), V::Num(i as f64)])));
                 Pat::slowcat(o).fast(k)
             })
-            .with_steps(p.to_num.map(|h| h * k))
+            .with_steps(p.steps.map(|h| h * k))
         }
         "iter" => p.iter(b(0)?, false),
         "iterBack" | "iterback" => p.iter(b(0)?, true),
-        "repeatCycles" => p.loop_stmt(b(0)?),
+        "repeatCycles" => p.repeat_cycles(b(0)?),
         "chunk" | "slowchunk" | "slowChunk" => chunk(true, false)?,
         "chunkBack" | "chunkback" => chunk(false, false)?,
         "fastchunk" | "fastChunk" => chunk(true, true)?,
@@ -946,47 +946,47 @@ fn apply_method(name: &str, a: &[V], p: &Pat) -> R<Pat> {
         }
         "within" => {
             let (x, y) = (n(0)?, n(1)?);
-            let inner = move |h: &Hap| {
-                let t = h.whole.unwrap_or(h.part).0.rest_of().f();
+            let property = move |h: &Hap| {
+                let t = h.whole.unwrap_or(h.part).0.fract().f();
                 t >= x && t <= y
             };
-            Pat::stack_all(vec![f(2, &p.keep(inner)), p.keep(move |h| !inner(h))])
+            Pat::stack_all(vec![f(2, &p.keep(property)), p.keep(move |h| !property(h))])
         }
         "pace" | "steps" => p.pace(b(0)?),
-        "take" | "s_add" => fetch(p, b(0)?),
-        "drop" | "s_sub" => match p.to_num {
-            None => Pat::during(ZERO),
+        "take" | "s_add" => take_steps(p, b(0)?),
+        "drop" | "s_sub" => match p.steps {
+            None => Pat::gap(ZERO),
             Some(k) => {
                 let i = b(0)?;
-                if i < ZERO { fetch(p, k + i) } else { fetch(p, ZERO - (k - i)) }
+                if i < ZERO { take_steps(p, k + i) } else { take_steps(p, ZERO - (k - i)) }
             }
         },
         "extend" | "s_extend" => {
             let k = b(0)?;
-            p.fast(k).with_steps(p.to_num.map(|h| h * k))
+            p.fast(k).with_steps(p.steps.map(|h| h * k))
         }
         "replicate" => {
             let k = b(0)?;
-            p.loop_stmt(k).fast(k).with_steps(p.to_num.map(|h| h * k))
+            p.repeat_cycles(k).fast(k).with_steps(p.steps.map(|h| h * k))
         }
         "expand" | "s_expand" => {
             let k = b(0)?;
-            p.clone().with_steps(p.to_num.map(|h| h * k))
+            p.clone().with_steps(p.steps.map(|h| h * k))
         }
         "contract" | "s_contract" => {
             let k = b(0)?;
-            p.clone().with_steps(p.to_num.map(|h| h / k))
+            p.clone().with_steps(p.steps.map(|h| h / k))
         }
         "shrink" | "s_taper" => {
-            if p.to_num.is_none() {
-                Pat::during(ZERO)
+            if p.steps.is_none() {
+                Pat::gap(ZERO)
             } else {
                 taper_list(tapered(p, &a[0]))
             }
         }
         "grow" => {
-            if p.to_num.is_none() {
-                Pat::during(ZERO)
+            if p.steps.is_none() {
+                Pat::gap(ZERO)
             } else {
                 let mut v = tapered(p, &V::Num(-n(0)?));
                 v.reverse();
@@ -995,28 +995,28 @@ fn apply_method(name: &str, a: &[V], p: &Pat) -> R<Pat> {
         }
         "beat" => {
             let (t, d) = (n(0)?, n(1)?);
-            let t = Frac::from_val(t.rem_euclid(d));
-            let d = Frac::from_val(d);
-            p.unwrap_pat(move |v| Pat::pure(v.clone()).compress(t / d, (t + ONE) / d))
+            let t = Frac::from_f64(t.rem_euclid(d));
+            let d = Frac::from_f64(d);
+            p.inner_join(move |v| Pat::pure(v.clone()).compress(t / d, (t + ONE) / d))
         }
         "shuffle" | "scramble" => {
             let k = n(0)? as i128;
             let kb = Frac(k, 1);
             let i = if name == "shuffle" { sg::randrun(k) } else { sg::irand(k as f64).segment(kb) };
-            let v: Vec<Pat> = (0..k).map(|i| p.zoom(Frac(i, 1) / kb, Frac(i + 1, 1) / kb).loop_stmt(kb).fast(kb)).collect();
-            i.unwrap_pat(move |i| v.get(i.num().unwrap_or(0.0) as usize).cloned().unwrap_or(Pat::silence()))
+            let v: Vec<Pat> = (0..k).map(|i| p.zoom(Frac(i, 1) / kb, Frac(i + 1, 1) / kb).repeat_cycles(kb).fast(kb)).collect();
+            i.inner_join(move |i| v.get(i.num().unwrap_or(0.0) as usize).cloned().unwrap_or(Pat::silence()))
         }
         "seed" => {
             let k = n(0)?;
-            sg::seed_of(p, move |_| k)
+            sg::with_seed(p, move |_| k)
         }
         "degradeByWith" => sg::thin_out(p, &q(0), n(1)?),
         "degradeBy" => sg::thin_out(p, &sg::rand(), n(0)?),
         "degrade" => sg::thin_out(p, &sg::rand(), 0.5),
-        "undegradeBy" | "undegrade" => sg::thin_out(p, &can_change(&sg::rand(), |r| 1.0 - r), if a.is_empty() { 0.5 } else { n(0)? }),
+        "undegradeBy" | "undegrade" => sg::thin_out(p, &map_num(&sg::rand(), |r| 1.0 - r), if a.is_empty() { 0.5 } else { n(0)? }),
         "sometimesBy" => {
             let x = n(0)?;
-            Pat::stack_all(vec![sg::thin_out(p, &sg::rand(), x), f(1, &sg::thin_out(p, &can_change(&sg::rand(), |r| 1.0 - r), 1.0 - x))])
+            Pat::stack_all(vec![sg::thin_out(p, &sg::rand(), x), f(1, &sg::thin_out(p, &map_num(&sg::rand(), |r| 1.0 - r), 1.0 - x))])
                 .single()
         }
         "sometimes" => sometimes_by(0.5)?.single(),
@@ -1030,32 +1030,32 @@ fn apply_method(name: &str, a: &[V], p: &Pat) -> R<Pat> {
             let (x, i) = if name == "someCycles" { (0.5, 0) } else { (n(0)?, 1) };
             Pat::stack_all(vec![
                 sg::thin_out(p, &sg::rand().segment(ONE), x),
-                f(i, &sg::thin_out(p, &can_change(&sg::rand(), |r| 1.0 - r).segment(ONE), 1.0 - x)),
+                f(i, &sg::thin_out(p, &map_num(&sg::rand(), |r| 1.0 - r).segment(ONE), 1.0 - x)),
             ])
             .single()
         }
         "smooth" => sg::smooth(p),
-        "pick" | "pickmod" => pick_from(&a[0], p, name != "pick")?.unwrap_pat(as_pat),
+        "pick" | "pickmod" => pick_from(&a[0], p, name != "pick")?.inner_join(as_pat),
         "pickF" | "pickmodF" => {
             let (i, p2) = (pick_from(&a[1], &q(0), name != "pickF")?, p.clone());
-            i.unwrap_pat(move |g| {
+            i.inner_join(move |g| {
                 if let V::Pat(g) = g {
                     let p = p2.clone();
-                    g.unwrap_pat(move |g| put(g, &p))
+                    g.inner_join(move |g| apply(g, &p))
                 } else {
                     Pat::silence()
                 }
             })
         }
         "pickOut" | "pickmodOut" => pick_from(&a[0], p, name != "pickOut")?.bind_join(Join::Outer, as_pat),
-        "pickRestart" | "pickmodRestart" => pick_from(&a[0], p, name != "pickRestart")?.write_back(true, as_pat),
-        "pickReset" | "pickmodReset" => pick_from(&a[0], p, name != "pickReset")?.write_back(false, as_pat),
+        "pickRestart" | "pickmodRestart" => pick_from(&a[0], p, name != "pickRestart")?.restart_join(true, as_pat),
+        "pickReset" | "pickmodReset" => pick_from(&a[0], p, name != "pickReset")?.restart_join(false, as_pat),
         "inhabit" | "pickSqueeze" => pick_from(&a[0], p, false)?.squeeze_join(as_pat),
         "inhabitmod" | "pickmodSqueeze" => pick_from(&a[0], p, true)?.squeeze_join(as_pat),
         "euclid" => euclid(n(0)? as i64, n(1)? as i64, 0, p),
         "bjork" => {
-            let l = sequence(&a[0]);
-            let g = |i: usize| l.get(i).and_then(to_num);
+            let l = items(&a[0]);
+            let g = |i: usize| l.get(i).and_then(number);
             let k = g(0).ok_or("bjork needs [pulses, steps, rotation]")?;
             euclid(k as i64, g(1).unwrap_or(k) as i64, g(2).unwrap_or(0.0) as i64, p)
         }
@@ -1068,29 +1068,29 @@ fn apply_method(name: &str, a: &[V], p: &Pat) -> R<Pat> {
             p.struct_(&morph(&v, &vec![V::Bool(true); k.max(0) as usize], b(2)?)).with_steps(Some(Frac(m as i128, 1)))
         }
         "adsr" => {
-            let l = sequence(&a[0]);
+            let l = items(&a[0]);
             let g = |i: usize| l.get(i).cloned().unwrap_or(V::Undef);
             tag(&[("attack", g(0)), ("decay", g(1)), ("sustain", g(2)), ("release", g(3))])
         }
         "ad" => {
-            let l = sequence(&a[0]);
+            let l = items(&a[0]);
             set_control(&set_control(p, "attack", l[0].clone()), "decay", l.get(1).unwrap_or(&l[0]).clone())
         }
         "ds" => {
-            let l = sequence(&a[0]);
+            let l = items(&a[0]);
             tag(&[("decay", l[0].clone()), ("sustain", l.get(1).cloned().unwrap_or(V::Num(0.0)))])
         }
         "ar" => {
-            let l = sequence(&a[0]);
+            let l = items(&a[0]);
             tag(&[("attack", l[0].clone()), ("release", l.get(1).unwrap_or(&l[0]).clone())])
         }
         "control" | "sysex" => {
-            let l = sequence(&a[0]);
+            let l = items(&a[0]);
             let (x, y) = if name == "control" { ("ccn", "ccv") } else { ("sysexid", "sysexdata") };
             set_control(&set_control(p, x, l[0].clone()), y, l.get(1).cloned().unwrap_or(V::Undef))
         }
         "as" => {
-            let k: Vec<String> = sequence(&a[0]).iter().map(|x| controls::canonical(&x.text())).collect();
+            let k: Vec<String> = items(&a[0]).iter().map(|x| controls::canonical(&x.text())).collect();
             p.map(move |v| {
                 let v = if let V::List(l) = &v { (**l).clone() } else { vec![v] };
                 V::Obj(Rc::new(k.iter().zip(v).map(|(k, v)| (k.as_str(), v)).collect()))
@@ -1114,7 +1114,7 @@ fn apply_method(name: &str, a: &[V], p: &Pat) -> R<Pat> {
         "juxFlipBy" | "juxflipby" | "fluxBy" | "fluxby" | "juxFlip" | "juxflip" | "flux" => {
             let (x, g) = if a.len() == 1 { (1.0, 0) } else { (n(0)?, 1) };
             let (m, h) = (jux(x, &a[g]), jux(-x, &a[g]));
-            Pat::slowcat(vec![pure_bool(true), pure_bool(false)]).unwrap_pat(move |v| if v.truthy() { m.clone() } else { h.clone() })
+            Pat::slowcat(vec![pure_bool(true), pure_bool(false)]).inner_join(move |v| if v.truthy() { m.clone() } else { h.clone() })
         }
         "echo" => echo(n(0)?, n(1)?, n(2)?),
         "stut" => echo(n(0)?, n(2)?, n(1)?),
@@ -1124,10 +1124,10 @@ fn apply_method(name: &str, a: &[V], p: &Pat) -> R<Pat> {
             let k = n(0)? as i64;
             p.squeeze_join(move |v| {
                 Pat::sequence(
-                    tokenize(k)
+                    slices(k)
                         .into_iter()
                         .map(|(x, y)| {
-                            Pat::pure(write_out(v, "chop", |o| {
+                            Pat::pure(edit(v, "chop", |o| {
                                 let (b, e) = match (opt_num(o, "begin"), opt_num(o, "end")) {
                                     (Some(b), Some(e)) => (b + x * (e - b), b + y * (e - b)),
                                     _ => (x, y),
@@ -1139,21 +1139,21 @@ fn apply_method(name: &str, a: &[V], p: &Pat) -> R<Pat> {
                         .collect(),
                 )
             })
-            .with_steps(p.to_num.map(|h| h * Frac(k as i128, 1)))
+            .with_steps(p.steps.map(|h| h * Frac(k as i128, 1)))
         }
         "striate" => {
             let k = n(0)? as i64;
             let s = Pat::slowcat(
-                tokenize(k).into_iter().map(|(x, y)| Pat::pure(Obj::construct([("begin", V::Num(x)), ("end", V::Num(y))]))).collect(),
+                slices(k).into_iter().map(|(x, y)| Pat::pure(Obj::construct([("begin", V::Num(x)), ("end", V::Num(y))]))).collect(),
             );
-            combine(p, "set", "in", &s).fast(b(0)?).with_steps(p.to_num.map(|h| h * Frac(k as i128, 1)))
+            combine(p, "set", "in", &s).fast(b(0)?).with_steps(p.steps.map(|h| h * Frac(k as i128, 1)))
         }
         "loopAt" | "loopat" => {
             let k = n(0)?;
-            let (p2, k2) = (p.clone(), p.to_num.map(|h| h / Frac::from_val(k)));
+            let (p2, k2) = (p.clone(), p.steps.map(|h| h / Frac::from_f64(k)));
             Pat::new(move |s| {
                 let c = CPS.get();
-                let q = set_control(&set_control(&p2, "speed", V::Num(1.0 / k * c)), "unit", V::str("c")).slow(Frac::from_val(k));
+                let q = set_control(&set_control(&p2, "speed", V::Num(1.0 / k * c)), "unit", V::str("c")).slow(Frac::from_f64(k));
                 q.query(s.0, s.1)
             })
             .with_steps(k2)
@@ -1166,7 +1166,7 @@ fn apply_method(name: &str, a: &[V], p: &Pat) -> R<Pat> {
                     .map(|h| {
                         let l = length(&h);
                         Hap {
-                            v: write_out(&h.v, "splice", |o| {
+                            v: edit(&h.v, "splice", |o| {
                                 if !o.contains_key("speed") {
                                     let s = CPS.get() / opt_num(o, "_slices").unwrap_or(f64::NAN) / l;
                                     o.insert("speed", V::Num(s))
@@ -1180,13 +1180,13 @@ fn apply_method(name: &str, a: &[V], p: &Pat) -> R<Pat> {
                     })
                     .collect()
             })
-            .with_steps(q(1).to_num),
+            .with_steps(q(1).steps),
         "fit" => p.haps(|h| {
             h.into_iter()
                 .map(|h| {
                     let l = length(&h);
                     Hap {
-                        v: write_out(&h.v, "fit", |o| {
+                        v: edit(&h.v, "fit", |o| {
                             let d = opt_num(o, "end").unwrap_or(1.0) - opt_num(o, "begin").unwrap_or(0.0);
                             o.insert("speed", V::Num(CPS.get() / l * d));
                             o.insert("unit", V::str("c"))
@@ -1206,8 +1206,8 @@ fn apply_method(name: &str, a: &[V], p: &Pat) -> R<Pat> {
                     })
                     .collect()
             })
-            .unwrap_pat(move |t| p2.late(Frac::from_val(t.num().unwrap_or(0.0))))
-            .with_steps(p.to_num)
+            .inner_join(move |t| p2.late(Frac::from_f64(t.num().unwrap_or(0.0))))
+            .with_steps(p.steps)
         }
         "transpose" | "trans" => scales::transpose(&a[0], p),
         "scaleTranspose" | "scaleTrans" | "strans" => scales::scale_transpose(&a[0], p),
@@ -1238,12 +1238,12 @@ impl Event for Pat {
 }
 fn ribbon(p: &Pat, o: Frac, c: Frac) -> Pat {
     let p = p.early(o);
-    Pat::pure(V::Num(1.0)).slow(c).write_back(true, move |_| p.clone())
+    Pat::pure(V::Num(1.0)).slow(c).restart_join(true, move |_| p.clone())
 }
-fn fetch(p: &Pat, i: Frac) -> Pat {
-    let Some(k) = p.to_num else { return Pat::during(ZERO) };
+fn take_steps(p: &Pat, i: Frac) -> Pat {
+    let Some(k) = p.steps else { return Pat::gap(ZERO) };
     if k <= ZERO || i == ZERO {
-        return Pat::during(ZERO);
+        return Pat::gap(ZERO);
     }
     let is_back = i < ZERO;
     let r = (if is_back { ZERO - i } else { i }) / k;
@@ -1259,11 +1259,11 @@ fn bite(p: &Pat, n: &Pat, i: &Pat) -> Pat {
     let p = p.clone();
     i.join_with(n, false, |i, n| Some(V::list(vec![i.clone(), n.clone()]))).squeeze_join(move |v| {
         let V::List(l) = v else { return Pat::silence() };
-        let (i, n) = (Frac::from_val(l[0].num().unwrap_or(0.0)), Frac::from_val(l[1].num().unwrap_or(1.0)));
+        let (i, n) = (Frac::from_f64(l[0].num().unwrap_or(0.0)), Frac::from_f64(l[1].num().unwrap_or(1.0)));
         if n == ZERO {
             return Pat::silence();
         }
-        let a = (i / n).rest_of();
+        let a = (i / n).fract();
         p.zoom(a, a + ONE / n)
     })
 }
@@ -1302,37 +1302,37 @@ fn weights(a: &[V]) -> R<Vec<(Option<Frac>, Pat)>> {
     a.iter()
         .map(|x| {
             Ok(if let V::List(l) = x {
-                (l.first().filter(|v| !matches!(v, V::Undef)).map(frac).transpose()?, exists(l, 1, "stepcat")?.pat()?)
+                (l.first().filter(|v| !matches!(v, V::Undef)).map(frac).transpose()?, arg(l, 1, "stepcat")?.pat()?)
             } else {
                 let p = x.pat()?;
-                (Some(p.to_num.unwrap_or(ONE)), p)
+                (Some(p.steps.unwrap_or(ONE)), p)
             })
         })
         .collect()
 }
-fn poly_steps(a: &[V]) -> R<Pat> {
+fn stepcat(a: &[V]) -> R<Pat> {
     let v = weights(a)?;
     let k = if v.len() == 1 { v[0].0 } else { None };
-    let p = Pat::poly_steps(v);
+    let p = Pat::stepcat(v);
     Ok(if k.is_some() { p.with_steps(k) } else { p })
 }
 /// Stacks patterns with different numbers of steps, aligned to the longest. align: 0 = left, 1 = right, 2 = centre
-fn align_steps(v: Vec<Pat>, align: u8) -> Pat {
+fn stack_aligned(v: Vec<Pat>, align: u8) -> Pat {
     if v.len() < 2 {
         return v.into_iter().next().unwrap_or(Pat::silence());
     }
-    let k = v.iter().filter_map(|p| p.to_num).max().unwrap_or(ONE);
+    let k = v.iter().filter_map(|p| p.steps).max().unwrap_or(ONE);
     Pat::stack_all(
         v.into_iter()
             .map(|p| {
-                let z = k - p.to_num.unwrap_or(ONE);
+                let z = k - p.steps.unwrap_or(ONE);
                 if z == ZERO {
                     return p;
                 }
-                let a = |z: Frac| (Some(z), Pat::during(z));
+                let a = |z: Frac| (Some(z), Pat::gap(z));
                 let h = z / Frac(2, 1);
-                let p = (Some(p.to_num.unwrap_or(ONE)), p);
-                Pat::poly_steps(match align {
+                let p = (Some(p.steps.unwrap_or(ONE)), p);
+                Pat::stepcat(match align {
                     0 => vec![p, a(z)],
                     1 => vec![a(z), p],
                     _ => vec![a(h), p, a(h)],
@@ -1360,9 +1360,9 @@ fn polymeter(a: &[V]) -> R<Pat> {
     ))
 }
 fn zip(v: Vec<Pat>) -> Pat {
-    let v: Vec<Pat> = v.into_iter().filter(|p| p.to_num.is_some()).collect();
-    let Some(k) = lcm(v.iter().map(|p| p.to_num)) else { return Pat::silence() };
-    Pat::slowcat(v.iter().map(|p| p.slow(p.to_num.unwrap())).collect()).fast(k).with_steps(Some(k))
+    let v: Vec<Pat> = v.into_iter().filter(|p| p.steps.is_some()).collect();
+    let Some(k) = lcm(v.iter().map(|p| p.steps)) else { return Pat::silence() };
+    Pat::slowcat(v.iter().map(|p| p.slow(p.steps.unwrap())).collect()).fast(k).with_steps(Some(k))
 }
 fn stepalt(a: &[V]) -> R<Pat> {
     let g = a.iter().map(|x| list_of(x)?.iter().map(|x| x.pat()).collect::<R<Vec<Pat>>>()).collect::<R<Vec<_>>>()?;
@@ -1371,13 +1371,13 @@ fn stepalt(a: &[V]) -> R<Pat> {
     for i in 0..k {
         for x in &g {
             let p = x[i % x.len()].clone();
-            if p.to_num.is_some_and(|k| k > ZERO) {
-                v.push((p.to_num, p))
+            if p.steps.is_some_and(|k| k > ZERO) {
+                v.push((p.steps, p))
             }
         }
     }
     let sum = v.iter().fold(ZERO, |a, x| a + x.0.unwrap());
-    Ok(Pat::poly_steps(v).with_steps(Some(sum)))
+    Ok(Pat::stepcat(v).with_steps(Some(sum)))
 }
 fn tour(p: &Pat, m: &[Pat]) -> Pat {
     let mut v = vec![];
@@ -1388,7 +1388,7 @@ fn tour(p: &Pat, m: &[Pat]) -> Pat {
     }
     v.push(p.clone());
     v.extend(m.iter().cloned());
-    Pat::poly_steps(v.into_iter().map(|p| (Some(p.to_num.unwrap_or(ONE)), p)).collect())
+    Pat::stepcat(v.into_iter().map(|p| (Some(p.steps.unwrap_or(ONE)), p)).collect())
 }
 /// Picks from [value, weight] pairs by weight
 fn weighted_pick(r: &Pat, a: &[V], t: Join) -> R<Pat> {
@@ -1396,8 +1396,8 @@ fn weighted_pick(r: &Pat, a: &[V], t: Join) -> R<Pat> {
     let (mut v, mut w) = (vec![], vec![]);
     for x in a {
         let V::List(l) = x else { return Err("expected [value, weight]".into()) };
-        v.push(exists(l, 0, "wchoose")?.pat()?);
-        sum = combine(&sum, "add", "in", &exists(l, 1, "wchoose")?.pat()?);
+        v.push(arg(l, 0, "wchoose")?.pat()?);
+        sum = combine(&sum, "add", "in", &arg(l, 1, "wchoose")?.pat()?);
         w.push(sum.clone())
     }
     let mut wp = Pat::pure(V::list(vec![]));
@@ -1441,7 +1441,7 @@ fn base(n: &Pat, b: &Pat, d: &Pat) -> Pat {
 }
 fn xfade(a: &Pat, pos: &Pat, b: &Pat) -> Pat {
     let g = |is_back: bool| {
-        can_change(pos, move |v| {
+        map_num(pos, move |v| {
             let p = if is_back { 1.0 - v } else { v };
             if p < 0.5 { 1.0 } else { 1.0 - (p - 0.5) / 0.5 }
         })
@@ -1457,7 +1457,7 @@ fn distortion(n: &str, a: &V, p: Option<&Pat>) -> R<Pat> {
         l.push(n.clone());
         V::list(l)
     });
-    each_control(search("distort").unwrap(), &p.cloned().unwrap_or(Pat::pure(Obj::construct([]))), Some(&V::Pat(q)))
+    each_control(find_control("distort").unwrap(), &p.cloned().unwrap_or(Pat::pure(Obj::construct([]))), Some(&V::Pat(q)))
 }
 /// samples({…}), samples('github:…'), samples('https://….json')
 fn samples(a: &[V], frame: usize) -> R<V> {
@@ -1476,7 +1476,7 @@ fn sample_map(a: &[V], frame: usize) -> R<Vec<(String, f64, Clip)>> {
             format!("https://raw.githubusercontent.com/{}/{k}", w.join("/"))
         })
     };
-    let (o, origin) = match exists(a, 0, "samples")? {
+    let (o, origin) = match arg(a, 0, "samples")? {
         V::Obj(o) => (o.clone(), String::new()),
         V::Str(s) => {
             let u = gh(s, "strudel.json");
@@ -1506,23 +1506,22 @@ fn sample_map(a: &[V], frame: usize) -> R<Vec<(String, f64, Clip)>> {
             base_url = b.text()
         }
         let b = gh(&base_url, "");
-        let mut put = |k: f64, x: &V| -> R<()> {
+        let mut apply = |k: f64, x: &V| -> R<()> {
             for f in list_of(x)? {
                 let V::Str(f) = &f else { return Err(format!("samples: expected a file name but got {}", f.text())) };
-                let r =
-                    assets::unwrap_pat(&if f.starts_with("blob:") || f.starts_with("data:") { f.to_string() } else { format!("{b}{f}") })
-                        .map_err(|e| format!("samples: \"{n}\": {e}"))?;
+                let r = assets::open(&if f.starts_with("blob:") || f.starts_with("data:") { f.to_string() } else { format!("{b}{f}") })
+                    .map_err(|e| format!("samples: \"{n}\": {e}"))?;
                 let frame = if frame == 0 && n.starts_with("wt_") { 2048 } else { frame };
-                v.push((n.to_lowercase(), k, if frame > 0 { r.table(frame) } else { r }))
+                v.push((n.to_lowercase(), k, if frame > 0 { r.as_wavetable(frame) } else { r }))
             }
             Ok(())
         };
         if let V::Obj(z) = x {
             for (k, x) in z.iter().filter(|x| !x.0.starts_with('_')) {
-                put(pitch_num(k).ok_or(format!("cannot read the pitch {k}"))?, x)?
+                apply(pitch_num(k).ok_or(format!("cannot read the pitch {k}"))?, x)?
             }
         } else {
-            put(36.0, x)?
+            apply(36.0, x)?
         }
     }
     Ok(v)
@@ -1573,7 +1572,7 @@ pub fn find_sounds(expect: &std::collections::BTreeSet<String>) -> R<HashMap<Str
             }
         }
     }
-    let whole_or_part: Vec<(String, String)> = expect
+    let aliases: Vec<(String, String)> = expect
         .iter()
         .map(|x| (x.clone(), extra.iter().find_map(|(b, k)| x.strip_prefix(b.as_str()).map(|r| format!("{k}{r}"))).unwrap_or(x.clone())))
         .collect();
@@ -1582,7 +1581,7 @@ pub fn find_sounds(expect: &std::collections::BTreeSet<String>) -> R<HashMap<Str
             break;
         }
         let m = sample_map(&[V::str(&format!("{gh}{u}.json"))], 0)?;
-        for (x, h) in &whole_or_part {
+        for (x, h) in &aliases {
             if o.contains_key(x) {
                 continue;
             }
@@ -1602,7 +1601,7 @@ pub fn find_sounds(expect: &std::collections::BTreeSet<String>) -> R<HashMap<Str
 const MOD_KINDS: [&str; 3] = ["lfo", "env", "bmod"];
 /// Names that can be used anywhere in a score
 pub fn name(n: &str) -> Option<V> {
-    if let Some(ks) = search(n) {
+    if let Some(ks) = find_control(n) {
         return Some(V::tuple_fn(n, move |a| {
             let v = a.first().cloned().unwrap_or(V::Undef);
             match a.get(1) {
@@ -1614,7 +1613,7 @@ pub fn name(n: &str) -> Option<V> {
             }
         }));
     }
-    if let Some(h) = table(n) {
+    if let Some(h) = spec_of(n) {
         let (k, name) = (h.params, n.to_string());
         return Some(curry(
             n,
@@ -1642,14 +1641,12 @@ pub fn name(n: &str) -> Option<V> {
             vec![],
         ));
     }
-    if let Some(p) = sg::new_buffer(n) {
+    if let Some(p) = sg::named_wave(n) {
         return Some(V::Pat(p));
     }
     if SHAPES.contains(&n) {
         let name = n.to_string();
-        return Some(V::tuple_fn(n, move |a| {
-            pf(distortion(&name, exists(a, 0, &name)?, a.get(1).map(|p| p.pat()).transpose()?.as_ref())?)
-        }));
+        return Some(V::tuple_fn(n, move |a| pf(distortion(&name, arg(a, 0, &name)?, a.get(1).map(|p| p.pat()).transpose()?.as_ref())?)));
     }
     if let Some(e) = explain(n) {
         return Some(V::tuple_fn(n, move |_| Err(e.clone())));
@@ -1658,22 +1655,22 @@ pub fn name(n: &str) -> Option<V> {
     let wrap_fn = |f: fn(&[V]) -> R<Pat>| Some(V::tuple_fn(n, move |a| pf(f(a)?)));
     match n {
         "silence" => Some(V::Pat(Pat::silence())),
-        "nothing" => Some(V::Pat(Pat::during(ZERO))),
-        "gap" => wrap_fn(|a| Ok(Pat::during(frac(exists(a, 0, "gap")?)?))),
+        "nothing" => Some(V::Pat(Pat::gap(ZERO))),
+        "gap" => wrap_fn(|a| Ok(Pat::gap(frac(arg(a, 0, "gap")?)?))),
         "pure" => wrap_fn(|a| Ok(Pat::pure(a.first().cloned().unwrap_or(V::Undef)))),
         "steady" => wrap_fn(|a| {
             let v = a.first().cloned().unwrap_or(V::Undef);
-            Ok(Pat::new_buffer(move |_| v.clone()))
+            Ok(Pat::continuous(move |_| v.clone()))
         }),
-        "m" | "h" => wrap_fn(|a| if let V::Str(s) = exists(a, 0, "m")? { mini(s) } else { a[0].pat() }),
+        "m" | "h" => wrap_fn(|a| if let V::Str(s) = arg(a, 0, "m")? { mini(s) } else { a[0].pat() }),
         "mini" => {
             wrap_fn(|a| Ok(Pat::sequence(a.iter().map(|x| if let V::Str(s) = x { mini(s) } else { x.pat() }).collect::<R<Vec<_>>>()?)))
         }
-        "reify" => wrap_fn(|a| exists(a, 0, "reify")?.pat()),
-        "slider" => wrap_fn(|a| exists(a, 0, "slider")?.pat()),
+        "reify" => wrap_fn(|a| arg(a, 0, "reify")?.pat()),
+        "slider" => wrap_fn(|a| arg(a, 0, "slider")?.pat()),
         "signal" => wrap_fn(|a| {
-            let g = exists(a, 0, "signal")?.clone();
-            Ok(Pat::new_buffer(move |t| {
+            let g = arg(a, 0, "signal")?.clone();
+            Ok(Pat::continuous(move |t| {
                 call(&g, &[V::Num(t.f())]).unwrap_or_else(|e| {
                     fail(e);
                     V::Undef
@@ -1684,14 +1681,14 @@ pub fn name(n: &str) -> Option<V> {
         "cat" | "slowcat" => wrap_fn(|a| Ok(Pat::slowcat(pats(a)?))),
         "slowcatPrime" => wrap_fn(|a| Ok(Pat::slowcat_prime(pats(a)?))),
         "seq" | "sequence" | "fastcat" => wrap_fn(|a| Ok(Pat::sequence(pats(a)?))),
-        "stackLeft" => wrap_fn(|a| Ok(align_steps(pats(a)?, 0))),
-        "stackRight" => wrap_fn(|a| Ok(align_steps(pats(a)?, 1))),
-        "stackCenter" | "stackCentre" => wrap_fn(|a| Ok(align_steps(pats(a)?, 2))),
+        "stackLeft" => wrap_fn(|a| Ok(stack_aligned(pats(a)?, 0))),
+        "stackRight" => wrap_fn(|a| Ok(stack_aligned(pats(a)?, 1))),
+        "stackCenter" | "stackCentre" => wrap_fn(|a| Ok(stack_aligned(pats(a)?, 2))),
         "stackRepeat" => wrap_fn(|a| stack_mode("repeat", pats(a)?)),
         "stackBy" => wrap_fn(|a| {
             let v = pats(&a[1.min(a.len())..])?;
-            let k = v.iter().filter_map(|p| p.to_num).max();
-            Ok(exists(a, 0, "stackBy")?
+            let k = v.iter().filter_map(|p| p.steps).max();
+            Ok(arg(a, 0, "stackBy")?
                 .pat()?
                 .squeeze_join(move |b| {
                     stack_mode(&b.text(), v.clone()).unwrap_or_else(|e| {
@@ -1702,22 +1699,22 @@ pub fn name(n: &str) -> Option<V> {
                 .with_steps(k))
         }),
         "polymeter" | "pm" | "s_polymeter" => wrap_fn(polymeter),
-        "stepcat" | "timecat" | "timeCat" | "s_cat" => wrap_fn(poly_steps),
+        "stepcat" | "timecat" | "timeCat" | "s_cat" => wrap_fn(stepcat),
         "stepalt" | "s_alt" => wrap_fn(stepalt),
         "zip" | "s_zip" => wrap_fn(|a| Ok(zip(pats(a)?))),
-        "tour" | "s_tour" => wrap_fn(|a| Ok(tour(&exists(a, 0, "tour")?.pat()?, &pats(&a[1..])?))),
+        "tour" | "s_tour" => wrap_fn(|a| Ok(tour(&arg(a, 0, "tour")?.pat()?, &pats(&a[1..])?))),
         "shrinklist" | "growlist" | "s_taperlist" => {
             let name = n.to_string();
-            Some(V::tuple_fn(n, move |a| method(&V::Pat(exists(a, 1, &name)?.pat()?), &name, &a[..1])))
+            Some(V::tuple_fn(n, move |a| method(&V::Pat(arg(a, 1, &name)?.pat()?), &name, &a[..1])))
         }
         "arrange" => wrap_fn(|a| {
             let mut v = vec![];
             let mut sum = ZERO;
             for x in a {
                 let V::List(l) = x else { return Err("arrange needs [bars, pattern]".into()) };
-                let n = frac(exists(l, 0, "arrange")?)?;
+                let n = frac(arg(l, 0, "arrange")?)?;
                 sum = sum + n;
-                v.push((n, exists(l, 1, "arrange")?.pat()?.fast(n)))
+                v.push((n, arg(l, 1, "arrange")?.pat()?.fast(n)))
             }
             LENGTH.set(Some(sum.f()));
             if v.is_empty() {
@@ -1732,27 +1729,27 @@ pub fn name(n: &str) -> Option<V> {
                 let (s, e, p) = if l.len() == 2 {
                     (sum, frac(&l[0])?, l[1].pat()?)
                 } else {
-                    (frac(exists(l, 0, "seqPLoop")?)?, frac(exists(l, 1, "seqPLoop")?)?, exists(l, 2, "seqPLoop")?.pat()?)
+                    (frac(arg(l, 0, "seqPLoop")?)?, frac(arg(l, 1, "seqPLoop")?)?, arg(l, 2, "seqPLoop")?.pat()?)
                 };
                 sum = e;
                 v.push((s, e, p))
             }
             Ok(Pat::stack_all(v.into_iter().map(|(s, e, p)| Pat::pure(V::Pat(p)).compress(s / sum, e / sum)).collect())
                 .slow(sum)
-                .unwrap_pat(as_pat))
+                .inner_join(as_pat))
         }),
         "ref" => wrap_fn(|a| {
-            let g = exists(a, 0, "ref")?.clone();
-            Ok(Pat::pure(V::Num(1.0)).unwrap_pat(move |_| call_pat(&g, &[])))
+            let g = arg(a, 0, "ref")?.clone();
+            Ok(Pat::pure(V::Num(1.0)).inner_join(move |_| call_pat(&g, &[])))
         }),
         "morph" => wrap_fn(|a| {
-            let (x, y, b) = (exists(a, 0, "morph")?.pat()?, exists(a, 1, "morph")?.pat()?, exists(a, 2, "morph")?.pat()?);
-            Ok(x.unwrap_pat(move |x| {
+            let (x, y, b) = (arg(a, 0, "morph")?.pat()?, arg(a, 1, "morph")?.pat()?, arg(a, 2, "morph")?.pat()?);
+            Ok(x.inner_join(move |x| {
                 let (x, b) = (x.clone(), b.clone());
-                y.unwrap_pat(move |y| {
+                y.inner_join(move |y| {
                     let (x, y) = (x.clone(), y.clone());
-                    b.unwrap_pat(move |b| match (&x, &y) {
-                        (V::List(x), V::List(y)) => morph(x, y, Frac::from_val(b.num().unwrap_or(0.0))),
+                    b.inner_join(move |b| match (&x, &y) {
+                        (V::List(x), V::List(y)) => morph(x, y, Frac::from_f64(b.num().unwrap_or(0.0))),
                         _ => {
                             fail("morph needs two arrays".into());
                             Pat::silence()
@@ -1762,27 +1759,27 @@ pub fn name(n: &str) -> Option<V> {
             }))
         }),
         // when it starts from partials([…]) alone, only the first one counts in Strudel too
-        "parray" => wrap_fn(|a| arrange_seq(&list_of(exists(a, 0, "parray")?)?)),
+        "parray" => wrap_fn(|a| arrange_seq(&list_of(arg(a, 0, "parray")?)?)),
         "partials" | "phases" => {
             let name = n.to_string();
             Some(V::tuple_fn(n, move |a| {
                 let k = name.clone();
-                pf(sequence_pat(exists(a, 0, &name)?)?.map(move |v| {
+                pf(sequence_pat(arg(a, 0, &name)?)?.map(move |v| {
                     Obj::construct([(k.as_str(), if let V::List(l) = &v { l.first().cloned().unwrap_or(V::Undef) } else { v })])
                 }))
             }))
         }
-        "xfade" => wrap_fn(|a| Ok(xfade(&exists(a, 0, "xfade")?.pat()?, &exists(a, 1, "xfade")?.pat()?, &exists(a, 2, "xfade")?.pat()?))),
+        "xfade" => wrap_fn(|a| Ok(xfade(&arg(a, 0, "xfade")?.pat()?, &arg(a, 1, "xfade")?.pat()?, &arg(a, 2, "xfade")?.pat()?))),
         "lfo" | "env" | "bmod" => {
             let name = n.to_string();
             Some(V::tuple_fn(n, move |a| pf(add_mod(&Pat::pure(Obj::construct([])), &name, a)?)))
         }
         // random choices
-        "run" => wrap_fn(|a| Ok(sg::run(&exists(a, 0, "run")?.pat()?))),
-        "randrun" => wrap_fn(|a| Ok(sg::randrun(frac(exists(a, 0, "randrun")?)?.0))),
-        "irand" => wrap_fn(|a| Ok(exists(a, 0, "irand")?.pat()?.unwrap_pat(|v| sg::irand(v.num().unwrap_or(0.0))))),
+        "run" => wrap_fn(|a| Ok(sg::run(&arg(a, 0, "run")?.pat()?))),
+        "randrun" => wrap_fn(|a| Ok(sg::randrun(frac(arg(a, 0, "randrun")?)?.0))),
+        "irand" => wrap_fn(|a| Ok(arg(a, 0, "irand")?.pat()?.inner_join(|v| sg::irand(v.num().unwrap_or(0.0))))),
         "brandBy" => wrap_fn(|a| {
-            Ok(exists(a, 0, "brandBy")?.pat()?.unwrap_pat(|v| {
+            Ok(arg(a, 0, "brandBy")?.pat()?.inner_join(|v| {
                 let p = v.num().unwrap_or(0.0);
                 sg::rand().map(move |x| V::Bool(x.num().unwrap() < p))
             }))
@@ -1790,17 +1787,17 @@ pub fn name(n: &str) -> Option<V> {
         "binary" | "binaryN" => {
             let absent = n == "binary";
             Some(V::tuple_fn(n, move |a| {
-                let p = exists(a, 0, "binary")?.pat()?;
-                let k = if absent { Some(can_change(&p, |x| x.log2().floor() + 1.0)) } else { a.get(1).map(|x| x.pat()).transpose()? };
+                let p = arg(a, 0, "binary")?.pat()?;
+                let k = if absent { Some(map_num(&p, |x| x.log2().floor() + 1.0)) } else { a.get(1).map(|x| x.pat()).transpose()? };
                 pf(sg::bits(&p, k))
             }))
         }
         "binaryL" | "binaryNL" => {
             let absent = n == "binaryL";
             Some(V::tuple_fn(n, move |a| {
-                let p = exists(a, 0, "binaryL")?.pat()?;
+                let p = arg(a, 0, "binaryL")?.pat()?;
                 let k = if absent {
-                    can_change(&p, |x| x.log2().floor() + 1.0)
+                    map_num(&p, |x| x.log2().floor() + 1.0)
                 } else {
                     a.get(1).map_or(Ok(Pat::pure(V::Num(16.0))), |x| x.pat())?
                 };
@@ -1811,13 +1808,13 @@ pub fn name(n: &str) -> Option<V> {
             }))
         }
         "randL" => wrap_fn(|a| {
-            Ok(Pat::new_buffer(|t| V::Num(t.f())).join_with(&exists(a, 0, "randL")?.pat()?, false, |t, n| {
+            Ok(Pat::continuous(|t| V::Num(t.f())).join_with(&arg(a, 0, "randL")?.pat()?, false, |t, n| {
                 Some(V::list(sg::rands(t.num()?, n.num()? as usize).into_iter().map(|x| V::Num(x.abs())).collect()))
             }))
         }),
         "withSeed" => wrap_fn(|a| {
-            let g = exists(a, 0, "withSeed")?.clone();
-            Ok(sg::seed_of(&exists(a, 1, "withSeed")?.pat()?, move |x| call(&g, &[V::Num(x)]).ok().and_then(|v| v.num()).unwrap_or(0.0)))
+            let g = arg(a, 0, "withSeed")?.clone();
+            Ok(sg::with_seed(&arg(a, 1, "withSeed")?.pat()?, move |x| call(&g, &[V::Num(x)]).ok().and_then(|v| v.num()).unwrap_or(0.0)))
         }),
         "choose" | "chooseOut" => wrap_fn(|a| Ok(sg::choose(&sg::rand(), a.iter().map(|x| x.pat()).collect::<R<_>>()?, Join::Outer))),
         "chooseIn" => wrap_fn(|a| Ok(sg::choose(&sg::rand(), a.iter().map(|x| x.pat()).collect::<R<_>>()?, Join::Inside))),
@@ -1826,26 +1823,26 @@ pub fn name(n: &str) -> Option<V> {
         }
         "chooseWith" => wrap_fn(|a| {
             Ok(sg::choose(
-                &exists(a, 0, "chooseWith")?.pat()?,
-                list_of(exists(a, 1, "chooseWith")?)?.iter().map(|x| x.pat()).collect::<R<_>>()?,
+                &arg(a, 0, "chooseWith")?.pat()?,
+                list_of(arg(a, 1, "chooseWith")?)?.iter().map(|x| x.pat()).collect::<R<_>>()?,
                 Join::Outer,
             ))
         }),
         "chooseInWith" => wrap_fn(|a| {
             Ok(sg::choose(
-                &exists(a, 0, "chooseInWith")?.pat()?,
-                list_of(exists(a, 1, "chooseInWith")?)?.iter().map(|x| x.pat()).collect::<R<_>>()?,
+                &arg(a, 0, "chooseInWith")?.pat()?,
+                list_of(arg(a, 1, "chooseInWith")?)?.iter().map(|x| x.pat()).collect::<R<_>>()?,
                 Join::Inside,
             ))
         }),
         "wchoose" => wrap_fn(|a| weighted_pick(&sg::rand(), a, Join::Outer)),
         "wchooseCycles" | "wrandcat" => wrap_fn(|a| weighted_pick(&sg::rand().segment(ONE), a, Join::Inside)),
         "squeeze" => wrap_fn(|a| {
-            let v = list_of(exists(a, 1, "squeeze")?)?.iter().map(|x| x.pat()).collect::<R<Vec<_>>>()?;
+            let v = list_of(arg(a, 1, "squeeze")?)?.iter().map(|x| x.pat()).collect::<R<Vec<_>>>()?;
             if v.is_empty() {
                 return Ok(Pat::silence());
             }
-            Ok(exists(a, 0, "squeeze")?
+            Ok(arg(a, 0, "squeeze")?
                 .pat()?
                 .squeeze_join(move |i| v[(i.num().unwrap_or(0.0) + 0.5).floor().rem_euclid(v.len() as f64) as usize].clone()))
         }),
@@ -1855,11 +1852,11 @@ pub fn name(n: &str) -> Option<V> {
         }),
         // tempo and settings
         "setcps" | "setCps" => f(|a| {
-            CPS.set(single_num(exists(a, 0, "setcps")?)?);
+            CPS.set(single_num(arg(a, 0, "setcps")?)?);
             pf(Pat::silence())
         }),
         "setcpm" | "setCpm" => f(|a| {
-            CPS.set(single_num(exists(a, 0, "setcpm")?)? / 60.0);
+            CPS.set(single_num(arg(a, 0, "setcpm")?)? / 60.0);
             pf(Pat::silence())
         }),
         "samples" => f(|a| samples(a, 0)),
@@ -1871,13 +1868,13 @@ pub fn name(n: &str) -> Option<V> {
             }
         }),
         "soundAlias" => f(|a| {
-            let (x, y) = (exists(a, 0, "soundAlias")?.text(), exists(a, 1, "soundAlias")?.text());
+            let (x, y) = (arg(a, 0, "soundAlias")?.text(), arg(a, 1, "soundAlias")?.text());
             ALIASES.with_borrow_mut(|b| b.push((y.to_lowercase(), x.to_lowercase())));
             Ok(V::Undef)
         }),
         "aliasBank" => f(|a| {
             let mut v = vec![];
-            let o = match (exists(a, 0, "aliasBank")?, a.get(1)) {
+            let o = match (arg(a, 0, "aliasBank")?, a.get(1)) {
                 (V::Obj(o), _) => o.clone(),
                 (V::Str(s), Some(b)) => Rc::new([(s.as_ref(), b.clone())].into_iter().collect()),
                 (V::Str(u), None) => {
@@ -1896,16 +1893,16 @@ pub fn name(n: &str) -> Option<V> {
             Ok(V::Undef)
         }),
         "setGainCurve" => f(|a| {
-            GAIN_CURVE.set(Some(exists(a, 0, "setGainCurve")?.clone()));
+            GAIN_CURVE.set(Some(arg(a, 0, "setGainCurve")?.clone()));
             Ok(V::Undef)
         }),
         "setDefaultValue" | "setDefault" => f(|a| {
-            let k = controls::canonical(&exists(a, 0, "setDefaultValue")?.text());
+            let k = controls::canonical(&arg(a, 0, "setDefaultValue")?.text());
             DEFAULTS.with_borrow_mut(|o| o.insert(k, a.get(1).cloned().unwrap_or(V::Undef)));
             Ok(V::Undef)
         }),
         "setDefaultValues" => f(|a| {
-            if let V::Obj(o) = exists(a, 0, "setDefaultValues")? {
+            if let V::Obj(o) = arg(a, 0, "setDefaultValues")? {
                 DEFAULTS.with_borrow_mut(|k| {
                     for (n, v) in o.iter() {
                         k.insert(controls::canonical(n), v.clone())
@@ -1926,7 +1923,7 @@ pub fn name(n: &str) -> Option<V> {
             Ok(V::Undef)
         }),
         "setDefaultJoin" => f(|a| {
-            let k = exists(a, 0, "setDefaultJoin")?.text().to_lowercase();
+            let k = arg(a, 0, "setDefaultJoin")?.text().to_lowercase();
             if JOIN_MODES.contains(&k.as_str()) {
                 JOIN_MODE.set(k)
             }
@@ -1948,12 +1945,12 @@ pub fn name(n: &str) -> Option<V> {
         | "setTheme"
         | "setFontSize" => f(|_| Ok(V::Undef)),
         "all" => f(|a| {
-            let g = exists(a, 0, "all")?.clone();
+            let g = arg(a, 0, "all")?.clone();
             PLAYING.with_borrow_mut(|n| n.all.push(g));
             pf(Pat::silence())
         }),
         "each" => f(|a| {
-            let g = exists(a, 0, "each")?.clone();
+            let g = arg(a, 0, "each")?.clone();
             PLAYING.with_borrow_mut(|n| n.each = Some(g));
             pf(Pat::silence())
         }),
@@ -1962,7 +1959,7 @@ pub fn name(n: &str) -> Option<V> {
             pf(Pat::silence())
         }),
         "register" => f(|a| {
-            let g = exists(a, 1, "register")?.clone();
+            let g = arg(a, 1, "register")?.clone();
             let params = if let V::Builder1(n, _) = &g { n.strip_prefix("=>").and_then(|x| x.parse().ok()) } else { None }
                 .filter(|x| *x > 0)
                 .ok_or("register needs a function that takes the pattern as its last argument")?;
@@ -1979,13 +1976,13 @@ pub fn name(n: &str) -> Option<V> {
             }
         }),
         "createParam" | "registerControl" => {
-            let object = n == "registerControl";
+            let as_object = n == "registerControl";
             Some(V::tuple_fn(n, move |a| {
-                let ks: Vec<String> = list_of(exists(a, 0, "createParam")?)?.iter().map(|x| x.text()).collect();
+                let ks: Vec<String> = list_of(arg(a, 0, "createParam")?)?.iter().map(|x| x.text()).collect();
                 let b: Vec<String> = a[1..].iter().map(|x| x.text()).collect();
                 let k0 = ks[0].clone();
-                controls::append_to(ks, b.clone());
-                Ok(if object {
+                controls::add_control(ks, b.clone());
+                Ok(if as_object {
                     V::Obj(Rc::new([k0].into_iter().chain(b).map(|n| (n.clone(), name(&n).unwrap())).collect()))
                 } else {
                     name(&k0).unwrap()
@@ -1996,7 +1993,7 @@ pub fn name(n: &str) -> Option<V> {
             Ok(V::Obj(Rc::new(
                 a.iter()
                     .map(|n| {
-                        controls::append_to(vec![n.text()], vec![]);
+                        controls::add_control(vec![n.text()], vec![]);
                         (n.text(), name(&n.text()).unwrap())
                     })
                     .collect(),
@@ -2004,36 +2001,36 @@ pub fn name(n: &str) -> Option<V> {
         }),
         "addVoicings" => f(|a| {
             scales::add_voicings(
-                &exists(a, 0, "addVoicings")?.text(),
-                exists(a, 1, "addVoicings")?,
+                &arg(a, 0, "addVoicings")?.text(),
+                arg(a, 1, "addVoicings")?,
                 Some(a.get(2).unwrap_or(&V::list(vec![V::str("F3"), V::str("A4")]))),
             );
             Ok(V::Undef)
         }),
         "registerVoicings" => f(|a| {
             scales::add_voicings(
-                &exists(a, 0, "registerVoicings")?.text(),
-                exists(a, 1, "registerVoicings")?,
+                &arg(a, 0, "registerVoicings")?.text(),
+                arg(a, 1, "registerVoicings")?,
                 if let Some(V::Obj(o)) = a.get(2) { o.get("range") } else { None },
             );
             Ok(V::Undef)
         }),
         "setDefaultVoicings" => f(|a| {
-            scales::default_voicings(&exists(a, 0, "setDefaultVoicings")?.text());
+            scales::default_voicings(&arg(a, 0, "setDefaultVoicings")?.text());
             Ok(V::Undef)
         }),
         "setVoicingRange" => f(|a| {
-            scales::voicing_range(&exists(a, 0, "setVoicingRange")?.text(), exists(a, 1, "setVoicingRange")?);
+            scales::voicing_range(&arg(a, 0, "setVoicingRange")?.text(), arg(a, 1, "setVoicingRange")?);
             Ok(V::Undef)
         }),
         "noteToMidi" => f(|a| {
-            let s = exists(a, 0, "noteToMidi")?.text();
+            let s = arg(a, 0, "noteToMidi")?.text();
             Ok(V::Num(note_num(&s).ok_or(format!("{s} is not a note name"))?))
         }),
-        "midiToFreq" => f(|a| Ok(V::Num(2f64.powf((single_num(exists(a, 0, "midiToFreq")?)? - 69.0) / 12.0) * 440.0))),
-        "freqToMidi" => f(|a| Ok(V::Num(12.0 * (single_num(exists(a, 0, "freqToMidi")?)? / 440.0).log2() + 69.0))),
-        "midi2note" => f(|a| Ok(V::str(&scales::midi2note(single_num(exists(a, 0, "midi2note")?)?, false)))),
-        "Fraction" => f(|a| Ok(V::Num(frac(exists(a, 0, "Fraction")?)?.f()))),
+        "midiToFreq" => f(|a| Ok(V::Num(2f64.powf((single_num(arg(a, 0, "midiToFreq")?)? - 69.0) / 12.0) * 440.0))),
+        "freqToMidi" => f(|a| Ok(V::Num(12.0 * (single_num(arg(a, 0, "freqToMidi")?)? / 440.0).log2() + 69.0))),
+        "midi2note" => f(|a| Ok(V::str(&scales::midi2note(single_num(arg(a, 0, "midi2note")?)?, false)))),
+        "Fraction" => f(|a| Ok(V::Num(frac(arg(a, 0, "Fraction")?)?.f()))),
         "id" => f(|a| Ok(a.first().cloned().unwrap_or(V::Undef))),
         "log" | "logger" => f(|a| Ok(a.first().cloned().unwrap_or(V::Undef))),
         "getSampleRate" => f(|_| Ok(V::Num(crate::dsp::SR as f64))),
@@ -2052,11 +2049,11 @@ fn single_num(v: &V) -> R<f64> {
     v.num().filter(|x| x.is_finite()).ok_or(format!("expected a number but got {}", v.text()))
 }
 fn stack_mode(n: &str, v: Vec<Pat>) -> R<Pat> {
-    let k = v.iter().filter_map(|p| p.to_num).max();
+    let k = v.iter().filter_map(|p| p.steps).max();
     Ok(match n {
-        "left" => align_steps(v, 0),
-        "right" => align_steps(v, 1),
-        "centre" => align_steps(v, 2),
+        "left" => stack_aligned(v, 0),
+        "right" => stack_aligned(v, 1),
+        "centre" => stack_aligned(v, 2),
         "expand" => Pat::stack_all(v),
         "repeat" => Pat::polymeter(v).pace(k.unwrap_or(ONE)).with_steps(k),
         _ => return Err(format!("stackBy has no mode named {n}")),
@@ -2068,7 +2065,7 @@ fn jsno(n: &str) -> Option<V> {
         (n.to_string(), V::tuple_fn(n, move |a| Ok(V::Num(f(a.first().and_then(|x| x.num()).unwrap_or(f64::NAN))))))
     };
     let g = |n: &str, f: fn(&[V]) -> R<V>| (n.to_string(), V::tuple_fn(n, f));
-    let object = |v: Vec<(String, V)>| Some(V::Obj(Rc::new(v.into_iter().collect())));
+    let as_object = |v: Vec<(String, V)>| Some(V::Obj(Rc::new(v.into_iter().collect())));
     fn first_num(s: &str, f: bool) -> f64 {
         let s = s.trim();
         let mut n = 0;
@@ -2084,7 +2081,7 @@ fn jsno(n: &str) -> Option<V> {
         s[..n].parse().unwrap_or(f64::NAN)
     }
     match n {
-        "Math" => object(vec![
+        "Math" => as_object(vec![
             m("floor", f64::floor),
             m("ceil", f64::ceil),
             m("round", |x| (x + 0.5).floor()),
@@ -2112,34 +2109,35 @@ fn jsno(n: &str) -> Option<V> {
             ("LN2".into(), V::Num(2f64.ln())),
             g("max", |a| Ok(V::Num(a.iter().map(|x| x.num().unwrap_or(f64::NAN)).fold(f64::NEG_INFINITY, f64::max)))),
             g("min", |a| Ok(V::Num(a.iter().map(|x| x.num().unwrap_or(f64::NAN)).fold(f64::INFINITY, f64::min)))),
-            g("pow", |a| Ok(V::Num(exists(a, 0, "pow")?.num().unwrap_or(f64::NAN).powf(exists(a, 1, "pow")?.num().unwrap_or(f64::NAN))))),
-            g("atan2", |a| {
-                Ok(V::Num(exists(a, 0, "atan2")?.num().unwrap_or(f64::NAN).atan2(exists(a, 1, "atan2")?.num().unwrap_or(f64::NAN))))
-            }),
+            g("pow", |a| Ok(V::Num(arg(a, 0, "pow")?.num().unwrap_or(f64::NAN).powf(arg(a, 1, "pow")?.num().unwrap_or(f64::NAN))))),
+            g("atan2", |a| Ok(V::Num(arg(a, 0, "atan2")?.num().unwrap_or(f64::NAN).atan2(arg(a, 1, "atan2")?.num().unwrap_or(f64::NAN))))),
             g("hypot", |a| Ok(V::Num(a.iter().filter_map(|x| x.num()).map(|x| x * x).sum::<f64>().sqrt()))),
             g("random", |_| Ok(V::Num(crate::interp::rng_next()))),
         ]),
-        "Number" => object(vec![
+        "Number" => as_object(vec![
             g("()", |a| Ok(V::Num(a.first().map_or(0.0, |x| x.num().unwrap_or(f64::NAN))))),
             g("isInteger", |a| Ok(V::Bool(matches!(a.first(), Some(V::Num(x)) if x.fract() == 0.0)))),
             g("isFinite", |a| Ok(V::Bool(matches!(a.first(), Some(V::Num(x)) if x.is_finite())))),
             g("isNaN", |a| Ok(V::Bool(matches!(a.first(), Some(V::Num(x)) if x.is_nan())))),
-            g("parseFloat", |a| Ok(V::Num(first_num(&exists(a, 0, "parseFloat")?.text(), true)))),
-            g("parseInt", |a| Ok(V::Num(first_num(&exists(a, 0, "parseInt")?.text(), false)))),
+            g("parseFloat", |a| Ok(V::Num(first_num(&arg(a, 0, "parseFloat")?.text(), true)))),
+            g("parseInt", |a| Ok(V::Num(first_num(&arg(a, 0, "parseInt")?.text(), false)))),
             ("EPSILON".into(), V::Num(f64::EPSILON)),
             ("MAX_SAFE_INTEGER".into(), V::Num(9007199254740991.0)),
         ]),
-        "String" => object(vec![
+        "String" => as_object(vec![
             g("()", |a| Ok(V::str(&a.first().map_or(String::new(), |x| x.text())))),
             g("fromCharCode", |a| Ok(V::str(&a.iter().filter_map(|x| char::from_u32(x.num()? as u32)).collect::<String>()))),
         ]),
         "Boolean" => Some(V::tuple_fn(n, |a| Ok(V::Bool(a.first().is_some_and(|x| x.truthy()))))),
-        "console" => {
-            object(vec![g("log", |_| Ok(V::Undef)), g("warn", |_| Ok(V::Undef)), g("error", |_| Ok(V::Undef)), g("info", |_| Ok(V::Undef))])
-        }
-        "parseFloat" => Some(V::tuple_fn(n, |a| Ok(V::Num(first_num(&exists(a, 0, "parseFloat")?.text(), true))))),
+        "console" => as_object(vec![
+            g("log", |_| Ok(V::Undef)),
+            g("warn", |_| Ok(V::Undef)),
+            g("error", |_| Ok(V::Undef)),
+            g("info", |_| Ok(V::Undef)),
+        ]),
+        "parseFloat" => Some(V::tuple_fn(n, |a| Ok(V::Num(first_num(&arg(a, 0, "parseFloat")?.text(), true))))),
         "parseInt" => Some(V::tuple_fn(n, |a| {
-            Ok(V::Num(match (exists(a, 0, "parseInt")?.text(), a.get(1).and_then(|x| x.num())) {
+            Ok(V::Num(match (arg(a, 0, "parseInt")?.text(), a.get(1).and_then(|x| x.num())) {
                 (s, Some(k)) if k != 10.0 && (2.0..=36.0).contains(&k) => {
                     i64::from_str_radix(s.trim(), k as u32).map_or(f64::NAN, |x| x as f64)
                 }
@@ -2151,23 +2149,26 @@ fn jsno(n: &str) -> Option<V> {
     }
 }
 /// What can be taken without parentheses: .add.out(…) and .p1
-pub fn inner(p: &Pat, n: &str) -> Option<V> {
-    let start_index = n.strip_prefix(['p', 'd']).filter(|x| x.len() == 1 && ("1"..="9").contains(x));
-    if start_index.is_some() {
-        return play_name(n, &V::Pat(p.clone())).ok();
+pub fn property(p: &Pat, n: &str) -> Option<V> {
+    let numbered = n.strip_prefix(['p', 'd']).filter(|x| x.len() == 1 && ("1"..="9").contains(x));
+    if numbered.is_some() {
+        return add_named(n, &V::Pat(p.clone())).ok();
     }
     if n == "firstCycleValues" {
         return Some(V::list(p.query(ZERO, ONE).into_iter().map(|h| h.v).collect()));
     }
     if n == "_steps" {
-        return Some(p.to_num.map_or(V::Undef, |k| V::Num(k.f())));
+        return Some(p.steps.map_or(V::Undef, |k| V::Num(k.f())));
     }
     if n == "hasSteps" {
-        return Some(V::Bool(p.to_num.is_some()));
+        return Some(V::Bool(p.steps.is_some()));
     }
     if !ARITH.contains(&n) {
         let (p, n) = (V::Pat(p.clone()), n.to_string());
-        return search(&n).map(|_| ()).or_else(|| table(&n).map(|_| ())).map(|_| V::tuple_fn(&n.clone(), move |a| method(&p, &n, a)));
+        return find_control(&n)
+            .map(|_| ())
+            .or_else(|| spec_of(&n).map(|_| ()))
+            .map(|_| V::tuple_fn(&n.clone(), move |a| method(&p, &n, a)));
     }
     let mut o = Obj::new();
     let g = |how: &'static str| {
@@ -2182,7 +2183,7 @@ pub fn inner(p: &Pat, n: &str) -> Option<V> {
     Some(V::Obj(Rc::new(o)))
 }
 /// Patterns written with $: or name:. An underscore before or after the name mutes it
-pub fn play_name(n: &str, v: &V) -> R<V> {
+pub fn add_named(n: &str, v: &V) -> R<V> {
     let p = v.pat()?;
     if n.starts_with('_') || n.ends_with('_') {
         return pf(Pat::silence());
@@ -2201,10 +2202,10 @@ pub fn play_name(n: &str, v: &V) -> R<V> {
     pf(p)
 }
 /// At the end, makes one song of them. If any name starts with S, only those play
-pub fn close(finish_at: V) -> R<Option<Pat>> {
+pub fn final_pattern(last: V) -> R<Option<Pat>> {
     let k = PLAYING.take();
     let p = if k.v.is_empty() {
-        let p = if let V::Pat(p) = finish_at { Some(p) } else { None };
+        let p = if let V::Pat(p) = last { Some(p) } else { None };
         match (&k.each, p) {
             (Some(f), Some(p)) => Some(call(f, &[V::Pat(p)])?.pat()?),
             (_, p) => p,
@@ -2232,7 +2233,7 @@ pub fn is_user_fn(n: &str) -> bool {
     USER_FNS.with_borrow(|j| j.contains_key(n))
 }
 /// Merges fragments of a recording back into one, across n
-fn connect(p: &Pat) -> Pat {
+fn join_fragments(p: &Pat) -> Pat {
     p.haps(|h| {
         let mut h: Vec<Hap> = h.into_iter().filter(|h| h.whole.is_some()).collect();
         let mut o = vec![];
@@ -2348,16 +2349,16 @@ pub fn method(x: &V, n: &str, a: &[V]) -> R<V> {
                     | "valueOf"
             ) =>
         {
-            let (a, y) = (Frac::from_val(*v), a.first().and_then(to_num).unwrap_or(0.0));
-            let b = Frac::from_val(y);
+            let (a, y) = (Frac::from_f64(*v), a.first().and_then(number).unwrap_or(0.0));
+            let b = Frac::from_f64(y);
             let f = |x: Frac| Ok(V::Num(x.f()));
             return match n {
                 "add" => f(a + b),
                 "sub" => f(a - b),
                 "mul" => f(a * b),
                 "div" => f(a / b),
-                "floor" | "sam" => f(a.floor_time()),
-                "cyclePos" => f(a.rest_of()),
+                "floor" | "sam" => f(a.floor()),
+                "cyclePos" => f(a.fract()),
                 "min" => f(a.min(b)),
                 "max" => f(a.max(b)),
                 "eq" => Ok(V::Bool(a == b)),
@@ -2407,34 +2408,34 @@ pub fn method(x: &V, n: &str, a: &[V]) -> R<V> {
         V::Pat(_) | V::Str(_) => {}
         V::Obj(o) => {
             return Ok(match n {
-                "hasOwnProperty" => V::Bool(o.contains_key(&exists(a, 0, n)?.text())),
+                "hasOwnProperty" => V::Bool(o.contains_key(&arg(a, 0, n)?.text())),
                 _ => return missing(),
             });
         }
         _ => return missing(),
     }
     let p = x.pat()?;
-    if let Some(ks) = search(n) {
+    if let Some(ks) = find_control(n) {
         return pf(each_control(ks, &p, a.first())?);
     }
-    if let Some(h) = table(n) {
+    if let Some(h) = spec_of(n) {
         return pf(call_method(n, &h, a, &p)?);
     }
     if let Some(m) = n.strip_prefix('_') {
-        if let Some(h) = table(m)
+        if let Some(h) = spec_of(m)
             && h.params == a.len() + 1
             && !a.is_empty()
         {
             let r = if let Some(f) = &h.f { call(f, &[a, &[V::Pat(p.clone())]].concat())?.pat()? } else { apply_method(m, a, &p)? };
-            return pf(if h.with_steps { r.with_steps(p.to_num) } else { r });
+            return pf(if h.with_steps { r.with_steps(p.steps) } else { r });
         }
         if ARITH.contains(&m) {
-            let (m, b) = (m.to_string(), exists(a, 0, n)?.clone());
-            return pf(p.map(move |v| arith(&m, &v, &b)));
+            let (m, b) = (m.to_string(), arg(a, 0, n)?.clone());
+            return pf(p.map(move |v| calc(&m, &v, &b)));
         }
     }
     if SHAPES.contains(&n) {
-        return pf(distortion(n, exists(a, 0, n)?, Some(&p))?);
+        return pf(distortion(n, arg(a, 0, n)?, Some(&p))?);
     }
     if MOD_KINDS.contains(&n) {
         return pf(add_mod(&p, n, a)?);
@@ -2443,7 +2444,7 @@ pub fn method(x: &V, n: &str, a: &[V]) -> R<V> {
         return pf(p);
     }
     let join_with = |k: &str, how: &str| -> R<V> { pf(combine(&p, k, how, &Pat::sequence(pats(a)?))) };
-    let f = || exists(a, 0, n).cloned();
+    let f = || arg(a, 0, n).cloned();
     let (kf, js_obj) = (n.strip_suffix("Bind").or((n == "bind").then_some("")), n.strip_suffix("Join").or((n == "join").then_some("")));
     if let Some(t) = kf.or(js_obj) {
         let g: Box<dyn Fn(&V) -> Pat> = if kf.is_some() {
@@ -2454,17 +2455,17 @@ pub fn method(x: &V, n: &str, a: &[V]) -> R<V> {
         };
         return pf(match t {
             "" => p.bind_join(Join::Mix, g),
-            "inner" => p.unwrap_pat(g),
+            "inner" => p.inner_join(g),
             "outer" => p.bind_join(Join::Outer, g),
             "squeeze" => p.squeeze_join(g),
-            "reset" | "trig" => p.write_back(false, g),
-            "restart" | "trigzero" => p.write_back(true, g),
+            "reset" | "trig" => p.restart_join(false, g),
+            "restart" | "trigzero" => p.restart_join(true, g),
             "step" => p.step_join(g),
             "poly" => {
-                let k = p.to_num;
+                let k = p.steps;
                 p.bind_join(Join::Outer, move |v| {
                     let x = g(v);
-                    match (k, x.to_num) {
+                    match (k, x.steps) {
                         (Some(k), Some(n)) if n != ZERO => x.fast(k / n),
                         _ => x,
                     }
@@ -2502,16 +2503,16 @@ pub fn method(x: &V, n: &str, a: &[V]) -> R<V> {
         "partials" | "phases" => {
             let k = n.to_string();
             p.join_with(&sequence_pat(&f()?)?, false, move |v, l| {
-                let o = object(v, &k)?;
+                let o = as_object(v, &k)?;
                 let mut o = (*o).clone();
                 o.insert(k.as_str(), l.clone());
                 Some(V::Obj(Rc::new(o)))
             })
         }
         "modulate" => add_mod(&p, &f()?.text(), &a[1..])?,
-        "xfade" => xfade(&p, &f()?.pat()?, &exists(a, 1, n)?.pat()?),
+        "xfade" => xfade(&p, &f()?.pat()?, &arg(a, 1, n)?.pat()?),
         "choose" => sg::choose(&p, a.iter().map(|x| x.pat()).collect::<R<_>>()?, Join::Outer),
-        "choose2" => sg::choose(&can_change(&p, |x| (x + 1.0) / 2.0), a.iter().map(|x| x.pat()).collect::<R<_>>()?, Join::Outer),
+        "choose2" => sg::choose(&map_num(&p, |x| (x + 1.0) / 2.0), a.iter().map(|x| x.pat()).collect::<R<_>>()?, Join::Outer),
         "fmap" | "withValue" => {
             let f = f()?;
             p.map(move |v| {
@@ -2536,22 +2537,22 @@ pub fn method(x: &V, n: &str, a: &[V]) -> R<V> {
             }
         }
         "filterValues" | "filterHaps" => {
-            let (f, value_of) = (f()?, n == "filterValues");
-            let k = p.to_num;
+            let (f, by_value) = (f()?, n == "filterValues");
+            let k = p.steps;
             p.keep(move |h| {
-                call(&f, &[if value_of { h.v.clone() } else { hap_v(h) }])
+                call(&f, &[if by_value { h.v.clone() } else { hap_v(h) }])
                     .unwrap_or_else(|e| {
                         fail(e);
                         V::Undef
                     })
                     .truthy()
             })
-            .with_steps(if value_of { k } else { None })
+            .with_steps(if by_value { k } else { None })
         }
-        "onsetsOnly" => p.keep(|h| h.start_index()).with_steps(None),
+        "onsetsOnly" => p.keep(|h| h.has_onset()).with_steps(None),
         "discreteOnly" => p.keep(|h| h.whole.is_some()).with_steps(None),
         "removeUndefineds" => p.keep(|h| !matches!(h.v, V::Undef)),
-        "defragmentHaps" => connect(&p),
+        "defragmentHaps" => join_fragments(&p),
         "sortHapsByPart" => p.haps(|mut h| {
             h.sort_by_key(|h| (h.part, h.whole));
             h
@@ -2559,7 +2560,7 @@ pub fn method(x: &V, n: &str, a: &[V]) -> R<V> {
         "splitQueries" => p.split_cycles().with_steps(None),
         "withContext" | "setContext" | "withLoc" | "stripContext" | "withState" => p,
         "asNumber" => p.map(|v| {
-            to_num(&v).map_or_else(
+            number(&v).map_or_else(
                 || {
                     fail(format!("{} is not a number", v.text()));
                     V::Undef
@@ -2570,7 +2571,7 @@ pub fn method(x: &V, n: &str, a: &[V]) -> R<V> {
         "withQueryTime" | "withHapTime" => {
             let (f, q) = (f()?, n == "withQueryTime");
             let g = move |t: Frac| {
-                Frac::from_val(
+                Frac::from_f64(
                     call(&f, &[V::Num(t.f())]).and_then(|v| v.num().ok_or("the function did not return a time".into())).unwrap_or_else(
                         |e| {
                             fail(e);
@@ -2590,7 +2591,7 @@ pub fn method(x: &V, n: &str, a: &[V]) -> R<V> {
                         let w = h.whole.unwrap_or(h.part);
                         let v = if h.v.truthy() {
                             let r = ribbon(&p, w.0, w.1 - w.0);
-                            g.as_ref().map_or(r.clone(), |g| put(g, &r))
+                            g.as_ref().map_or(r.clone(), |g| apply(g, &r))
                         } else {
                             p.clone()
                         };
@@ -2598,7 +2599,7 @@ pub fn method(x: &V, n: &str, a: &[V]) -> R<V> {
                     })
                     .collect()
             });
-            if n == "into" { q.unwrap_pat(as_pat) } else { q }
+            if n == "into" { q.inner_join(as_pat) } else { q }
         }
         "shrinklist" | "s_taperlist" | "growlist" => {
             let mut v = tapered(&p, &f()?);
@@ -2608,7 +2609,7 @@ pub fn method(x: &V, n: &str, a: &[V]) -> R<V> {
             return Ok(V::list(v.into_iter().map(V::Pat).collect()));
         }
         "hush" | "q" | "q1" | "q2" | "q3" | "q4" | "q5" | "q6" | "q7" | "q8" | "q9" => Pat::silence(),
-        "p" => return play_name(&f()?.text(), &V::Pat(p)),
+        "p" => return add_named(&f()?.text(), &V::Pat(p)),
         "tag" => {
             let t = f()?;
             p.haps(move |h| {
@@ -2627,7 +2628,7 @@ pub fn method(x: &V, n: &str, a: &[V]) -> R<V> {
             let k = if n == "setSteps" {
                 a.first().map(frac).transpose()?
             } else {
-                match p.to_num {
+                match p.steps {
                     Some(k) => Some(frac(&call(&f()?, &[V::Num(k.f())])?)?),
                     None => None,
                 }
@@ -2635,7 +2636,7 @@ pub fn method(x: &V, n: &str, a: &[V]) -> R<V> {
             p.with_steps(k)
         }
         "queryArc" | "firstCycle" => {
-            let (s, e) = if n == "queryArc" { (frac(&f()?)?, frac(exists(a, 1, n)?)?) } else { (ZERO, ONE) };
+            let (s, e) = if n == "queryArc" { (frac(&f()?)?, frac(arg(a, 1, n)?)?) } else { (ZERO, ONE) };
             return Ok(V::list(p.query(s, e).iter().map(hap_v).collect()));
         }
         _ => return missing(),

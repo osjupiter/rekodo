@@ -80,7 +80,7 @@ fn number(f: &Rc<Func>, a: &[J]) -> Option<u64> {
     }
     Some(h.finish())
 }
-fn write_out(x: &J, o: &mut Vec<u8>) -> Option<()> {
+fn serialize(x: &J, o: &mut Vec<u8>) -> Option<()> {
     let length = |o: &mut Vec<u8>, n: usize| o.extend((n as u64).to_le_bytes());
     match x {
         J::Undef => o.push(0),
@@ -100,7 +100,7 @@ fn write_out(x: &J, o: &mut Vec<u8>) -> Option<()> {
             o.push(5);
             length(o, a.len());
             for x in a.iter() {
-                write_out(x, o)?
+                serialize(x, o)?
             }
         }
         J::TypedArray(t) => {
@@ -115,18 +115,18 @@ fn write_out(x: &J, o: &mut Vec<u8>) -> Option<()> {
             for (k, v) in &p.v {
                 length(o, k.len());
                 o.extend(k.bytes());
-                write_out(v, o)?
+                serialize(v, o)?
             }
         }
         J::Obj(b) if let Inner::AudioObj(m) = &b.n => {
             o.push(8);
-            m.write_out(o)?
+            m.serialize(o)?
         }
         _ => return None,
     }
     Some(())
 }
-fn read_in(b: &[u8], i: &mut usize) -> Option<J> {
+fn deserialize(b: &[u8], i: &mut usize) -> Option<J> {
     fn n(b: &[u8], i: &mut usize) -> Option<usize> {
         *i += 8;
         Some(u64::from_le_bytes(b.get(*i - 8..*i)?.try_into().ok()?) as usize)
@@ -151,7 +151,7 @@ fn read_in(b: &[u8], i: &mut usize) -> Option<J> {
         4 => J::Str(s(b, i)?),
         5 => {
             let k = n(b, i)?;
-            arr((0..k).map(|_| read_in(b, i)).collect::<Option<_>>()?)
+            arr((0..k).map(|_| deserialize(b, i)).collect::<Option<_>>()?)
         }
         6 => {
             let s = KINDS.iter().find(|x| x.1 as u8 == b[*i])?;
@@ -165,15 +165,15 @@ fn read_in(b: &[u8], i: &mut usize) -> Option<J> {
             let mut h = FnSpec::default();
             for _ in 0..k {
                 let s = s(b, i)?;
-                h.insert(s, read_in(b, i)?)
+                h.insert(s, deserialize(b, i)?)
             }
             J::Obj(Rc::new(O { p: RefCell::new(h), n: Inner::Plain }))
         }
-        8 => crate::webaudio::read_in(b, i)?,
+        8 => crate::webaudio::deserialize(b, i)?,
         _ => return None,
     })
 }
-pub fn fetch(f: &Rc<Func>, a: &[J], compute: impl FnOnce() -> R<J>) -> R<J> {
+pub fn cached_call(f: &Rc<Func>, a: &[J], compute: impl FnOnce() -> R<J>) -> R<J> {
     if f.d.is_light.get() >= 3 || fastvm::slow_mode() {
         return compute();
     }
@@ -185,7 +185,7 @@ pub fn fetch(f: &Rc<Func>, a: &[J], compute: impl FnOnce() -> R<J>) -> R<J> {
     {
         let g = |i: usize| u64::from_le_bytes(b[i..i + 8].try_into().unwrap());
         if (g(0) == 0 || g(0) == r0)
-            && let Some(v) = read_in(&b, &mut 16)
+            && let Some(v) = deserialize(&b, &mut 16)
         {
             if g(0) != 0 {
                 RNG.set(g(8))
@@ -202,7 +202,7 @@ pub fn fetch(f: &Rc<Func>, a: &[J], compute: impl FnOnce() -> R<J>) -> R<J> {
     let r1 = RNG.get();
     let (x, y) = if r0 == r1 { (0, 0) } else { (r0, r1) };
     let mut o = [x.to_le_bytes(), y.to_le_bytes()].concat();
-    if write_out(&v, &mut o).is_some() && number(f, a) == Some(k) {
+    if serialize(&v, &mut o).is_some() && number(f, a) == Some(k) {
         let _ = std::fs::create_dir_all("cache/memo");
         let t = crate::assets::temp_path(&p);
         if std::fs::write(&t, o).is_ok() {
