@@ -234,7 +234,7 @@ function draw() {
   if (working && isBusy()) {
     c.lineWidth = R * .03; c.lineCap = 'round'
     if (share !== null) { c.strokeStyle = '#ff6a4d'; circle(c, R * .98, -Math.PI / 2, -Math.PI / 2 + share * TURN); c.stroke() }
-    if (!still.matches) { const a = performance.now() / 1800 % 1 * TURN; for (let i = 0; i < 8; i++) { c.strokeStyle = '#fffaf0'; c.globalAlpha = (i + 1) / 8; circle(c, R * .98, a + i * .07, a + (i + 1) * .07); c.stroke() } c.globalAlpha = 1 }
+    if (!still.matches) { c.lineCap = 'butt'; c.strokeStyle = '#fffaf0'; const a = performance.now() / 1800 % 1 * TURN; for (let i = 0; i < 16; i++) { c.globalAlpha = (i + 1) / 16; circle(c, R * .98, a + i * .04, a + (i + 1) * .04); c.stroke() } c.globalAlpha = 1 }
     c.lineCap = 'butt'
   }
   c.rotate(NEEDLE + (still.matches ? turn : 0)); c.strokeStyle = '#fffaf0'; c.lineWidth = Math.max(2, R * .008); c.beginPath(); c.moveTo(R * .35, 0); c.lineTo(R * .99, 0); c.stroke(); c.fillStyle = '#fffaf0'; c.beginPath(); c.arc(R * .35, 0, R * .015, 0, 7); c.fill()

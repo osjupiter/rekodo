@@ -35,4 +35,4 @@ n=0; while IFS='|' read -r name saved code; do n=$((n+1)); { cat head.js; echo "
   python3 -c "
 import sys;sys.path.insert(0,'$C')
 from compare_audio import *
-a,b,c=[read(x+'/$n/1.wav') for x in 'abc'];d,e=[db(abs(x-b).max()+1e-9) for x in (a,c)];print(('pass' if d<-90 and e<-90 and rms(b)>1e-3 and $k==$saved else 'FAIL')+' lazy: $name: differs by %.0f dB, in steps by %.0f dB, $k of the sounds left out'%(d,e))" || { echo "FAIL lazy: $name"; tail -3 [abc]/$n/log; }) & done < list; wait; rm -rf "$T"
+a,b,c=[read(x+'/$n/1.wav') for x in 'abc'];d,e=[db(abs(x-b).max()+1e-9) for x in (a,c)];print(('pass' if d<-90 and e<-90 and rms(b)>1e-3 and $k==$saved else 'FAIL')+' lazy: $name: differs by %.0f dB, in steps by %.0f dB, $k of the sounds left out'%(d,e))" || { echo "FAIL lazy: $name"; tail -3 [abc]/$n/log; }) > $n.out 2>&1 & done < list; wait; cat *.out; rm -rf "$T"
