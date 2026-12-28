@@ -11,6 +11,8 @@ rekodo renders [Strudel](https://strudel.cc) scores to WAV files. When you edit 
 
 Write a score, play it, move the sliders and save the WAV, all in your browser. There is nothing to install, and nothing runs on a server: it is the same code, compiled to WebAssembly.
 
+**Looking for sounds?** [docs/samples.md](docs/samples.md) shows where to get samples, with code to paste and what the licenses allow, and the [sound index](docs/sound-index.md) lists every name that is ready to use. If you are an AI agent writing a score, read these two first.
+
 There is also a command line version ([install](#install)):
 
 ```

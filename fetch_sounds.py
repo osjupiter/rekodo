@@ -26,7 +26,7 @@ def decode(data, out):
 # name -> lines of "name kind low high base loop_start loop_end channels file" (loop points in seconds)
 index = {}
 if os.path.exists("index.txt"):
-    for l in open("index.txt"):
+    for l in filter(str.strip, open("index.txt")):
         index.setdefault(l.split()[0], []).append(l.strip())
 
 
@@ -74,4 +74,4 @@ for n in sys.argv[2:]:
             continue
         index[n] = [sample(n, get(drums["_base"] + up.quote(f)))]
     print(n, len(index.get(n, [])) or "")
-open("index.txt", "w").write("\n".join(l for v in index.values() for l in v) + "\n")
+open("index.txt", "w").write("".join(l + "\n" for v in index.values() for l in v))
