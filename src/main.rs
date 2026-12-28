@@ -6,8 +6,10 @@
 //!     rekodo song.js --notes out          write the list of notes
 mod assets;
 mod controls;
+mod decode;
 mod dsp;
 mod fastvm;
+mod fonts;
 mod functions;
 mod host;
 mod interp;
@@ -15,6 +17,7 @@ mod js;
 mod mini;
 mod mixer;
 mod modulate;
+mod mp3;
 mod params;
 mod pattern;
 mod regex;
@@ -23,6 +26,7 @@ mod score;
 mod signal;
 mod source;
 mod voice;
+mod vorbis;
 mod webaudio;
 use std::{
     collections::BTreeSet,
@@ -117,34 +121,6 @@ fn strudel(t: &str, file: &[String]) -> Result<String, String> {
     }
     Ok(o)
 }
-/// Downloads the soundfonts that are not here yet
-fn ensure_fonts(needed: BTreeSet<String>) {
-    let missing = || -> Vec<String> {
-        let t = fs::read_to_string(format!("{}/index.txt", sound_dir())).unwrap_or_default();
-        let a: BTreeSet<String> = t.lines().filter_map(|l| l.split(' ').next()).map(|x| x.to_lowercase()).collect();
-        needed.iter().filter(|x| !a.contains(x.as_str())).cloned().collect()
-    };
-    let n = missing();
-    if n.is_empty() {
-        return;
-    }
-    if host::WASM {
-        n.iter().for_each(|x| host::want(&["font", x]));
-        return;
-    }
-    eprintln!("downloading: {}", n.join(" "));
-    fs::create_dir_all("cache").unwrap();
-    fs::write("cache/gm.mjs", include_str!("../gm.mjs")).unwrap();
-    let _ = std::process::Command::new("python3")
-        .args(["-c", include_str!("../fetch_sounds.py"), sound_dir()])
-        .args(&n)
-        .stderr(std::process::Stdio::null())
-        .status();
-    let n = missing();
-    if !n.is_empty() {
-        die::<()>(format!("unknown sound: {} (add it with samples, or check the name)", n.join(" ")))
-    }
-}
 /// Runs with a large stack, so that deeply nested scores fit
 fn main() {
     if host::WASM {
@@ -157,10 +133,6 @@ fn main() {
 /// Option names from before the rename, still accepted: (new, old)
 const OLD_OPTIONS: [(&str, &str); 5] =
     [("--bars", "--nagasa"), ("--notes", "--ichiran"), ("--only", "--dake"), ("--mute", "--nuku"), ("--range", "--saki")];
-/// Where soundfonts are kept. A `sozai` folder left by an older version is used as it is
-fn sound_dir() -> &'static str {
-    if !fs::exists("sounds").unwrap_or(false) && fs::exists("sozai/index.txt").unwrap_or(false) { "sozai" } else { "sounds" }
-}
 fn run_main() {
     let t0 = Instant::now();
     let av: Vec<String> = std::env::args().skip(1).collect();
@@ -172,7 +144,10 @@ fn run_main() {
     let pos: Vec<&String> =
         av.iter().enumerate().filter(|(i, x)| !x.starts_with("--") && (*i == 0 || !av[i - 1].starts_with("--"))).map(|x| x.1).collect();
     let (src, dst) = (
-        pos.first().map_or(if !fs::exists("song.js").unwrap_or(false) && fs::exists("kyoku.js").unwrap_or(false) { "kyoku.js" } else { "song.js" }, |x| x),
+        pos.first().map_or(
+            if !fs::exists("song.js").unwrap_or(false) && fs::exists("kyoku.js").unwrap_or(false) { "kyoku.js" } else { "song.js" },
+            |x| x,
+        ),
         pos.get(1).map_or("out.wav", |x| x),
     );
     let t = fs::read_to_string(src).unwrap_or_else(|e| die(format!("{src}: {e}")));
@@ -199,17 +174,12 @@ fn run_main() {
         fs::create_dir_all("cache").unwrap();
         fs::write("cache/notes", l.iter().map(|x| params::to_line(x) + "\n").collect::<String>()).unwrap() // the page draws the record from this
     }
-    // From name to sound. For recordings of the score, the one closest in pitch is used. Soundfonts come from fetch_sounds.py, and other names are looked up among the recordings strudel.cc loads by default
+    // From name to sound. For recordings of the score, the one closest in pitch is used. Soundfonts come from fonts.rs, and other names are looked up among the recordings strudel.cc loads by default
     let source_name = |v: &params::Params| {
         let s = name(v);
         if s == "bus" || source::WAVEFORMS.contains(&s.as_str()) || s.starts_with("z_") { None } else { Some(s) }
     };
-    let on_hand: BTreeSet<String> = fs::read_to_string(format!("{}/index.txt", sound_dir()))
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| l.split(' ').next())
-        .map(|x| x.to_lowercase())
-        .collect();
+    let on_hand = fonts::on_hand();
     let variant = |v: &params::Params| (n(v, "n").unwrap_or(0.0) + 0.5).floor();
     let mut search: BTreeSet<String> = l
         .iter()
@@ -279,7 +249,7 @@ fn run_main() {
             needed.insert(s);
         }
     }
-    ensure_fonts(needed);
+    fonts::ensure(&needed).unwrap_or_else(die);
     let used: Vec<usize> = used.into_iter().collect();
     for r in par_map(&used, |_, i| assets::prepare(&lib.sound[*i].2, &lib.sound[*i].0)) {
         r.unwrap_or_else(die)
@@ -297,14 +267,14 @@ fn run_main() {
         fs::create_dir_all(&d).unwrap();
         for g in l.iter().map(|x| name(&x.2)).collect::<BTreeSet<_>>() {
             let h: Vec<_> = l.iter().filter(|x| name(&x.2) == g).cloned().collect();
-            let (o, _) = mixer::stem(sound_dir(), &h, cps, secs, &format!("cache/stem_{g}")).unwrap_or_else(die);
+            let (o, _) = mixer::stem(fonts::sound_dir(), &h, cps, secs, &format!("cache/stem_{g}")).unwrap_or_else(die);
             wav(&format!("{d}/{g}.wav"), &o, 0, o.len())
         }
         if dst == "-" {
             return eprintln!("wrote the stems to {d}");
         }
     }
-    let (o, changed) = mixer::render_song(sound_dir(), &l, cps, secs, &format!("cache/{file_name}"), window)
+    let (o, changed) = mixer::render_song(fonts::sound_dir(), &l, cps, secs, &format!("cache/{file_name}"), window)
         .and_then(|(o, k)| Ok((webaudio::run_master(o)?, k)))
         .unwrap_or_else(die);
     let t3 = t0.elapsed();

@@ -61,6 +61,11 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## Audio file readers
+
+- `src/mp3.rs` is [minimp3](https://github.com/lieff/minimp3) by lieff, rewritten in Rust. Its authors released it into the public domain under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/).
+- `src/vorbis.rs` was written from the [Vorbis I specification](https://xiph.org/vorbis/doc/Vorbis_I_spec.html) and the FLAC reader in `src/decode.rs` from [RFC 9639](https://www.rfc-editor.org/rfc/rfc9639). The way `src/vorbis.rs` hands out the codes of a codebook follows [stb_vorbis](https://github.com/nothings/stb) by Sean Barrett, which is in the public domain.
+
 ## browser_wasi_shim
 
 `playground/wasi/` is [browser_wasi_shim](https://github.com/bjorn3/browser_wasi_shim), used under the MIT license in [playground/wasi/LICENSE-MIT](playground/wasi/LICENSE-MIT).

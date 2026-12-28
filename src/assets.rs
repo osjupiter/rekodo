@@ -1,6 +1,6 @@
 //! Reads the recordings of a score. Once decoded to 48 kHz they stay in cache/decoded
-use crate::dsp::*;
 use crate::host::{self, WASM};
+use crate::{decode, dsp::*};
 use std::{fs, sync::Arc};
 #[derive(Clone)]
 pub struct Clip {
@@ -165,7 +165,7 @@ pub fn decode(b: &[u8], sr: usize) -> Result<Vec<Vec<f32>>, String> {
                 host::want(&["decode", &q, &p, &sr.to_string()]);
                 host::wait()
             }
-            ffmpeg(&p, &format!("aresample={sr},"), &q)?;
+            store(&p, sr, &q)?;
             fs::read(&q).map_err(|e| e.to_string())?
         }
     };
@@ -191,47 +191,40 @@ pub fn prepare(x: &Clip, label: &str) -> Result<(), String> {
     } else {
         x.p.clone()
     };
-    let speed = if x.frame > 0 { String::new() } else { format!("aresample={SR},") }; // wavetables are read at their own rate
+    let rate = if x.frame > 0 { 0 } else { SR }; // wavetables are read at their own rate
     if WASM {
-        host::want(&["decode", &q, p, if x.frame > 0 { "0" } else { "48000" }, label]);
+        host::want(&["decode", &q, p, &rate.to_string(), label]);
         return Ok(());
     }
-    ffmpeg(p, &speed, &q).map_err(|e| if x.p.starts_with("blob:") { format!("cannot read the recording \"{label}\"") } else { e })
+    store(p, rate, &q)
+        .map_err(|e| if x.p.starts_with("blob:") { format!("cannot read the recording \"{label}\"") } else { e.replace(p, &x.p) })
 }
-fn ffmpeg(p: &str, speed: &str, q: &str) -> Result<(), String> {
-    let o = std::process::Command::new("ffmpeg")
-        .args([
-            "-v",
-            "error",
-            "-i",
-            p,
-            "-af",
-            &format!("{speed}aformat=sample_fmts=flt:channel_layouts=mono|stereo"),
-            "-c:a",
-            "pcm_f32le",
-            "-f",
-            "wav",
-            "-",
-        ])
-        .output()
-        .map_err(|_| "ffmpeg is needed to read audio files".to_string())?;
-    if !o.status.success() || o.stdout.len() < 44 {
-        return Err(format!("cannot read audio file {p}: {}", String::from_utf8_lossy(&o.stderr).trim()));
-    }
-    let w = o.stdout;
-    let ch = w[22] as usize;
-    let a = w.windows(4).position(|x| x == b"data").unwrap() + 8;
-    let mut b = vec![ch as u8, 0, 0, 0];
-    for c in 0..ch {
-        for f in w[a..].chunks_exact(4 * ch) {
-            b.extend_from_slice(&f[c * 4..c * 4 + 4])
-        }
+/// Decodes the file p and stores it as q: the number of channels in 4 bytes, then each channel as 32-bit floats. A rate of 0 keeps the one in the file
+fn store(p: &str, rate: usize, q: &str) -> Result<(), String> {
+    let b = fs::read(p).map_err(|e| format!("cannot read audio file {p}: {e}"))?;
+    let a = decode::read(&b).map_or_else(|| ffmpeg(p), Ok)?;
+    let mut o = vec![a.ch.len() as u8, 0, 0, 0];
+    for x in &a.ch {
+        let x = if rate == 0 { x.clone() } else { decode::resample(x, a.rate, rate as u32) };
+        o.extend(x.iter().flat_map(|x| x.to_le_bytes()))
     }
     fs::create_dir_all("cache/decoded").unwrap();
     let t = temp_path(q);
-    fs::write(&t, b).unwrap();
+    fs::write(&t, o).unwrap();
     fs::rename(t, q).unwrap();
     Ok(())
+}
+/// Formats that rekodo doesn't read itself can still be read if ffmpeg happens to be here
+fn ffmpeg(p: &str) -> Result<decode::Audio, String> {
+    let o = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-i", p, "-af", "aformat=sample_fmts=flt:channel_layouts=mono|stereo", "-c:a", "pcm_f32le", "-f", "wav", "-"])
+        .output()
+        .map_err(|_| {
+            format!("cannot read audio file {p}. It is damaged, or in a format that needs ffmpeg. rekodo itself reads WAV, FLAC, MP3 and Ogg Vorbis")
+        })?;
+    decode::read(&o.stdout)
+        .filter(|_| o.status.success())
+        .ok_or_else(|| format!("cannot read audio file {p}: {}", String::from_utf8_lossy(&o.stderr).trim()))
 }
 /// Name for a file that is still being written. Safe when several runs overlap
 pub fn temp_path(q: &str) -> String {

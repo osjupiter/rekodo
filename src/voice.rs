@@ -24,7 +24,7 @@ pub struct Zone {
     pub le: f64,
     pub ch: [Arc<Vec<f32>>; 2],
 }
-/// From name to sound. Soundfonts and drums come from sound_dir/index.txt. Recordings of the score and processed sounds come from the cache under "#key@original pitch"
+/// From name to sound. Soundfonts come from sound_dir/index.txt (see fonts.rs). Recordings of the score and processed sounds come from the cache under "#key@original pitch"
 pub struct Samples(pub HashMap<String, Vec<Zone>>, pub HashMap<String, Stereo>); // the second one holds the mixes of the buses
 impl Samples {
     pub fn load(dir: &str, needed: &BTreeSet<String>) -> Self {

@@ -1,4 +1,4 @@
-//! In the browser (wasm) there is no network and no ffmpeg. rekodo writes down what it needs and stops, the page gets it, and rekodo starts again
+//! In the browser (wasm) there is no network, and the page already knows how to decode audio. rekodo writes down what it needs and stops, the page gets it, and rekodo starts again
 use std::{
     cell::RefCell,
     sync::atomic::{AtomicUsize, Ordering::Relaxed},
