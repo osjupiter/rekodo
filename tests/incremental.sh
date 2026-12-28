@@ -1,5 +1,5 @@
-# 差分だけの作り直しが、ぜんぶの作り直しと同じ音になるか:  bash sabun.sh rekodoのフォルダ
-cd $1; T=$(mktemp -d); H=target/release/rekodo; rm -rf cache/sabun_a.wav cache/sabun_b.wav
+# Does an incremental render sound the same as a full one?  bash incremental.sh REKODO_FOLDER
+cd $1; T=$(mktemp -d); R=${REKODO:-target/release/rekodo}; rm -rf cache/incremental_a.wav cache/incremental_b.wav
 cat > $T/1.js <<'K'
 setcps(.5)
 stack(
@@ -13,9 +13,9 @@ stack(
 ).fast(1)
 K
 sed 's/duckdepth(.6)/duckdepth(.9)/; s/sd ~ hh oh/sd hh ~ oh/; s/lpf(500)/lpf("<500 700>")/; s/<.3 .7>/<.3 .4>/; s/roomsize("<1 2>")/roomsize("<1 3>")/; s/c1\*2/c1 e1/; s/g4 c5/g4 b4/' $T/1.js > $T/2.js
-$H $T/1.js $T/sabun_a.wav --nagasa 8 2>&1 | tail -1; $H $T/2.js $T/sabun_a.wav --nagasa 8 2>&1 | tail -1; $H $T/2.js $T/sabun_b.wav --nagasa 8 2>&1 | tail -1
+$R $T/1.js $T/incremental_a.wav --bars 8 2>&1 | tail -1; $R $T/2.js $T/incremental_a.wav --bars 8 2>&1 | tail -1; $R $T/2.js $T/incremental_b.wav --bars 8 2>&1 | tail -1
 python3 -c "
-import sys;sys.path.insert(0,'tesuto')
-from oto_kurabe import *
-a,b=yomu('$T/sabun_a.wav'),yomu('$T/sabun_b.wav');d=db(abs(a-b).max()+1e-9);print('いちばん大きいずれ %.1f dB'%d,'合格' if d<-90 else 'だめ')"
-rm -rf cache/sabun_a.wav cache/sabun_b.wav "$T"
+import sys;sys.path.insert(0,'tests')
+from compare_audio import *
+a,b=read('$T/incremental_a.wav'),read('$T/incremental_b.wav');d=db(abs(a-b).max()+1e-9);print('largest difference %.1f dB'%d,'pass' if d<-90 else 'FAIL')"
+rm -rf cache/incremental_a.wav cache/incremental_b.wav "$T"
