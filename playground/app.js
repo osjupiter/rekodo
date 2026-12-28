@@ -39,8 +39,13 @@ function idle() {
   clearTimeout(busyTimer); busyTimer = null; share = null; const e = $('busy')
   setTimeout(() => { if (!busyTimer && !working) { e.classList.remove('on'); draw() } }, Math.max(0, busySince + 500 - performance.now()))
 }
-function showProgress({ done, total }) {
-  busy(`Rendering ${Math.floor(done / total * 100)}%`, done / total, `${done.toLocaleString('en')} of ${count(total, 'note')}`)
+// A render goes in steps, and each step reports against what was left before it. All of them count toward the same total.
+// It says 99% until the whole song is done
+let total = 0, peak = 0
+function showProgress([done, left]) {
+  total ||= left; if (!total) return
+  peak = Math.max(peak, Math.min(total, total - left + done))
+  busy(`Rendering ${Math.min(99, Math.floor(peak / total * 100))}%`, Math.min(.99, peak / total), `${peak.toLocaleString('en')} of ${count(total, 'note')}`)
 }
 
 // ----- Playback -----
@@ -74,6 +79,7 @@ function toBuffer(channels) {
   return b
 }
 // What this page keeps in memory, in bytes, for bench.html
+globalThis.renderCount = () => renders
 globalThis.memoryUse = async () => {
   const use = { audio: [...new Set([...pool, last?.buffer, playing?.buffer].filter(Boolean))].reduce((a, b) => a + b.length * 8, 0) }
   for (const [path, , size] of (await ask({ report: true })).files) { const k = path.split('/').slice(0, 2).join('/'); use[k] = (use[k] ?? 0) + size }
@@ -86,18 +92,32 @@ function toWav(b) {
   for (let i = 0, k = 44; i < n; i++, k += 6) { const x = l[i] * 8388608, y = r[i] * 8388608; o[k] = x; o[k + 1] = x >> 8; o[k + 2] = x >> 16; o[k + 3] = y; o[k + 4] = y >> 8; o[k + 5] = y >> 16 }
   return o
 }
+let running = null, renders = 0, held = false, movedAt = 0, startUp = Infinity
+const usual = { time: 0, notes: 0 }
+/** A guess, in seconds, of how long the notes that are left will take: starting up, plus the time per note.
+    A step with few notes says little, so it is averaged with a hundred usual ones */
+function restTime(log) {
+  const [, done, left] = log.match(/(\d+) rendered(?:, (\d+) left)?/).map(Number), [, score, samples, total] = log.match(/score ([\d.]+) s, samples ([\d.]+) s, .*total ([\d.]+) s/).map(Number)
+  // The score runs its slow functions only the first time
+  const work = total - Math.max(0, score + samples - .5); startUp = Math.min(startUp, work); const time = work - startUp * .8
+  usual.time += time; usual.notes += done; const k = usual.notes > 300 ? 100 : 0
+  return startUp + (time + k * usual.time / usual.notes) / Math.max(1, done + k) * (left || 0)
+}
+// While a slider is being dragged, wait for it to rest before starting the long part, which cannot be interrupted
+const calm = async () => { while (held && !again && performance.now() - movedAt < 400) await new Promise(ok => setTimeout(ok, 30)) }
 /** Renders the score. Plays it while it renders, unless `silent` */
 async function play(from = 0, silent = false) {
   ac ??= new AudioContext({ sampleRate: 48000 }); if (!waiting && !silent) ac.resume()
   if (working) { again = true; return }
-  working = true; $('play').disabled = true; busy('Reading the score')
+  working = true; $('play').disabled = true; if (share === null) busy('Reading the score'); else busy('Rendering', 0)
   const began = performance.now(), text = editor.text, score = editor.score, before = notes, seconds = () => `${((performance.now() - began) / 1000).toFixed(1)} s`
-  // Render a window just ahead of what is playing, swap it in, then widen it. A small edit is done in one go
-  let first = true, heard, failed = false; const quiet = silent && !playing
-  for (const size of quiet ? [Infinity] : [4, 12, 28, Infinity]) {
-    if (!first && size !== Infinity && size >= bars) continue
+  // Render the bars just ahead of what is playing, swap them in, then do the rest. A small edit is done in one go.
+  // Only when the rest would not be ready in time does it go in more steps, because each step costs the same again for starting up
+  let first = true, heard, failed = false; const quiet = silent && !playing; running = text; total = peak = 0
+  for (let size = quiet ? Infinity : 4; ; size *= 3) {
+    if (!first && size >= bars) size = Infinity
     const at = playing ? position() : from, bar = length && at ? Math.floor(at / length * bars) - 1 : 0, span = size + (bar ? 1 : 0); jumped = false
-    const d = await ask({ score, args: size === Infinity ? [] : ['--range', `${bar}:${span}`] })
+    const d = await ask({ score, args: size === Infinity ? [] : ['--range', `${bar}:${span}`] }); renders++
     if (d.error) { say(d.error.replace(/^song\.js: /, '').replace(/^l/, 'L'), true); failed = true; break }
     const buffer = toBuffer(d.channels), m = d.log.match(/(\d+) bars, (\d+) notes, (\d+) rendered/), old = length, p = position(), more = /\d+ left/.test(d.log)
     bars = +m[1]; length = buffer.duration - 2; const later = t => more && wrap(t - bar, bars) >= span
@@ -114,9 +134,11 @@ async function play(from = 0, silent = false) {
       say(first ? `Rendered ${count(+m[3], 'note')} of ${(+m[2]).toLocaleString('en')} in ${seconds()}` : `${before.length ? 'Updated' : 'Started playing'} after ${heard}. The whole song took ${seconds()}`)
       clearTimeout(clearGlow); clearGlow = setTimeout(() => { for (const x of notes) x.glow = false; drawRecord() }, 1600); whole = { buffer, text }; break
     }
-    first = false; if (again || jumped) break // a control or the position moved, so do that first
+    first = false; await calm(); if (again || jumped) break // a control or the position moved, so do that first
+    // An edit should not wait longer than about 5 seconds behind the one before it
+    if (restTime(d.log) < Math.min(before.length ? 5 : Infinity, .8 * (playing ? wrap((bar + span) * length / bars - position(), length) : Infinity))) size = Infinity
   }
-  working = false; $('play').disabled = false
+  working = false; running = null; $('play').disabled = false
   if (again || jumped && !complete) { again = false; return play(0, silent) }
   idle(); return !failed
 }
@@ -213,7 +235,9 @@ canvas.onclick = e => { if (pulled) return; if (!length) return play(); jump(tim
 // ----- Sliders in the score: slider(value, min, max, step) // label -----
 const SLIDER = /(?:(?:const|let)\s+([^\s=]+)\s*=\s*)?\bslider\(\s*(-?[\d.]+)\s*(?:,\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*(?:,\s*(-?[\d.]+)\s*)?)?\)(?:[ \t]*\/\/[ \t]*(.*))?/g
 let shape, replayTimer, saveTimer
-const replay = () => { clearTimeout(replayTimer); if (playing) replayTimer = setTimeout(play, 90) }
+// Nothing to do if this is what is playing, or what is being rendered right now
+const upToDate = () => working ? running === editor.text && !again : complete && last?.text === editor.text
+const replay = () => { movedAt = performance.now(); clearTimeout(replayTimer); if (playing) replayTimer = setTimeout(() => { if (!upToDate()) play() }, 90) }
 function drawControls() {
   const l = [...editor.text.matchAll(SLIDER)], k = JSON.stringify(l.map(x => [x[1], ...x.slice(3)]))
   if (k === shape) return l.forEach((x, i) => { const n = $('controls').querySelectorAll('input')[i]; if (+n.value !== +x[2]) { n.value = x[2]; n.parentNode.lastChild.value = x[2] } })
@@ -222,6 +246,7 @@ function drawControls() {
     const b = document.createElement('label'), t = document.createElement('span'), n = document.createElement('input'), o = document.createElement('output'), low = +(x[3] ?? 0), high = +(x[4] ?? 1)
     t.textContent = x[6]?.trim() || x[1] || `slider ${i + 1}`; Object.assign(n, { type: 'range', min: low, max: high, step: x[5] ?? (high - low) / 1000 }); n.value = x[2]; o.value = x[2]
     n.oninput = () => { const y = [...editor.text.matchAll(SLIDER)][i], open = y[0].indexOf('slider(') + 7, a = y.index + open + y[0].slice(open).search(/\S/), v = String(+n.value).replace(/^(-?)0\./, '$1.'); editor.replace(a, a + y[2].length, v); o.value = v; replay() }
+    n.onpointerdown = () => { held = true }; n.onpointerup = n.onpointercancel = () => { held = false }
     b.append(t, n, o); return b
   }))
 }

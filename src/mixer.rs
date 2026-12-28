@@ -282,9 +282,7 @@ pub fn render_all(sz: &Samples, h: &[Event], cps: f64, start0: usize, m: usize, 
         let bar_start = (((*bar as f64 / cps - 0.06) * SR as f64).max(0.0) as usize).max(start0);
         let mut o = [0; 3].map(Stereo::new);
         for (b, d, v) in xs.iter() {
-            if n(v, "_level").is_none_or(|x| x > 0.0) {
-                crate::host::add_progress(1)
-            }
+            crate::host::add_progress(1);
             let Some((i0, sound)) = dupes.render_note(sz, *b, *d, v, cps) else {
                 *missing.lock().unwrap().entry(s(v, "s").unwrap_or_default()).or_default() += 1;
                 continue;
@@ -335,16 +333,16 @@ pub fn render_all(sz: &Samples, h: &[Event], cps: f64, start0: usize, m: usize, 
             }
         }
     });
-    let start_sec = start0 as f64 / SR as f64;
-    // for each stretch with the same settings
+    // for each stretch with the same settings. Counted from the start of the song, so the switch lands on the same sample wherever this render starts
+    let switch = |t: f64| ((t * SR as f64) as usize).saturating_sub(start0);
     let rooms: Vec<(Vec<(f64, Params)>, u32, Stereo)> =
         rooms.into_values().map(|(e, t, g)| (e, t, g.into_inner().unwrap())).filter(|x| !x.2.l.is_empty()).collect();
     let echoes: Vec<Stereo> = echoes.into_iter().map(|g| g.into_inner().unwrap()).collect();
     let mut todo: Vec<(&Stereo, usize, usize, usize, &Params, u32)> = vec![];
     for (e, seed, g) in &rooms {
         for (j, (t, v)) in e.iter().enumerate() {
-            let a = if j == 0 { 0 } else { ((t - start_sec).max(0.0) * SR as f64) as usize };
-            let b = e.get(j + 1).map_or(m, |x| ((x.0 - start_sec).max(0.0) * SR as f64) as usize).min(m);
+            let a = if j == 0 { 0 } else { switch(*t) };
+            let b = e.get(j + 1).map_or(m, |x| switch(x.0)).min(m);
             if a < b {
                 todo.extend([0, 1].map(|c| (g, c, a, b, v, *seed)))
             }
@@ -388,7 +386,7 @@ pub fn render_all(sz: &Samples, h: &[Event], cps: f64, start0: usize, m: usize, 
         for (c, x) in [&g.l, &g.r].into_iter().enumerate() {
             let (mut u, mut o, mut j) = (vec![0f32; l + 1], vec![0f32; l], 0);
             for i in 0..l {
-                while j + 1 < e.len() && (e[j + 1].0 - start_sec) * SR as f64 <= i as f64 {
+                while j + 1 < e.len() && e[j + 1].0 * SR as f64 <= (i + start0) as f64 {
                     j += 1
                 }
                 let p = i as f64 - (e[j].1 * SR as f64).max(128.0);
@@ -474,6 +472,50 @@ fn save_mix(path: &str, o: &Stereo) -> std::io::Result<()> {
     }
     Ok(())
 }
+/// The first line of a list of notes. The old mix is only good if this is still the same
+fn mix_header(sound_dir: &str, m: usize, cps: f64, flow: Option<&Flow>) -> String {
+    format!(
+        "{:?} {m} {:?} {cps} {:?}",
+        std::fs::metadata(format!("{sound_dir}/index.txt")).and_then(|x| x.modified()).ok(),
+        std::env::current_exe().and_then(std::fs::metadata).and_then(|x| x.modified()).ok(),
+        flow.map(|q| (&q.echoes, &q.reverbs))
+    )
+}
+impl Window {
+    fn contains(&self, line: &str) -> bool {
+        let t: f64 = line.split('\t').next().and_then(|t| t.parse().ok()).unwrap_or(0.0);
+        (t - self.start).rem_euclid(self.total) < self.length
+    }
+}
+/// How many notes differ from the mix in this folder: in the bars to update first, and in the whole song
+fn count_changes(
+    sound_dir: &str,
+    h: &[Event],
+    cps: f64,
+    m: usize,
+    dir: &str,
+    flow: Option<&Flow>,
+    within: Option<Window>,
+) -> [usize; 2] {
+    let before = std::fs::read_to_string(format!("{dir}/mix.haps")).unwrap_or_default();
+    let mut ml = before.lines();
+    let same = ml.next() == Some(mix_header(sound_dir, m, cps, flow).as_str());
+    let mut counts = BTreeMap::<&str, i32>::new();
+    for l in ml.filter(|_| same) {
+        *counts.entry(l).or_default() -= 1
+    }
+    let now: Vec<String> = h.iter().map(hash_key).collect();
+    for l in &now {
+        *counts.entry(l).or_default() += 1
+    }
+    let inside = |l: &str| within.is_none_or(|w| w.contains(l));
+    let changed: Vec<&str> = counts.iter().filter(|(_, c)| **c != 0).map(|(l, _)| *l).collect();
+    // the same rule as in update_mix: after a large change everything is rendered again
+    if changed.len() >= now.len() {
+        return [now.iter().filter(|l| inside(l)).count(), now.len()];
+    }
+    [changed.iter().filter(|l| inside(l)).count(), changed.len()]
+}
 /// Renders only the difference. Keeps the previous mix (before the end of the orbit) and its list of notes, subtracts the notes that are gone and adds the new ones
 pub fn update_mix(
     sound_dir: &str,
@@ -488,12 +530,7 @@ pub fn update_mix(
     std::fs::create_dir_all(dir).unwrap();
     let (fo, fh) = (format!("{dir}/mix.f32"), format!("{dir}/mix.haps"));
     let postfix: Vec<String> = h.iter().map(hash_key).collect();
-    let header = format!(
-        "{:?} {m} {:?} {cps} {:?}",
-        std::fs::metadata(format!("{sound_dir}/index.txt")).and_then(|x| x.modified()).ok(),
-        std::env::current_exe().and_then(std::fs::metadata).and_then(|x| x.modified()).ok(),
-        flow.map(|q| (&q.echoes, &q.reverbs))
-    );
+    let header = mix_header(sound_dir, m, cps, flow);
     let stretch = |o: &mut Stereo| {
         o.l.resize(m, 0.0);
         o.r.resize(m, 0.0)
@@ -524,14 +561,9 @@ pub fn update_mix(
     }
     // changes outside the range wait, and the old notes stay for now
     let many = counts.values().filter(|c| **c != 0).count() > FEW;
-    let outer = |l: &str| {
-        let t: f64 = l.split('\t').next().and_then(|t| t.parse().ok()).unwrap_or(0.0);
-        many && target.is_some_and(|s| (t - s.start).rem_euclid(s.total) >= s.length)
-    };
+    let outer = |l: &str| many && target.is_some_and(|s| !s.contains(l));
     let left = counts.iter().filter(|(l, c)| **c != 0 && outer(l)).count();
     REMAINING.fetch_add(left, Relaxed);
-    let to_render: i32 = counts.values().filter(|c| **c > 0).sum();
-    crate::host::add_progress(postfix.len().saturating_sub(to_render as usize));
     let now: Vec<&str> = if left == 0 {
         postfix.iter().map(|x| x.as_str()).collect()
     } else {
@@ -614,7 +646,7 @@ pub fn render_song(
     cps: f64,
     secs: f64,
     dir: &str,
-    within: Option<Window>,
+    mut within: Option<Window>,
 ) -> Result<(Stereo, usize), String> {
     let mut h = h.to_vec();
     apply_cuts(&mut h, cps);
@@ -671,7 +703,7 @@ pub fn render_song(
     let m = (secs * SR as f64) as usize;
     let mut sz = Samples(Default::default(), Default::default());
     let mut counts = 0;
-    crate::host::start_progress(target.values().map(|x| x.len()).sum());
+    crate::host::start_progress();
     let mut left: Vec<String> = target.keys().rev().cloned().collect();
     loop {
         let Some(i) = left
@@ -694,14 +726,29 @@ pub fn render_song(
             extra.entry((d, is_heavy)).or_default()[!bus_list(&x.2).is_empty() as usize].push(x.clone())
         }
         let mut o = Stereo::new(m);
-        for ((d, is_heavy), [f, b]) in extra {
-            let q = d.as_ref().map(|d| &flow[d]);
-            let dir = match &d {
+        let folder = |d: &Option<String>, is_heavy: &Option<String>| {
+            let dir = match d {
                 Some(d) => format!("{dir}/out{}", d.replace('/', "_")),
                 None if k.is_empty() => dir.to_string(),
                 _ => format!("{dir}/bus{}", k.replace('/', "_")),
             };
-            let dir = is_heavy.map_or(dir.clone(), |s| format!("{dir}/heavy_{}", s.replace('/', "_")));
+            is_heavy.as_ref().map_or(dir.clone(), |s| format!("{dir}/heavy_{}", s.replace('/', "_")))
+        };
+        if crate::host::WASM || within.is_some() {
+            let mut changed = [0; 2];
+            for ((d, x), [f, b]) in &extra {
+                let n = count_changes(sound_dir, f, cps, m, &folder(d, x), d.as_ref().map(|d| &flow[d]), within);
+                changed = [changed[0] + n[0] + b.len(), changed[1] + n[1] + b.len()]
+            }
+            crate::host::add_work(changed[1]);
+            // If the change is somewhere else in the song, a run for the bars being played would be a run for nothing
+            if k.is_empty() && changed[0] == 0 && counts == 0 && REMAINING.load(Relaxed) == 0 {
+                within = None
+            }
+        }
+        for ((d, is_heavy), [f, b]) in extra {
+            let q = d.as_ref().map(|d| &flow[d]);
+            let dir = folder(&d, &is_heavy);
             let (mut x, c) = update_mix(sound_dir, &f, cps, secs, &dir, q, within);
             counts += c;
             if !b.is_empty() {

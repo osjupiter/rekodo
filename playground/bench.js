@@ -50,6 +50,17 @@ const runs = {
       }
     }
   },
+  async sliders() {
+    now('Playing'); await fresh(); const start = performance.now(), n0 = w.renderCount(); const [a, b] = await until(() => press('play'), HEARD, DONE); row('Uzu Funk from the start', `${w.renderCount() - n0} steps`, `heard ${sec(a)}, all ${sec(b)}`)
+    const bar = d.getElementById('busy'); let shares = []; new w.MutationObserver(() => { const v = bar.getAttribute('aria-valuenow'); if (v !== null && bar.classList.contains('on')) shares.push(+v) }).observe(bar, { attributes: true })
+    for (const name of ['drums', 'bass', 'koto', 'shamisen', 'shakuhachi', 'taiko and bells', 'master']) {
+      const heard = [], all = [], steps = []; let steady = true, top = 0
+      for (let k = 0; k < 3; k++) { now(`${name}, ${k + 1} of 3`); await sleep(900); shares = []; const n = w.renderCount(), [x, y] = await until(() => slide(name, .4 + k * .03), HEARD, DONE); heard.push(x); all.push(y); steps.push(w.renderCount() - n); steady &&= shares.every((s, i) => !i || s >= shares[i - 1]); top = Math.max(top, ...shares) }
+      row(name, `steps ${steps.join(', ')}`, `heard ${sec(median(heard))}, all ${sec(median(all))}, highest number shown before the end ${top}%${steady ? '' : ', WENT BACKWARDS'}`)
+    }
+    now('Dragging'); await sleep(900); let n = w.renderCount(); const [y] = await until(async () => { for (let k = 0; k < 25; k++) { slide('koto', .5 + k * .01); await sleep(40) } }, DONE); await sleep(1500); row('koto dragged for 1 s', `${w.renderCount() - n} steps`, `all ${sec(y)}`)
+    n = w.renderCount(); slide('koto', .5); slide('koto', .74); await sleep(1500); row('A slider that ends where it was', `${w.renderCount() - n} steps`, '')
+  },
   async memory() {
     const show = async (name, more = '') => { await sleep(300); const use = await w.memoryUse(), mb = x => `${(x / 1e6).toFixed(0)} MB`, total = Object.values(use).reduce((a, x) => a + x, 0); row(name, `kept ${mb(total)}${more}`, Object.entries(use).filter(x => x[1] > 5e5).map(x => `${x[0]} ${mb(x[1])}`).join(', ')) }
     const pick = async n => { const l = d.getElementById('song'); l.selectedIndex = n; l.dispatchEvent(new w.Event('change')); await sleep(500) }

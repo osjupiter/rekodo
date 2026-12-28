@@ -35,11 +35,17 @@ pub fn want_all(u: &[String]) {
     wait_if_wanted()
 }
 
-/// How many notes are finished, out of how many. Only the browser version shows this
+/// How many of the changed notes are finished, out of how many in the whole song. Only the browser version shows this
 static PROGRESS: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
-pub fn start_progress(total: usize) {
+pub fn start_progress() {
     PROGRESS[0].store(0, Relaxed);
-    PROGRESS[1].store(total, Relaxed)
+    PROGRESS[1].store(0, Relaxed)
+}
+pub fn add_work(n: usize) {
+    PROGRESS[1].fetch_add(n, Relaxed);
+    if WASM {
+        eprintln!("\x01{} {}", PROGRESS[0].load(Relaxed), PROGRESS[1].load(Relaxed))
+    }
 }
 /// The page reads lines that start with \x01 from stderr as "finished total"
 pub fn add_progress(n: usize) {

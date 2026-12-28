@@ -18,4 +18,15 @@ python3 -c "
 import sys;sys.path.insert(0,'tests')
 from compare_audio import *
 a,b=read('$T/incremental_a.wav'),read('$T/incremental_b.wav');d=db(abs(a-b).max()+1e-9);print('largest difference %.1f dB'%d,'pass' if d<-90 else 'FAIL')"
+# The same, when the bars around the playhead come first (--range) and the reverb changes along the way
+cat > $T/3.js <<'K'
+setcps(112/60/4)
+stack(note("a4 g4 ~ f4 d4 ~ c4 d4").s("sawtooth").lpf(900).release(.4).room(.4).roomsize(3), note("~ ~ ~ [a3 ~] ~ ~ ~ ~").s("triangle").room(.6).roomsize("<3 4>").delay(.4).delaytime("<.2 .3>"))
+K
+sed 's/room(.4)/room(.3)/' $T/3.js > $T/4.js; rm -rf cache/incremental_a.wav cache/incremental_b.wav
+$R $T/3.js $T/incremental_a.wav --bars 12 2>/dev/null; for r in 3:1 7:2 ''; do $R $T/4.js $T/incremental_a.wav --bars 12 ${r:+--range $r} 2>&1 | tail -1; done; $R $T/4.js $T/incremental_b.wav --bars 12 2>/dev/null
+python3 -c "
+import sys;sys.path.insert(0,'tests')
+from compare_audio import *
+a,b=read('$T/incremental_a.wav'),read('$T/incremental_b.wav');d=db(abs(a-b).max()+1e-9);print('in steps: largest difference %.1f dB'%d,'pass' if d<-90 else 'FAIL')"
 rm -rf cache/incremental_a.wav cache/incremental_b.wav "$T"

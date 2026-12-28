@@ -4,7 +4,7 @@ import { Box } from './box.js'
 let box; const waiting = new Map(); let count = 0
 const ready = WebAssembly.compileStreaming(fetch('./rekodo.wasm')).catch(async () => WebAssembly.compile(await (await fetch('./rekodo.wasm')).arrayBuffer())).then(m => {
   box = new Box(m)
-  box.onProgress = (done, total) => postMessage({ progress: { done, total } })
+  box.onProgress = (...progress) => postMessage({ progress })
 })
 // Only the page can decode audio files, so ask it and wait
 const load = (wanted, read) => new Promise((ok, fail) => {
