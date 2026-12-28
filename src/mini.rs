@@ -1,3 +1,5 @@
+// Based on Strudel, rewritten in Rust by the rekodo project in December 2026. AGPL-3.0-or-later, see NOTICE.md
+// Copyright (C) 2022 Strudel contributors - see <https://codeberg.org/uzu/strudel/src/branch/main/packages/mini/krill.pegjs>
 //! ミニ記法 "…"。書き方と読む順番はStrudelの krill.pegjs と同じ
 use crate::{
     js::{R, V, suuji},

@@ -137,6 +137,6 @@ The test script runs the same scores through Strudel's own packages and rekodo, 
 
 [AGPL-3.0-or-later](LICENSE).
 
-The synthesis code and the instrument list (`gm.mjs`) are based on [Strudel and superdough](https://codeberg.org/uzu/strudel), which use the same license. `asobiba/wasi/` is [browser_wasi_shim](https://github.com/bjorn3/browser_wasi_shim), used under the [MIT license](asobiba/wasi/LICENSE-MIT).
+rekodo is a derivative work of [Strudel](https://codeberg.org/uzu/strudel) and superdough, Copyright (C) 2022 Strudel contributors, which use the same license. It is an independent project, not affiliated with Strudel. [NOTICE.md](NOTICE.md) lists which files come from where, along with the other projects this code builds on.
 
 No third-party samples are included. rekodo downloads them from the same places Strudel does, and each has its own license, so check it before you publish a song.

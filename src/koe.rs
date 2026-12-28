@@ -1,3 +1,5 @@
+// Based on Strudel, rewritten in Rust by the rekodo project in December 2026. AGPL-3.0-or-later, see NOTICE.md
+// Copyright (C) 2022 Strudel contributors - see <https://codeberg.org/uzu/strudel/src/branch/main/packages/superdough/superdough.mjs>
 //! 1音を鳴らす。パラメータの名前と計算はStrudelの音源(superdough)と同じ意味
 use crate::{
     atai::{Atai, Ne, n, s},

@@ -1,3 +1,6 @@
+// Based on Strudel, rewritten in Rust by the rekodo project in December 2026. AGPL-3.0-or-later, see NOTICE.md
+// Copyright (C) 2022 Strudel contributors - see <https://codeberg.org/uzu/strudel/src/branch/main/packages/superdough/superdough.mjs>
+// Copyright (C) 2025 Strudel contributors - see <https://codeberg.org/uzu/strudel/src/branch/main/packages/superdough/modulators.mjs>
 //! つまみの動き。立ち上がりや減り方の線、揺れ(lfo)、env、bus で動かすもの。どれも WebAudio / superdough と同じ決まり
 use crate::{
     atai::{Atai, Ne, n},

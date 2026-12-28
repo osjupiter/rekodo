@@ -1,3 +1,6 @@
+// Based on Strudel, rewritten in Rust by the rekodo project in December 2026. AGPL-3.0-or-later, see NOTICE.md
+// Copyright (C) 2022 Strudel contributors - see <https://codeberg.org/uzu/strudel/src/branch/main/packages/tonal/tonal.mjs>
+// Copyright (C) 2022 Strudel contributors - see <https://codeberg.org/uzu/strudel/src/branch/main/packages/tonal/voicings.mjs>
 //! 音階と和音。音の名前の数え方は tonal、押さえ方は Strudel の voicing と同じ。表は onkai.txt
 use crate::{
     js::{Obj, R, V, suuji},

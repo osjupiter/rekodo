@@ -1,3 +1,5 @@
+// Based on Strudel, rewritten in Rust by the rekodo project in December 2026. AGPL-3.0-or-later, see NOTICE.md
+// Copyright (C) 2024 Strudel contributors - see <https://codeberg.org/uzu/strudel/src/branch/main/packages/core/signal.mjs>
 //! 切れ目のない波と乱数。乱数は時刻から決まるので、同じ譜面なら毎回同じ (Strudelと同じ値になる)
 use crate::{js::V, pat::*};
 use std::{cell::Cell, f64::consts::PI};

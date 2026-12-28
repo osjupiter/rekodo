@@ -1,3 +1,5 @@
+// Copied from Strudel (@strudel/soundfonts 1.4.0, gm.mjs). Only this comment was added, in December 2026.
+// Strudel: <https://codeberg.org/uzu/strudel>, AGPL-3.0-or-later. Its copyright notices are in NOTICE.md
 export default {
   gm_piano: [
     //'gm_acoustic_piano': [

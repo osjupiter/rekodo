@@ -1,3 +1,5 @@
+// Based on Strudel, rewritten in Rust by the rekodo project in December 2026. AGPL-3.0-or-later, see NOTICE.md
+// Copyright (C) 2022 Strudel contributors - see <https://codeberg.org/uzu/strudel/src/branch/main/packages/core/controls.mjs>
 //! 音のつまみの名前。Strudelの controls.mjs と同じ。「本名:2つ目:3つ目 別名 別名」の形で、a:b と書いた2つ目以降がどこへ入るかも決める
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 const HYOU: &str = "s:n:gain sound;wt wavetablePosition;wtenv;wtattack wtatt;wtdecay wtdec;wtsustain wtsus;wtrelease wtrel;wtrate;wtsync;wtdepth;wtshape;wtdc;wtskew;warp wavetableWarp;warpattack warpatt;warpdecay warpdec;warpsustain warpsus;warprelease warprel;warprate;warpdepth;warpshape;warpdc;warpskew;warpmode wavetableWarpMode;wtphaserand wavetablePhaseRand;warpenv;warpsync;\

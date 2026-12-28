@@ -23,14 +23,14 @@ textarea:focus-visible{outline-offset:-3px}
 input[type=range]{width:100%;height:32px;margin:0;accent-color:var(--shu)}#tsumami select{grid-column:2/-1;min-height:40px;padding:0 10px}
 #shirase{margin:0;padding:12px 20px;border-top:1px solid var(--sen);min-height:49px;overflow-wrap:anywhere}#shirase.ng{color:var(--shu);font-weight:700}
 .ban{display:grid;place-items:center;align-content:center;gap:14px;padding:10px 20px 24px}
-canvas{width:min(100%,calc(100dvh - 226px),760px);min-width:min(100%,280px);aspect-ratio:1;touch-action:manipulation;cursor:pointer;border-radius:50%}
+canvas{width:min(100%,calc(100dvh - 248px),760px);min-width:min(100%,280px);aspect-ratio:1;touch-action:manipulation;cursor:pointer;border-radius:50%}
 #na{display:flex;flex-wrap:wrap;gap:4px 14px;justify-content:center;margin:0;padding:0;list-style:none;font-size:14px}#na i{display:inline-block;width:12px;height:12px;border-radius:50%;margin-right:5px;vertical-align:-1px;box-shadow:0 0 0 2px #17120a}
-#gen{margin:0;font-size:14px}#gen a{color:inherit;text-underline-offset:3px}
+#gen{margin:0;font-size:14px;text-align:center}#gen a{color:inherit;text-underline-offset:3px}
 @media(max-width:760px){body{grid-template:auto auto auto/minmax(0,1fr)}.ban{order:1}.fu{order:2}textarea{min-height:60dvh}canvas{width:min(100%,56dvh)}h1{font-size:28px;flex-basis:100%}}
 </style></head><body>
 <header><h1>rekodo</h1><select id="rei" aria-label="曲をえらぶ"></select><button id="narasu" title="Ctrl + Enter">鳴らす</button><button id="tomeru" disabled>とめる</button><a id="hozon" class="b" download="rekodo.wav" hidden>WAVを保存</a></header>
 <section class="fu"><textarea id="fumen" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="譜面"></textarea><div id="tsumami"></div><p id="shirase" role="status">「鳴らす」か Ctrl + Enter で音になる</p><input id="file" type="file" accept="audio/*,.wav" hidden></section>
-<section class="ban"><canvas id="ban" role="img" aria-label="曲をレコードの溝にした絵。押した所から鳴る"></canvas><ul id="na"></ul><p id="gen"><a href="https://github.com/osjupiter/rekodo">ソースコード</a> (AGPL-3.0-or-later)</p></section>
+<section class="ban"><canvas id="ban" role="img" aria-label="曲をレコードの溝にした絵。押した所から鳴る"></canvas><ul id="na"></ul><p id="gen"><a href="https://github.com/osjupiter/rekodo">ソースコード</a> (AGPL-3.0-or-later)<br><a href="https://codeberg.org/uzu/strudel">Strudel</a> をもとにしている: Copyright (C) 2022 Strudel contributors</p></section>
 <script type="module">
 import { sorou } from './sozai.js'
 const $ = i => document.getElementById(i), IRO = ['#f0b429', '#ff6a4d', '#fffaf0', '#63c5b5', '#f59ab5', '#9ccc50', '#7fb2ff', '#d99a5b'], shiru = (t, ng) => { $('shirase').textContent = t; $('shirase').classList.toggle('ng', !!ng) }

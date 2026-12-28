@@ -1,3 +1,6 @@
+// Based on Strudel, rewritten in Rust by the rekodo project in December 2026. AGPL-3.0-or-later, see NOTICE.md
+// Copyright (C) 2022 Strudel contributors - see <https://codeberg.org/uzu/strudel/src/branch/main/packages/superdough/superdough.mjs>
+// Copyright (C) 2025 Strudel contributors - see <https://codeberg.org/uzu/strudel/src/branch/main/packages/superdough/superdoughoutput.mjs>
 //! 音の一覧(1行1音)をそのまま鳴らす。Strudelの答えと比べる用
 use crate::{
     atai::{Atai, Ne, gyou as kagi, n, s, yomu},

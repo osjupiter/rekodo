@@ -1,3 +1,6 @@
+// Based on Strudel, rewritten in Rust by the rekodo project in December 2026. AGPL-3.0-or-later, see NOTICE.md
+// Copyright (C) 2025 Strudel contributors - see <https://codeberg.org/uzu/strudel/src/branch/main/packages/core/pattern.mjs>
+// Copyright (C) 2023 Rohan Drape and strudel contributors - see <https://codeberg.org/uzu/strudel/src/branch/main/packages/core/euclid.mjs>
 //! 時間の並び(パターン)。考え方はStrudelと同じ: 「この範囲で何が鳴る?」と聞くと音を返す関数
 use crate::js::{Obj, V};
 use std::{cell::RefCell, ops::*, rc::Rc};
