@@ -2,7 +2,11 @@
 
 rekodo renders [Strudel](https://strudel.cc) scores to WAV files. When you edit a score, it reuses the previous render and only computes the notes that changed.
 
-**[Try it in your browser](https://osjupiter.github.io/rekodo/)**: the same code compiled to WebAssembly, with nothing running on a server.
+### [Open the playground](https://osjupiter.github.io/rekodo/)
+
+Write a score, play it, move the sliders and save the WAV, all in your browser. There is nothing to install, and nothing runs on a server: it is the same code, compiled to WebAssembly.
+
+There is also a command line version ([install](#install)):
 
 ```
 $ rekodo rei/uzu.js uzu.wav      # 44 bars, 94 seconds, 3302 notes
@@ -40,7 +44,9 @@ rekodo is a reimplementation in Rust, with no crate dependencies: a small JavaSc
 
 ## Install
 
-You need a recent stable [Rust](https://rustup.rs) toolchain (edition 2024).
+The [playground](https://osjupiter.github.io/rekodo/) needs no installation.
+
+For the command line version, you need a recent stable [Rust](https://rustup.rs) toolchain (edition 2024).
 
 ```
 git clone https://github.com/osjupiter/rekodo
