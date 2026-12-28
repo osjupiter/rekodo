@@ -1,7 +1,7 @@
 // Based on Strudel, rewritten in Rust by the rekodo project in December 2026. AGPL-3.0-or-later, see NOTICE.md
 // Copyright (C) 2022 Strudel contributors - see <https://codeberg.org/uzu/strudel/src/branch/main/packages/tonal/tonal.mjs>
 // Copyright (C) 2022 Strudel contributors - see <https://codeberg.org/uzu/strudel/src/branch/main/packages/tonal/voicings.mjs>
-//! 音階と和音。音の名前の数え方は tonal、押さえ方は Strudel の voicing と同じ。表は scale_steps.txt
+//! Scales and chords. Note names are counted as in tonal, and voicings work like Strudel's voicing. The table is in scales.txt
 use crate::{
     js::{Obj, R, V, parse_num},
     pattern::*,
@@ -13,14 +13,14 @@ const LETTERS: &str = "CDEFGAB";
 const WHITE_KEYS: [i32; 7] = [0, 2, 4, 5, 7, 9, 11];
 const FLAT: [&str; 12] = ["C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"];
 const SHARP: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
-/// 音の名前: 何番目の文字, #とbの数, オクターブ
+/// A note name: letter index, number of sharps or flats, octave
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NoteName {
     step: i32,
     alt: i32,
     oct: Option<i32>,
 }
-/// 音程: 5度いくつ分, オクターブいくつ分
+/// An interval: number of fifths, number of octaves
 pub type Degree = (i32, i32);
 impl NoteName {
     pub fn read_in(s: &str) -> Option<NoteName> {
@@ -59,7 +59,7 @@ impl NoteName {
     fn midi(&self) -> i32 {
         WHITE_KEYS[self.step as usize] + self.alt + 12 * (self.oct.unwrap_or(3) + 1)
     }
-    /// 音程ぶん動かす。オクターブのない音は、名前だけ動く
+    /// Transposes by an interval. A note without an octave only changes its name
     pub fn transposed(&self, d: Degree) -> NoteName {
         let f = FIFTHS[self.step as usize] + 7 * self.alt;
         let o = self.oct.unwrap_or(0) - OCTAVE_SHIFT[self.step as usize] - 4 * self.alt;
@@ -67,7 +67,7 @@ impl NoteName {
         if self.oct.is_none() { NoteName { oct: None, ..r } } else { r }
     }
 }
-/// "3M" "P5" "-2m" → 音程
+/// "3M" "P5" "-2m" to an interval
 pub fn parse_interval(s: &str) -> Option<Degree> {
     let q: String = s.chars().filter(|c| c.is_alphabetic()).collect();
     let n: i32 = s.chars().filter(|c| !c.is_alphabetic()).collect::<String>().parse().ok()?;
@@ -111,7 +111,7 @@ struct FnSpec {
 }
 thread_local! { static SPEC: RefCell<FnSpec> = RefCell::new({ let mut h = FnSpec { scale_steps: HashMap::new(), cycles_in: HashMap::new(), with_default: "ireal".into(), before: None }; let mut d = String::new();
 for l in include_str!("scales.txt").lines() { let Some((k, l)) = l.split_once(' ') else { continue }; match k { "S" => { let (n, i) = l.split_once('=').unwrap(); let i = Rc::new(i.split(' ').map(|x| parse_interval(x).unwrap()).collect::<Vec<_>>()); for n in n.split('|') { h.scale_steps.insert(n.into(), i.clone()); } } "D" => { d = l.split(' ').next().unwrap().into(); h.cycles_in.insert(d.clone(), Default::default()); } "V" => { let (n, i) = l.rsplit_once('=').unwrap(); h.cycles_in.get_mut(&d).unwrap().0.insert(n.into(), i.split('|').map(|x| x.split(' ').map(String::from).collect()).collect()); } _ => {} } } h }) }
-/// 音階の名前 → 主音, 音程の並び
+/// Scale name to tonic and intervals
 fn scale_steps(s: &str) -> R<(Option<NoteName>, Rc<Vec<Degree>>)> {
     let s = s.replace(':', " ");
     let (t, k) = match s.split_once(' ').and_then(|(a, b)| NoteName::read_in(a).map(|o| (o, b))) {
@@ -139,7 +139,7 @@ fn nearest(t: f64, v: &[i32], upper: bool) -> usize {
     }
     b.0
 }
-/// anchor つき: 基準の音にいちばん近い段から数える
+/// With an anchor: counts from the step closest to that note
 fn degree_near(step: f64, s: &str, a: f64) -> R<f64> {
     let (t, i) = scale_steps(s)?;
     let root = t.map_or(48, |t| t.midi());
@@ -301,7 +301,7 @@ pub fn transpose(k: &V, p: &Pat) -> Pat {
             .collect()
     })
 }
-/// "Bbm7/F" → 根音, 記号
+/// "Bbm7/F" to root and symbol
 fn parse_chord(s: &str) -> Option<(NoteName, String)> {
     if !s.starts_with(|c: char| ('A'..='G').contains(&c)) {
         return None;
@@ -411,7 +411,7 @@ fn read_voicings(v: &V) -> Vec<Vec<String>> {
         vec![]
     }
 }
-/// 前の版の voicings('lefthand')。直前の和音といちばん近い押さえ方を選ぶ
+/// The older voicings('lefthand'). Picks the voicing closest to the previous chord
 pub fn voicings(d: &str, v: &V) -> Pat {
     let r = (|| -> R<Pat> {
         let c = v.text();

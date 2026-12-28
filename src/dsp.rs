@@ -1,6 +1,6 @@
 // Based on Strudel, rewritten in Rust by the rekodo project in December 2026. AGPL-3.0-or-later, see NOTICE.md
 // Copyright (C) 2022 Strudel contributors - see <https://codeberg.org/uzu/strudel/src/branch/main/packages/superdough/superdough.mjs>
-//! 音の計算の部品。外部ライブラリなし
+//! Building blocks for computing audio, without external libraries
 use std::f32::consts::PI;
 use std::{
     collections::BTreeMap,
@@ -9,7 +9,7 @@ use std::{
 pub const SR: usize = 48000;
 pub const F: f32 = SR as f32;
 
-/// 左右2本の音
+/// A stereo signal
 #[derive(Clone, Default)]
 pub struct Stereo {
     pub l: Vec<f32>,
@@ -24,7 +24,7 @@ impl Stereo {
         self.l.len()
     }
 }
-/// 0が n 個。vec![0.0; n] だと、そこへ足しこむ時にページごとに2回止まり、手分けしていると2回目が全員を止める。先に0を書いておけば1回で済む
+/// n zeros. vec![0.0; n] faults twice per page when it is added to, and with several threads the second fault stops all of them. Writing the zeros first avoids that
 pub fn zero(n: usize) -> Vec<f32> {
     let mut o = Vec::with_capacity(n);
     std::hint::black_box(&mut o).resize(n, 0.0);
@@ -102,14 +102,14 @@ impl Fft {
                 im.swap(i, j)
             }
         }
-        // 長さ2と4の段は、まとめて直に書く
+        // stages 2 and 4 are written out together
         for (a, b) in re.as_chunks_mut::<4>().0.iter_mut().zip(im.as_chunks_mut::<4>().0) {
             let (p, q, r, s) = (a[0] + a[1], a[0] - a[1], a[2] + a[3], a[2] - a[3]);
             let (t, u, v, w) = (b[0] + b[1], b[0] - b[1], b[2] + b[3], b[2] - b[3]);
             *a = [p + r, q + w, p - r, q - w];
             *b = [t + v, u - s, t - v, u + s];
         }
-        // 残りは2段ずつ。メモリを往復する回数が半分になる
+        // the rest two stages at a time, which halves the trips to memory
         let mut h = 4;
         while h * 4 <= self.n {
             let (t1, t2) = (&self.tw[h - 1..2 * h - 1], &self.tw[2 * h - 1..4 * h - 1]);
@@ -143,7 +143,7 @@ impl Fft {
         }
     }
 }
-/// Strudelの room と同じ作りの響き (雑音をだんだん小さく、だんだん暗く)
+/// A reverb built like Strudel's room (noise that fades and gets darker)
 pub fn room_ir(secs: f64, fade: f64, lp: f64, dim: f64, seed_of: u32) -> [Vec<f32>; 2] {
     let (lp, dim) = (lp.min(23990.0), dim.min(23990.0));
     let mut g = Rng(seed_of | 1);
@@ -175,7 +175,7 @@ pub fn room_ir(secs: f64, fade: f64, lp: f64, dim: f64, seed_of: u32) -> [Vec<f3
     normalize_pair(&mut o);
     o
 }
-/// 響きの強さを WebAudio と同じ決まりでそろえる
+/// Sets the level of a reverb by the same rule as WebAudio
 fn normalize_pair(o: &mut [Vec<f32>; 2]) {
     let m = o[0].len();
     let p: f64 = o.iter().flatten().map(|x| (*x as f64).powi(2)).sum::<f64>() / (2 * m) as f64;
@@ -186,7 +186,7 @@ fn normalize_pair(o: &mut [Vec<f32>; 2]) {
         }
     }
 }
-/// 録音を響きの型に使う。speed が1より小さいと逆回し (Strudelの irspeed と同じ)
+/// Uses a recording as the impulse response. A speed below 1 plays it backwards (like Strudel's irspeed)
 pub fn clip_ir(c: &[std::sync::Arc<Vec<f32>>; 2], secs: f64, speed: f64, start_index: f64) -> [Vec<f32>; 2] {
     let mut o = [0, 1].map(|i| {
         let v = &c[i];
@@ -205,12 +205,12 @@ pub fn clip_ir(c: &[std::sync::Arc<Vec<f32>>; 2], secs: f64, speed: f64, start_i
     normalize_pair(&mut o);
     o
 }
-/// 同じ長さの Fft は1回だけ用意する
+/// Prepares each Fft length only once
 fn fft(n: usize) -> Arc<Fft> {
     static F: Mutex<BTreeMap<usize, Arc<Fft>>> = Mutex::new(BTreeMap::new());
     F.lock().unwrap().entry(n).or_insert_with(|| Arc::new(Fft::new(n))).clone()
 }
-/// 長い音に響きをかける (区切ってたたみ込む)。o からはみ出す分は計算しない
+/// Applies a reverb to a long signal (block convolution). What runs past o is not computed
 pub fn convolve(x: &[f32], h: &[f32], o: &mut [f32]) {
     let (x, h) = (&x[..x.len().min(o.len())], &h[..h.len().min(o.len())]);
     if h.is_empty() || x.is_empty() {
@@ -223,7 +223,7 @@ pub fn convolve(x: &[f32], h: &[f32], o: &mut [f32]) {
     hr.resize(n, 0.0);
     ff.go(&mut hr, &mut hi);
     let active: Vec<usize> = (0..x.len().div_ceil(b)).filter(|k| x[k * b..x.len().min((k + 1) * b)].iter().any(|y| *y != 0.0)).collect();
-    // 2つの区切りを、実部と虚部に入れて一度に計算する
+    // two blocks at once, one as the real part and one as the imaginary part
     for k in active.chunks(2) {
         let fetch = |k: Option<&usize>| {
             let mut v = k.map_or(vec![], |k| x[k * b..x.len().min((k + 1) * b)].to_vec());

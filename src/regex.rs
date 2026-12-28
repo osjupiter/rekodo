@@ -1,4 +1,4 @@
-//! 正規表現。譜面の文字いじりに使うぶん: . [ ] ( ) (?: ) (?= ) (?! ) | * + ? {n,m} ^ $ \d \w \s \b \1 と g i s m
+//! Regular expressions, as far as scores need them for text: . [ ] ( ) (?: ) (?= ) (?! ) | * + ? {n,m} ^ $ \d \w \s \b \1 and the flags g i s m
 use crate::js::R;
 pub type Hit = Vec<Option<(usize, usize)>>;
 enum Node {
@@ -197,7 +197,7 @@ impl Re {
         }
         Ok(Re { e, to_num: y.k + 1, g: f.contains('g'), i: f.contains('i'), s: f.contains('s'), m: f.contains('m') })
     }
-    /// ただの文字をそのまま探す
+    /// Searches for plain text
     pub fn text(s: &str) -> Re {
         Re { e: vec![s.chars().map(Node::Char).collect()], to_num: 1, g: false, i: false, s: false, m: false }
     }

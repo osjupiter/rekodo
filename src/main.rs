@@ -1,9 +1,9 @@
-//! 譜面(.js)を鳴らしてファイルにする
-//!   rekodo render_song.js 出力.wav [--dake 音の名前,…] [--nuku …] [--stem フォルダ]
-//!                                [--saki 小節:長さ]   その範囲で始まる音だけ先に作る
-//!                                [--nagasa 小節数]  書かなければ const length か arrange の長さ
-//!   rekodo render_song.js --strudel 出力.js     strudel.cc に貼れる1本にする
-//!   rekodo render_song.js --ichiran 出力        音の一覧を書き出す
+//! Renders a score (.js) to an audio file
+//!     rekodo song.js out.wav [--only NAME,…] [--mute NAME,…] [--stem DIR]
+//!                                                         [--range BAR:COUNT]  update only the notes that start in this range
+//!                                                         [--bars BARS]        otherwise const bars or the length of arrange
+//!     rekodo song.js --strudel out.js     one file to paste into strudel.cc
+//!     rekodo song.js --notes out          write the list of notes
 mod assets;
 mod controls;
 mod dsp;
@@ -42,7 +42,7 @@ pub fn par_map<T: Sync, R: Send>(v: &[T], f: impl Fn(usize, &T) -> R + Sync) -> 
     if host::WASM {
         return v.iter().enumerate().map(|(i, x)| f(i, x)).collect();
     }
-    // 全部のコアで手分け
+    // share the work between all cores
     let (i, o) = (AtomicUsize::new(0), Mutex::new((0..v.len()).map(|_| None).collect::<Vec<Option<R>>>()));
     std::thread::scope(|s| {
         for _ in 0..std::thread::available_parallelism().map_or(4, |n| n.get()) {
@@ -61,7 +61,7 @@ pub fn par_map<T: Sync, R: Send>(v: &[T], f: impl Fn(usize, &T) -> R + Sync) -> 
     });
     o.into_inner().unwrap().into_iter().map(Option::unwrap).collect()
 }
-/// ほぼ無音の計算で極端に遅くなるのを防ぐ (0に丸める)
+/// Keeps near-silent calculations from getting extremely slow (rounds them to 0)
 pub fn flush_denormals() {
     #[cfg(target_arch = "x86_64")]
     unsafe {
@@ -96,7 +96,7 @@ fn die<T>(e: String) -> T {
     eprintln!("{e}");
     std::process::exit(1)
 }
-/// Strudelに貼れる1本にする。'ファイル名' の所を中身のバイト列に置き換えるだけで、ほかは譜面のまま
+/// Makes one file to paste into Strudel. It only replaces each 'file name' with the bytes of the file, and leaves the rest of the score alone
 fn strudel(t: &str, file: &[String]) -> Result<String, String> {
     let mut o = t.to_string();
     for p in file {
@@ -117,7 +117,7 @@ fn strudel(t: &str, file: &[String]) -> Result<String, String> {
     }
     Ok(o)
 }
-/// サウンドフォントは、手元になければ取りに行く
+/// Downloads the soundfonts that are not here yet
 fn ensure_fonts(expect: BTreeSet<String>) {
     let missing = || -> Vec<String> {
         let t = fs::read_to_string(format!("{}/index.txt", sound_dir())).unwrap_or_default();
@@ -145,7 +145,7 @@ fn ensure_fonts(expect: BTreeSet<String>) {
         die::<()>(format!("unknown sound: {} (add it with samples, or check the name)", n.join(" ")))
     }
 }
-/// 深く入れ子になった譜面でも足りるように、広い場所で動かす
+/// Runs with a large stack, so that deeply nested scores fit
 fn main() {
     if host::WASM {
         return run_main();
@@ -191,12 +191,12 @@ fn run_main() {
                 x.2.insert("gain".into(), ParamVal::Num(0.0));
                 true
             }
-    }); // 抜いた音も、ほかを引っこませる役だけは残す
+    }); // a muted note still ducks the others
     if host::WASM {
         fs::create_dir_all("cache").unwrap();
-        fs::write("cache/notes", l.iter().map(|x| params::to_line(x) + "\n").collect::<String>()).unwrap() // ページの絵に使う
+        fs::write("cache/notes", l.iter().map(|x| params::to_line(x) + "\n").collect::<String>()).unwrap() // the page draws the record from this
     }
-    // 名前から音へ。譜面の録音なら、いちばん近い高さのものを選んで番号にする。サウンドフォントは by_ref.py、ほかは strudel.cc が最初から読みこんでいる録音をさがす
+    // From name to sound. For recordings of the score, the one closest in pitch is used. Soundfonts come from fetch_sounds.py, and other names are looked up among the recordings strudel.cc loads by default
     let origin = |v: &params::Params| {
         let s = name(v);
         if s == "bus" || source::WAVEFORMS.contains(&s.as_str()) || s.starts_with("z_") { None } else { Some(s) }
@@ -284,7 +284,7 @@ fn run_main() {
     host::wait_if_wanted();
     let t2 = t0.elapsed();
     let secs = nbar as f64 / cps + 2.0;
-    // --saki 8:4 なら、8小節目から4小節の間に始まる音だけ先に直す。--saki なしでもう一度動かすと、残りだけ計算する
+    // --range 8:4 updates only the notes that start in the four bars from bar 8. Running again without it renders just the rest
     let target = opt("--range").and_then(|x| {
         let (a, b) = x.split_once(':')?;
         Some(mixer::Dest { start_index: a.parse().ok()?, length: b.parse().ok()?, program: nbar as f64 })

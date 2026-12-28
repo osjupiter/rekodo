@@ -71,7 +71,7 @@ export function createEditor(area, layer, onChange) {
     get text() { return area.value },
     /** The complete score, with every byte */
     get score() { return expand(area.value) },
-    set score(text) { area.value = collapse(text); area.scrollTop = area.scrollLeft = 0; draw(); onChange() },
+    set score(text) { bytes.clear(); ids.clear(); area.value = collapse(text); area.scrollTop = area.scrollLeft = 0; draw(); onChange() },
     replace(a, z, text) { const top = area.scrollTop; area.setRangeText(text, a, z, 'preserve'); area.scrollTop = top; changed() },
     /** Adds an audio file. If the score already mentions it by name, the bytes go there */
     addAudio(fileName, uri) {

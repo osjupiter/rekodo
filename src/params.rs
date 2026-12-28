@@ -1,4 +1,4 @@
-//! 音1つぶんのつまみの値。取っておけるように、1行の文字にしたり戻したりできる
+//! The control values of one note. They convert to one line of text and back, so they can be stored
 use crate::js::V;
 use std::{collections::BTreeMap, iter::Peekable, str::Chars};
 #[derive(Clone, PartialEq, Debug)]
@@ -73,7 +73,7 @@ pub fn n(v: &Params, k: &str) -> Option<f64> {
 pub fn s(v: &Params, k: &str) -> Option<String> {
     v.get(k).filter(|x| **x != ParamVal::Undef).map(|x| x.str())
 }
-/// 1音を1行に: 頭の小節 長さ {つまみ}
+/// One note as one line: start bar, length, {controls}
 pub fn to_line(x: &(f64, f64, Params)) -> String {
     format!("{}\t{}\t{{{}}}", x.0, x.1, x.2.iter().map(|(k, v)| format!("{}:{}", text(k), v.write_out())).collect::<Vec<_>>().join(","))
 }
@@ -137,7 +137,7 @@ fn decode(c: &mut Peekable<Chars>) -> Option<ParamVal> {
         }
     })
 }
-/// 譜面の値から
+/// From a value in the score
 pub fn collect_params(o: &crate::js::Obj) -> Params {
     o.iter().filter(|x| !matches!(x.1, V::Undef)).map(|(k, v)| (k.to_string(), ParamVal::from_val(v))).collect()
 }

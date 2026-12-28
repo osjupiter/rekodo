@@ -1,5 +1,5 @@
-//! 譜面のスクリプトを動かす。変数の書きかえ、くり返し、書きかえられる配列とオブジェクト、波形の配列まで、JavaScriptと同じ答えを出す
-//! 待つもの(await)はその場で終わらせる。Math.random は毎回同じ順番の乱数、時計はいつも0。計算の重い関数の答えは cache/kei に取っておく
+//! Runs the score's script: assignment, loops, mutable arrays and objects, and typed arrays, with the same answers as JavaScript
+//! await finishes on the spot. Math.random gives the same sequence every time and the clock is always 0. Results of heavy functions are kept in cache/memo
 use crate::{
     assets, fastvm, functions,
     js::*,
@@ -14,7 +14,7 @@ use std::{
     rc::Rc,
 };
 pub type Native = Rc<dyn Fn(&[J]) -> R<J>>;
-/// JavaScriptの値。Box1 は中の関数と分けあう変数の箱、Outer はまだ探していない外の名前
+/// A JavaScript value. Box1 is a variable shared with inner functions, Outer an outer name that has not been looked up yet
 #[derive(Clone, Default)]
 pub enum J {
     #[default]
@@ -32,7 +32,7 @@ pub enum J {
     Box1(Rc<RefCell<J>>),
     Outer(Rc<str>),
 }
-/// オブジェクト。p = 名前と中身, n = 特別なものなら、その正体
+/// An object. p = properties, n = what it really is, if it is something special
 #[derive(Default)]
 pub struct O {
     pub p: RefCell<FnSpec>,
@@ -55,7 +55,7 @@ pub enum Inner {
     Re(regex::Re, String),
     AudioObj(webaudio::AudioObj),
 }
-/// 入れた順番を覚えている名前の表。大きくなったら索引を作る
+/// A table of names in insertion order. Builds an index once it gets large
 #[derive(Default, Clone)]
 pub struct FnSpec {
     v: Vec<(Rc<str>, J)>,
@@ -93,7 +93,7 @@ impl FnSpec {
         }
         true
     }
-    /// 数の名前は小さい順で先、残りは入れた順
+    /// integer keys come first in ascending order, the rest in insertion order
     pub fn iter(&self) -> Vec<(Rc<str>, J)> {
         let get_num = |k: &str| {
             if k.len() < 11 && !k.is_empty() && (k == "0" || !k.starts_with('0')) && k.bytes().all(|c| c.is_ascii_digit()) {
@@ -109,7 +109,7 @@ impl FnSpec {
         v
     }
 }
-/// Map と Set の中身
+/// The contents of Map and Set
 #[derive(Default)]
 pub struct JsMap {
     v: Vec<Option<(J, J)>>,
@@ -166,8 +166,8 @@ impl JsMap {
         self.v.iter().flatten().cloned().collect()
     }
 }
-// ---------- 波形の配列 ----------
-/// 生のバイト列。何通りもの見方で分けあう
+// ---------- typed arrays ----------
+/// Raw bytes, shared by several views
 pub struct Buf {
     p: *mut u8,
     pub n: usize,
@@ -260,7 +260,7 @@ impl TypedArray {
         (0..self.n).map(|i| self.get(i) as f32).collect()
     }
 }
-/// i が中に入っていることは、呼ぶ側が確かめる
+/// The caller makes sure that i is in range
 #[inline(always)]
 pub unsafe fn load_ta(s: Kind, p: *mut u8, i: usize) -> f64 {
     unsafe {
@@ -289,7 +289,7 @@ pub unsafe fn store_ta(s: Kind, p: *mut u8, i: usize, x: f64) {
         }
     }
 }
-// ---------- 関数 ----------
+// ---------- functions ----------
 pub struct Func {
     pub d: Rc<Def>,
     pub by_ref: Vec<J>,
@@ -299,7 +299,7 @@ thread_local! {
     static THROWN: RefCell<Option<(String, J)>> = const { RefCell::new(None) }; pub static RNG: Cell<u64> = const { Cell::new(SEED) }; static RETRY_CODE: Cell<bool> = const { Cell::new(false) }; static DEPTH: Cell<usize> = const { Cell::new(0) };
 }
 const SEED: u64 = 0x2545F4914F6CDD1D;
-/// Math.random。いつも同じ順番で出る
+/// Math.random, always in the same order
 pub fn rng_next() -> f64 {
     let mut x = RNG.get();
     x ^= x << 13;
@@ -308,7 +308,7 @@ pub fn rng_next() -> f64 {
     RNG.set(x);
     (x.wrapping_mul(0x9E3779B97F4A7C15) >> 11) as f64 / (1u64 << 53) as f64
 }
-const OPT_CHAIN: &str = "?."; // ?. の左が空だったので、つながりごと undefined にする合図
+const OPT_CHAIN: &str = "?."; // signals that the left side of ?. was empty, so the whole chain is undefined
 pub fn arr(v: Vec<J>) -> J {
     J::Arr(Rc::new(RefCell::new(v)))
 }
@@ -325,7 +325,7 @@ pub fn object<const N: usize>(n: Inner, v: [(&str, J); N]) -> J {
 pub fn native(f: impl Fn(&[J]) -> R<J> + 'static) -> J {
     J::Native(Rc::new(f))
 }
-/// JavaScriptの中で受け止められる失敗 (throw と同じ)
+/// A failure that JavaScript can catch (like throw)
 pub fn throw<X>(s: &str) -> R<X> {
     throw_value(make_error(s))
 }
@@ -346,7 +346,7 @@ fn catch(e: String) -> R<J> {
         _ => Err(e),
     }
 }
-/// 数の書き方。JavaScriptと同じ
+/// Writes a number the way JavaScript does
 pub fn num_text(x: f64) -> String {
     if x.is_nan() {
         "NaN".into()
@@ -410,7 +410,7 @@ impl J {
             _ => "function".into(),
         }
     }
-    /// 数にする。JavaScriptと同じで、数にならないものは NaN。パターンとオブジェクトは計算できないので止まる
+    /// To a number. As in JavaScript, NaN if it is not one. Patterns and objects cannot be calculated with, so they stop the run
     pub fn number_of(&self) -> R<f64> {
         Ok(match self {
             J::Num(x) => *x,
@@ -468,7 +468,7 @@ impl J {
             v => J::V(Rc::new(v.clone())),
         }
     }
-    /// Strudelの関数に渡せる形にする
+    /// To a form that Strudel's functions accept
     pub fn v(&self) -> V {
         match self {
             J::Undef | J::Null => V::Undef,
@@ -514,7 +514,7 @@ pub fn num_arg(a: &[J], i: usize, d: f64) -> R<f64> {
         Some(x) => x.number_of(),
     }
 }
-/// 負なら後ろから数える、切り出しの場所
+/// Slice positions, where negative ones count from the end
 fn clip_index(a: &[J], i: usize, d: usize, n: usize) -> R<usize> {
     let x = num_arg(a, i, d as f64)?;
     let x = if x.is_nan() { 0.0 } else { x.trunc() };
@@ -586,8 +586,8 @@ fn exec_fun(f: &Func, a: &[J]) -> R<J> {
         }
     }
 }
-// ---------- 変数 ----------
-/// 外の名前: globalThis に置いたもの, JavaScriptの道具, Strudelの関数 の順に探す
+// ---------- variables ----------
+/// Looks up an outer name: globalThis, then JavaScript's built-ins, then Strudel's functions
 pub fn outer(n: &str) -> R<J> {
     if let Some(v) = GLOBAL.with(|s| s.p.borrow().get(n).cloned()) {
         return Ok(v);
@@ -674,7 +674,7 @@ fn destructure(k: &PatternX, v: J, e: &mut Vec<J>) -> R<()> {
 fn placement<X>(ln: usize, r: R<X>) -> R<X> {
     r.map_err(|e| if e.starts_with("line ") || e == OPT_CHAIN { e } else { format!("line {ln}: {e}") })
 }
-// ---------- 文 ----------
+// ---------- statements ----------
 pub enum Flow {
     Next1,
     Break,
@@ -683,7 +683,7 @@ pub enum Flow {
 }
 fn pending() -> J {
     J::Box1(Rc::new(RefCell::new(J::Outer("".into()))))
-} // const や let に来るまでは、まだない
+} // they do not exist until their const or let is reached
 fn fresh_scope(s: &Line, e: &mut [J]) {
     for b in s {
         if b.object.get() {
@@ -813,7 +813,7 @@ pub fn stmt(b: &Stmt, e: &mut Vec<J>) -> R<Flow> {
     }
     Ok(Next1)
 }
-/// 順番に取り出せるもの
+/// Things that can be iterated
 pub fn arranged(v: &J) -> R<Vec<J>> {
     Ok(match v {
         J::Arr(a) => a.borrow().clone(),
@@ -834,7 +834,7 @@ fn names(v: &J) -> R<Vec<Rc<str>>> {
         _ => vec![],
     })
 }
-// ---------- 式 ----------
+// ---------- expressions ----------
 fn sequence(v: &Args, e: &mut Vec<J>) -> R<Vec<J>> {
     let mut o = Vec::with_capacity(v.len());
     for (s, x) in v {
@@ -843,7 +843,7 @@ fn sequence(v: &Args, e: &mut Vec<J>) -> R<Vec<J>> {
     }
     Ok(o)
 }
-/// 2つの値の計算
+/// Binary operators
 pub fn arith(k: &str, a: &J, b: &J) -> R<J> {
     if let (J::Num(x), J::Num(y)) = (a, b) {
         return Ok(calc(k, *x, *y));
@@ -882,7 +882,7 @@ pub fn arith(k: &str, a: &J, b: &J) -> R<J> {
         }
     })
 }
-/// 作ったときの名前 (instanceof で比べる)
+/// The name of the constructor (for instanceof)
 fn pat_kind(a: &J) -> &'static str {
     match a {
         J::Arr(_) => "Array",
@@ -908,7 +908,7 @@ fn pat_kind(a: &J) -> &'static str {
         _ => "",
     }
 }
-/// わり算のあまり。小さい整数どうしは整数で計算する(答えは同じで速い)
+/// Remainder. Small integers use integer division (same answer, faster)
 #[inline]
 pub fn modulo(x: f64, y: f64) -> f64 {
     const M: f64 = 9007199254740992.0;
@@ -1170,7 +1170,7 @@ pub fn value_of(s: &ExprNode, e: &mut Vec<J>) -> R<J> {
         }
     })
 }
-/// 書きかえる。(前の値, 新しい値) を返す
+/// Assigns. Returns (old value, new value)
 fn write_out(k: &str, a: &ExprNode, e: &mut Vec<J>, b: &dyn Fn(&J, &mut Vec<J>) -> R<J>, ln: usize) -> R<(J, J)> {
     let increment = |before: J, e: &mut Vec<J>| -> R<Option<(J, J)>> {
         Ok(Some(match k {
@@ -1301,7 +1301,7 @@ fn frac_js(b: Frac) -> J {
 pub fn span_js(h: Span) -> J {
     object(Inner::Span(h), [])
 }
-/// 名前で中身を取る。ないものは undefined
+/// Gets a property by name. undefined if it is missing
 pub fn fetch(x: &J, n: &str) -> R<J> {
     Ok(match x {
         J::Undef | J::Null => return throw(&format!("{} has no .{n}", x.text())),
@@ -1365,7 +1365,7 @@ pub fn fetch(x: &J, n: &str) -> R<J> {
         _ => J::Undef,
     })
 }
-// ---------- 作る ----------
+// ---------- constructors ----------
 fn bytes(x: &J) -> R<Vec<u8>> {
     Ok(match x {
         J::TypedArray(t) => t.b().to_vec(),
@@ -1530,7 +1530,7 @@ pub fn construct(n: &str, a: &[J]) -> R<J> {
         n => return Err(format!("unknown constructor new {n}")),
     })
 }
-/// 配列や Array.from に渡せるものの中身。{ length: 数 } なら空が並ぶ
+/// The items of whatever Array.from and the like accept. { length: n } gives n empty ones
 fn listed(x: &J) -> R<Vec<J>> {
     if let J::Obj(o) = x
         && matches!(o.n, Inner::Plain)
@@ -1547,7 +1547,7 @@ fn typed_from(s: Kind, v: &[J]) -> R<J> {
     }
     Ok(J::TypedArray(Rc::new(t)))
 }
-/// JavaScriptのもともとの道具
+/// JavaScript's built-ins
 fn global_fn(n: &str) -> Option<J> {
     let t = |n: &str, v: Vec<(&str, J)>| {
         let o = object(Inner::Construct(n.into()), []);
@@ -1805,7 +1805,7 @@ fn json_write(x: &J) -> Option<String> {
         _ => return None,
     })
 }
-/// samples の一覧などの JSON を読む
+/// Reads JSON, such as a list of samples
 pub fn json(t: &str) -> R<V> {
     json_parse(t.trim_start_matches('\u{feff}')).map(|v| v.v()).ok_or("invalid JSON".into())
 }
@@ -1918,7 +1918,7 @@ fn json_parse(s: &str) -> Option<J> {
     let v = read_in(c, &mut i)?;
     if c[i..].iter().all(|x| x.is_ascii_whitespace()) { Some(v) } else { None }
 }
-// ---------- メソッド ----------
+// ---------- methods ----------
 pub fn method(x: &J, n: &str, a: &[J]) -> R<J> {
     match x {
         J::Obj(o) => {
@@ -2291,7 +2291,7 @@ fn str_method(s: &Rc<str>, n: &str, a: &[J]) -> R<Option<J>> {
         _ => return Ok(None),
     }))
 }
-/// 配列と波形の配列で同じもの
+/// What arrays and typed arrays have in common
 fn arr_method(x: &J, n: &str, a: &[J]) -> R<Option<J>> {
     let length = || match x {
         J::Arr(v) => v.borrow().len(),
@@ -2587,7 +2587,7 @@ fn write_back(x: &J, v: Vec<J>) -> R<()> {
     }
     Ok(())
 }
-/// 並べかえ(同じものは順番を守る)。比べ方がおかしくても止まらない
+/// Stable sort. Finishes even if the comparison is inconsistent
 fn sort_js(v: &mut Vec<J>, target: &mut dyn FnMut(&J, &J) -> bool) {
     if v.len() < 2 {
         return;
@@ -2613,11 +2613,11 @@ fn sort_js(v: &mut Vec<J>, target: &mut dyn FnMut(&J, &J) -> bool) {
     }
     *v = o
 }
-// ---------- 計算した答えを取っておく ----------
+// ---------- keeping computed results ----------
 #[path = "memo.rs"]
 mod memo;
-// ---------- 入口 ----------
-/// 譜面の中で作った名前
+// ---------- entry points ----------
+/// A name made inside the score
 pub struct Env {
     name: HashMap<String, Rc<Slot>>,
     e: Vec<J>,
@@ -2627,7 +2627,7 @@ impl Env {
         self.name.get(n).and_then(|b| read_in(b, &self.e).ok()).map(|j| j.v())
     }
 }
-/// ファイルを読んで動かす。最後の式の値と、できた名前の表を返す
+/// Reads a file and runs it. Returns the value of the last expression and the table of names
 pub fn run_script(src: &str) -> R<(V, Env)> {
     let (v, e) = run_js(src)?;
     Ok((v.v(), e))
@@ -2648,14 +2648,14 @@ fn run_js(src: &str) -> R<(J, Env)> {
     }
     Ok((last, Env { name, e }))
 }
-/// 新しい譜面を読む前に、globalThis に置いたものと乱数を最初に戻す
+/// Resets globalThis and the random numbers before reading a new score
 pub fn reset() {
     GLOBAL.with(|s| *s.p.borrow_mut() = FnSpec::default());
     LOOKED_UP.with_borrow_mut(|s| s.clear());
     RNG.set(SEED);
     webaudio::reset()
 }
-/// bytebeat の式を、t を渡すと答えが返る関数にする
+/// Turns a bytebeat formula into a function of t
 pub fn expr_of(src: &str) -> R<impl FnMut(f64) -> f64> {
     let f = run_js(&format!("const sinf = (x) => Math.sin(x * Math.PI / 128), cosf = (x) => Math.cos(x * Math.PI / 128), tanf = (x) => Math.tan(x * Math.PI / 128);\n(t) => ({})", P::bytebeat(src)?))?.0;
     call(&f, &[J::Num(1.0)])?;

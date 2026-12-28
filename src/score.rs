@@ -1,13 +1,13 @@
-//! 譜面のスクリプト → 音の一覧
+//! From the score's script to the list of notes
 use crate::{
     functions::{self, call_num},
     js::{V, run_script},
     params::*,
     pattern::{Frac, note_num, take_failure},
 };
-/// 一覧 (頭の小節, 長さ, 値), 小節数, 1秒に何小節か
+/// The list (start bar, length, values), the number of bars, bars per second
 pub type Song = (Vec<(f64, f64, Params)>, usize, f64);
-/// 音の名前 (soundAlias, aliasBank のつけた別名を本名に)
+/// Resolves the aliases made by soundAlias and aliasBank
 fn name(b: Option<&str>, s: &str) -> String {
     let mut s = b.map_or(s.into(), |b| format!("{b}_{s}")).to_lowercase();
     for _ in 0..4 {
@@ -22,7 +22,7 @@ fn name(b: Option<&str>, s: &str) -> String {
     }
     s
 }
-/// 曲の長さは --nagasa、const length、arrange の合計の順に見る。どれもなければ16小節
+/// The length comes from --bars, then const bars, then the total of arrange, and defaults to 16 bars
 pub fn script(src: &str, length: Option<f64>) -> Result<Song, String> {
     crate::interp::reset();
     let (v, e) = run_script(src)?;
@@ -67,7 +67,7 @@ pub fn script(src: &str, length: Option<f64>) -> Result<Song, String> {
             v.insert("s".into(), ParamVal::Str(name(bank.as_deref(), &origin)));
             if n(&v, "gain").is_some_and(|g| g.abs() < 1e-4) && !v.contains_key("duckorbit") {
                 continue;
-            } // 鳴らなくても、ほかを引っこませる役はある
+            } // a silent note can still duck the others
             let span_len = n(&v, "duration").unwrap_or((w.1 - w.0).f()) * n(&v, "clip").unwrap_or(1.0);
             v.remove("duration");
             if let Some(f) = &gain_curve {

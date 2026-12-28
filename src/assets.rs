@@ -1,4 +1,4 @@
-//! 譜面の録音を読む。一度48kHzにほどいたら cache/decoded に取っておく
+//! Reads the recordings of a score. Once decoded to 48 kHz they stay in cache/decoded
 use crate::dsp::*;
 use crate::host::{self, WASM};
 use std::{fs, sync::Arc};
@@ -7,11 +7,11 @@ pub struct Clip {
     pub hash_key: u64,
     pub p: String,
     pub frame: usize,
-} // frame = 波形の表なら1こまの長さ、ふつうの録音は0
+} // frame = length of one frame for a wavetable, 0 for a plain recording
 pub fn hash_key(h: u64, b: &[u8]) -> u64 {
     b.iter().fold(h, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3))
 }
-/// 譜面に書いてある場所から。https:// なら名前だけ覚えておいて、使うときに取ってくる
+/// From the place written in the score. For https:// only the name is kept, and the file is downloaded when it is needed
 pub fn unwrap_pat(p: &str) -> Result<Clip, String> {
     if let Some(k) = p.strip_prefix("blob:") {
         Ok(Clip { hash_key: u64::from_str_radix(k, 16).map_err(|_| format!("unknown address {p}"))?, p: p.into(), frame: 0 })
@@ -35,11 +35,11 @@ impl Clip {
         self
     }
 }
-/// ネットから取ってくる。一度取ったら cache/downloads に取っておく
+/// Downloads a file. Once downloaded it stays in cache/downloads
 pub fn want_url(u: &str) {
     host::want(&["fetch", &fetch_path(hash_key(0xcbf29ce484222325, u.as_bytes())), u, ""])
 }
-/// もう取ってあるか
+/// Is it here already?
 pub fn exists(u: &str) -> bool {
     fs::metadata(fetch_path(hash_key(0xcbf29ce484222325, u.as_bytes()))).is_ok()
 }
@@ -65,7 +65,7 @@ pub fn fetch_url(u: &str) -> Result<Vec<u8>, String> {
     fs::rename(t, q).unwrap();
     Ok(b)
 }
-/// 決まった範囲だけ取ってくる (han = "bytes=0-99")。これも取っておく
+/// Downloads only a range ("bytes=0-99"). This is cached too
 pub fn fetch_range(u: &str, within: Option<&str>) -> Result<Vec<u8>, String> {
     let Some(h) = within else { return fetch_url(u) };
     let q = fetch_path(hash_key(0xcbf29ce484222325, format!("{u} {h}").as_bytes()));
@@ -96,7 +96,7 @@ pub fn fetch_range(u: &str, within: Option<&str>) -> Result<Vec<u8>, String> {
 fn fetch_path(k: u64) -> String {
     format!("cache/downloads/{k:016x}")
 }
-/// 譜面の中で作った音のファイル。中身で名前が決まる
+/// An audio file made inside the score. Its name comes from its contents
 pub fn place(b: &[u8]) -> Result<String, String> {
     let k = hash_key(0xcbf29ce484222325, b);
     let q = fetch_path(k);
@@ -140,10 +140,10 @@ pub fn b64_kaku(b: &[u8]) -> String {
     }
     o
 }
-/// ファイル名と中身の大きさと日付で番号をつける。差し替えたら番号も変わる
+/// A key from the file name, size and date. A replaced file gets a new key
 pub fn read_in(p: &str) -> Result<Clip, String> {
     if WASM {
-        // ブラウザのメモリの中のファイルには日付がないので、中身で番号をつける
+        // files in the browser's memory have no date, so the contents make the key
         let b = fs::read(p).map_err(|_| format!("audio file {p} not found"))?;
         return Ok(Clip { hash_key: hash_key(hash_key(0xcbf29ce484222325, p.as_bytes()), &b), p: p.into(), frame: 0 });
     }
@@ -154,7 +154,7 @@ pub fn read_in(p: &str) -> Result<Clip, String> {
         frame: 0,
     })
 }
-/// 音のファイルの中身を、1秒 sr こまの波形にほどく。これも取っておく
+/// Decodes an audio file to samples at sr per second. This is cached too
 pub fn decode(b: &[u8], sr: usize) -> Result<Vec<Vec<f32>>, String> {
     let q = clip_path(hash_key(hash_key(0xcbf29ce484222325, b), format!("|{sr}").as_bytes()));
     let w = match fs::read(&q) {
@@ -191,7 +191,7 @@ pub fn finalize(x: &Clip, label: &str) -> Result<(), String> {
     } else {
         x.p.clone()
     };
-    let speed = if x.frame > 0 { String::new() } else { format!("aresample={SR},") }; // 波形の表は速さを変えずに読む
+    let speed = if x.frame > 0 { String::new() } else { format!("aresample={SR},") }; // wavetables are read at their own rate
     if WASM {
         host::want(&["decode", &q, p, if x.frame > 0 { "0" } else { "48000" }, label]);
         return Ok(());
@@ -233,7 +233,7 @@ fn ffmpeg(p: &str, speed: &str, q: &str) -> Result<(), String> {
     fs::rename(t, q).unwrap();
     Ok(())
 }
-/// 書きかけのファイルの名前。ほかと同時に動いてもぶつからない
+/// Name for a file that is still being written. Safe when several runs overlap
 pub fn temp_path(q: &str) -> String {
     if WASM { format!("{q}.part") } else { format!("{q}.{}.{:?}", std::process::id(), std::thread::current().id()) }
 }

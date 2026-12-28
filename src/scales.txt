@@ -1,4 +1,4 @@
-# 音階の型 (tonal と同じ): 名前|別名…=音程
+# Scale types (as in tonal): name|alias…=intervals
 S major pentatonic|pentatonic=1P 2M 3M 5P 6M
 S major|ionian=1P 2M 3M 4P 5P 6M 7M
 S minor|aeolian=1P 2M 3m 4P 5P 6m 7m
@@ -109,7 +109,7 @@ S composite blues=1P 2M 3m 3M 4P 5d 5P 6M 7m
 S messiaen's mode #3=1P 2M 3m 3M 4A 5P 6m 7m 7M
 S messiaen's mode #7=1P 2m 2M 3m 4P 4A 5P 6m 6M 7M
 S chromatic=1P 2m 2M 3m 3M 4P 5d 5P 6m 6M 7m 7M
-# 和音の押さえ方 (Strudelの voicing の辞書): 辞書 形 基準 / 記号=押さえ方|…
+# Chord voicings (from Strudel's voicing dictionaries): dictionary shape anchor / symbol=voicing|…
 D lefthand below a4
 V 7=3M 6M 7m 9M|7m 9M 10M 13M
 V 69=3M 5P 6A 9M

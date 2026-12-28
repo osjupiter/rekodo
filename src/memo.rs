@@ -1,7 +1,7 @@
-// 重い関数の答えを cache/memo に取っておく。番号は、関数の書き方・外から使う値・渡した値から決める。どれかが変われば計算し直す
+// Keeps the answers of slow functions in cache/memo. The key covers the source of the function, the outer values it uses and its arguments, so a change in any of them computes it again
 use super::*;
 type H = std::collections::hash_map::DefaultHasher;
-/// 値を番号に混ぜる。パターンのように中が見えないものがあれば None (取っておかない)
+/// Mixes a value into the key. None if it holds something opaque such as a pattern (not cached)
 fn hash_into(x: &J, h: &mut H, seen: &mut Vec<usize>) -> Option<()> {
     let p = ptr(x);
     if p != 0 {

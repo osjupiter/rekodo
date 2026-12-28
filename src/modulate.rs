@@ -1,13 +1,13 @@
 // Based on Strudel, rewritten in Rust by the rekodo project in December 2026. AGPL-3.0-or-later, see NOTICE.md
 // Copyright (C) 2022 Strudel contributors - see <https://codeberg.org/uzu/strudel/src/branch/main/packages/superdough/superdough.mjs>
 // Copyright (C) 2025 Strudel contributors - see <https://codeberg.org/uzu/strudel/src/branch/main/packages/superdough/modulators.mjs>
-//! つまみの動き。立ち上がりや減り方の線、揺れ(lfo)、env、bus で動かすもの。どれも WebAudio / superdough と同じ決まり
+//! How controls move: envelopes, lfo, env and buses. All by the same rules as WebAudio and superdough
 use crate::{
     dsp::*,
     params::{ParamVal, Params, n},
 };
 use std::f64::consts::TAU;
-/// 音の立ち上がりから消えるまで
+/// From the start of a note until it has faded out
 pub struct DrawCurve {
     a: f64,
     d: f64,
@@ -50,13 +50,13 @@ impl DrawCurve {
         self.hold + self.r + 0.01
     }
 }
-/// WebAudio の予約した線。点から点へ、まっすぐか、かけ算の曲線で動く
+/// A line scheduled as in WebAudio. Moves from point to point, linearly or exponentially
 pub struct Line {
     pub p: Vec<(f64, f64)>,
     pub exp: bool,
 }
 impl Line {
-    /// 立ち上がり・減り・伸ばし・余韻。[a, d, s, r] で min から max へ
+    /// Attack, decay, sustain, release. [a, d, s, r] moves from min to max
     pub fn new(k: [f64; 4], mut min: f64, mut max: f64, hold: f64, exp: bool) -> Self {
         if exp {
             if min == 0.0 {
@@ -108,7 +108,7 @@ impl Line {
         }
     }
 }
-/// 決まっていない所をうめる。4つとも書いてなければ with_default
+/// Fills in what is missing. Uses with_default if none of the four is written
 pub fn adsr(q: [Option<f64>; 4], with_default: [f64; 4]) -> [f64; 4] {
     if q.iter().all(|x| x.is_none()) {
         return with_default;
@@ -119,7 +119,7 @@ pub fn adsr(q: [Option<f64>; 4], with_default: [f64; 4]) -> [f64; 4] {
 pub fn adsr4(v: &Params, k: [&str; 4]) -> [Option<f64>; 4] {
     k.map(|k| n(v, k))
 }
-/// 1音の時刻まわり。sub=頭のサンプルのずれ, dur=長さ, end=音が消えるまで, finish_at=効果が止まるまで, kai=曲の頭からの小節, i0=曲の頭からのサンプル
+/// Timing of one note: sample offset of its start, length, when the sound ends, when the effects end, bar and sample from the start of the song
 pub struct Timing {
     t0: f64,
     pub sub: f64,
@@ -131,9 +131,9 @@ pub struct Timing {
     i0: usize,
 }
 thread_local!(static RELIES_ON: std::cell::Cell<u8> = const { std::cell::Cell::new(0) });
-/// 音が「曲のどこで鳴るか」のどれに頼ったか。同じつまみの音を使い回してよいかを決める
-pub const BLOCK_PHASE: u8 = 1; // 128サンプルの区切りの、どこから始まるか
-pub const CLOCK: u8 = 2; // 時刻そのもの (止まらない揺れの位置、乱数の種)
+/// What a note depended on about where in the song it plays. Decides whether another note with the same controls can reuse it
+pub const BLOCK_PHASE: u8 = 1; // where in the 128-sample block it starts
+pub const CLOCK: u8 = 2; // the time itself (phase of a free-running lfo, random seeds)
 pub fn reset_reliance() {
     RELIES_ON.set(0)
 }
@@ -147,35 +147,35 @@ impl Timing {
     pub fn new(t0: f64, sub: f64, dur: f64, end: f64, finish_at: f64, cycle_pos: f64, cps: f64, i0: usize) -> Self {
         Timing { t0, sub, dur, end, finish_at, cycle_pos, cps, i0 }
     }
-    /// 効果が止まる所だけ変えたもの
+    /// The same with another end for the effects
     pub fn finish_at(&self, finish_at: f64) -> Self {
         Timing { finish_at, ..*self }
     }
-    /// 曲の頭からの秒
+    /// Seconds from the start of the song
     pub fn t0(&self) -> f64 {
         rely_on(CLOCK);
         self.t0
     }
-    /// 曲の頭からの小節
+    /// Bars from the start of the song
     pub fn cycle_pos(&self) -> f64 {
         rely_on(CLOCK);
         self.cycle_pos
     }
-    /// 128サンプルの区切りの中で何番目か
+    /// Position within the 128-sample block
     pub fn inner(&self, i: usize) -> usize {
         rely_on(BLOCK_PHASE);
         (self.i0 + i) % 128
     }
-    /// 曲の頭から数えたサンプル
+    /// Samples from the start of the song
     pub fn program(&self, i: usize) -> usize {
         rely_on(CLOCK);
         self.i0 + i
     }
-    /// 効果が止まる所をすぎたか
+    /// Are we past the end of the effects?
     pub fn is_past(&self, k: usize) -> bool {
         self.t(k) >= self.finish_at
     }
-    /// 128サンプルずつの区切りで動く部品が、動き始める所
+    /// Where the parts that work in 128-sample blocks start
     pub fn reset(&self) -> usize {
         rely_on(BLOCK_PHASE);
         (((self.t0 * SR as f64 / 128.0).floor() as i64 + 1) * 128 - self.i0 as i64).max(0) as usize
@@ -183,14 +183,14 @@ impl Timing {
     pub fn t(&self, i: usize) -> f64 {
         self.sub + i as f64 / SR as f64
     }
-    /// その区切りの頭のサンプル
+    /// First sample of that block
     pub fn block_phase(&self, i: usize) -> usize {
         rely_on(BLOCK_PHASE);
         let a = self.i0 + i;
         (a - a % 128).max(self.i0) - self.i0
     }
 }
-/// 揺れの形。並びは superdough と同じ
+/// Lfo shapes, in superdough's order
 pub fn lfo_shape(k: usize, p: f64, skew: f64) -> f64 {
     match k {
         1 => (TAU * p).sin() * 0.5 + 0.5,
@@ -220,7 +220,7 @@ pub fn shape_no(v: Option<&ParamVal>) -> usize {
         None => 0,
     }
 }
-/// 揺れの線。rate, depth などは途中で動いてもいい
+/// An lfo. rate, depth and so on may move too
 pub struct Lfo<'a> {
     pub pat_kind: usize,
     pub rate: &'a dyn Fn(usize) -> f64,
@@ -232,7 +232,7 @@ pub struct Lfo<'a> {
     pub width: Option<(f64, f64)>,
 }
 impl Lfo<'_> {
-    /// iso = 動き始めの位置 (何回転め)。width がなければ、揺れの幅そのもの
+    /// The phase it starts at (in turns), or the swing itself if there is no width
     pub fn curve_of(&self, t: &Timing, m: usize) -> Vec<f32> {
         let mut o = vec![0f32; m];
         let mut p = self.iso.rem_euclid(1.0);
@@ -257,7 +257,7 @@ impl Lfo<'_> {
         o
     }
 }
-/// 譜面の lfo({…}), env({…}), bmod({…})。どのつまみを動かすか名前で探す
+/// lfo({…}), env({…}) and bmod({…}) of the score. The control they move is found by name
 pub struct Modulation<'a> {
     v: Vec<(&'static str, &'a str, &'a ParamVal, Option<usize>)>,
     bus: &'a std::collections::HashMap<String, Stereo>,
@@ -286,7 +286,7 @@ impl<'a> Modulation<'a> {
         }
         Modulation { v: o, bus, t, m }
     }
-    /// na のどれかを動かす線を全部足したもの。ima=いまの値, is_freq=周波数のつまみか
+    /// The sum of everything that moves one of these names, given the current value and whether it is a frequency
     pub fn curve_of(&self, fx: Option<usize>, name: &[&str], now_val: f64, is_freq: bool) -> Option<Vec<f32>> {
         self.deep(fx, name, now_val, is_freq, 0)
     }
@@ -359,9 +359,9 @@ impl<'a> Modulation<'a> {
         o
     }
 }
-/// lfo, env, bmod で動かせるつまみ (本名)
+/// Controls that lfo, env and bmod can move (real names)
 const MODULATABLE: &str = " stretch gain postgain pan tremolo tremolosync tremolodepth cutoff resonance hcutoff hresonance bandf bandq vowel coarse crush shape distort distorttype phaserrate phasersweep phasercenter phaserdepth delay room s note freq detune spread wt warp wtrate wtsync wtdepth warprate warpsync warpdepth pw pwrate pwsweep vib vibmod fmi fmi2 fmi3 fmi4 fmi5 fmi6 fmi7 fmi8 fmh fmh2 fmh3 fmh4 fmh5 fmh6 fmh7 fmh8 lfo env bmod ";
-/// 動かせないものを動かそうとしていたら、その言いわけ
+/// The error for trying to move something that cannot move
 pub fn cannot_modulate(v: &Params) -> Option<String> {
     let inspect = |v: &dyn Fn(&str) -> Option<ParamVal>, inner: bool| {
         ["lfo", "env", "bmod"].iter().find_map(|k| {
@@ -403,7 +403,7 @@ pub fn cannot_modulate(v: &Params) -> Option<String> {
     }
     inspect(&|k| v.get(k).cloned(), false)
 }
-/// env({…}) の線。128サンプルごとに値が決まる
+/// The line of env({…}). Its value is set every 128 samples
 fn env(x: &ParamVal, depth: f64, dy: &dyn Fn(usize) -> f64, width: Option<(f64, f64)>, t: &Timing, m: usize) -> Vec<f32> {
     let g = |k: &str, d: f64| x.n(k).unwrap_or(d);
     let (a, d, s) = (g("attack", 0.005).max(0.0), g("decay", 0.14).max(0.0), g("sustain", 0.0).clamp(0.0, 1.0));
@@ -457,7 +457,7 @@ fn env(x: &ParamVal, depth: f64, dy: &dyn Fn(usize) -> f64, width: Option<(f64, 
     }
     o
 }
-/// 周波数が動くフィルター (係数を1サンプルごとに作り直す)
+/// A filter whose frequency moves (new coefficients every sample)
 #[derive(Default, Clone)]
 pub struct Moving([f64; 4]);
 impl Moving {

@@ -1,11 +1,11 @@
 // Based on Strudel, rewritten in Rust by the rekodo project in December 2026. AGPL-3.0-or-later, see NOTICE.md
 // Copyright (C) 2025 Strudel contributors - see <https://codeberg.org/uzu/strudel/src/branch/main/packages/core/pattern.mjs>
 // Copyright (C) 2023 Rohan Drape and strudel contributors - see <https://codeberg.org/uzu/strudel/src/branch/main/packages/core/euclid.mjs>
-//! 時間の並び(パターン)。考え方はStrudelと同じ: 「この範囲で何が鳴る?」と聞くと音を返す関数
+//! Patterns in time. The idea is Strudel's: a function that answers "what plays in this range?" with notes
 use crate::js::{Obj, V};
 use std::{cell::RefCell, ops::*, rc::Rc};
 
-/// 分数。時間はぜんぶこれで持つので、ずれがたまらない
+/// A fraction. All times are fractions, so errors never add up
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Frac(pub i128, pub i128);
 fn gcd(a: i128, b: i128) -> i128 {
@@ -22,7 +22,7 @@ impl Frac {
     pub fn f(self) -> f64 {
         self.0 as f64 / self.1 as f64
     }
-    /// 小数を、いちばん簡単な分数に直す。ぴったりのがなければ、Strudelと同じ探し方で分母1千万までの近いもの
+    /// Turns a decimal into the simplest fraction. If none fits exactly, takes the closest with a denominator up to ten million, found the way Strudel does
     pub fn from_val(x: f64) -> Self {
         let p = x.abs();
         let s = if x < 0.0 { -1 } else { 1 };
@@ -73,7 +73,7 @@ impl Frac {
     }
     pub fn rest_of(self) -> Self {
         self - self.floor_time()
-    } // 小節の頭からの位置
+    } // position within the bar
     pub fn lcm(self, o: Frac) -> Frac {
         if self.0 == 0 || o.0 == 0 {
             return ZERO;
@@ -135,7 +135,7 @@ pub const ONE: Frac = Frac(1, 1);
 pub const ZERO: Frac = Frac(0, 1);
 
 pub type Span = (Frac, Frac);
-/// 音についてくる札 (scale でつけた音階の名前と、tag)
+/// What travels with a note (the scale name set by scale, and tags)
 pub type Tags = Option<Rc<Obj>>;
 fn attach(a: &Tags, b: &Tags) -> Tags {
     match (a, b) {
@@ -153,7 +153,7 @@ fn attach(a: &Tags, b: &Tags) -> Tags {
         }
     }
 }
-/// 音1つ。whole=本来の長さ、part=聞かれた範囲で鳴っている部分
+/// One note. whole = its full length, part = the part that sounds in the range asked for
 #[derive(Clone, Debug)]
 pub struct Hap {
     pub whole: Option<Span>,
@@ -176,7 +176,7 @@ pub fn overlap(a: Span, b: Span) -> Option<Span> {
     let (s, e) = (a.0.max(b.0), a.1.min(b.1));
     if s > e || (s == e && ((s == a.1 && a.0 < a.1) || (s == b.1 && b.0 < b.1))) { None } else { Some((s, e)) }
 }
-/// 小節の線で切って聞く
+/// Asks bar by bar
 fn for_cycles(s: Span, mut f: impl FnMut(Span)) {
     if s.0 == s.1 {
         return f(s);
@@ -188,7 +188,7 @@ fn for_cycles(s: Span, mut f: impl FnMut(Span)) {
         a = b
     }
 }
-/// to_num=何歩でできているか(stepcat などが使う), pure_val=中身がただの値1つのときの値, hat=ミニ記法で ^ がついていた
+/// The number of steps (used by stepcat and others), the value if the content is a single plain value, and whether ^ was used in mini-notation
 #[derive(Clone)]
 pub struct Pat {
     q: Rc<dyn Fn(Span) -> Vec<Hap>>,
@@ -202,7 +202,7 @@ impl std::fmt::Debug for Pat {
     }
 }
 thread_local! { static FAILURE: RefCell<Option<String>> = const { RefCell::new(None) } }
-/// 並びを聞いている途中で起きた間違いを取っておく。最初の1つを最後に知らせて止まる
+/// Keeps errors that happen while a pattern is queried. The first one is reported at the end
 pub fn fail(e: String) {
     FAILURE.with_borrow_mut(|s| {
         s.get_or_insert(e);
@@ -214,7 +214,7 @@ pub fn take_failure() -> Option<String> {
 pub fn lcm(v: impl IntoIterator<Item = Option<Frac>>) -> Option<Frac> {
     v.into_iter().flatten().reduce(|a, b| b.lcm(a))
 }
-/// 2段になったパターンのつなぎ方: 重なり, 中の長さ, 外の長さ
+/// How to join a pattern of patterns: overlap, inner length, outer length
 #[derive(Clone, Copy, PartialEq)]
 pub enum Join {
     Mix,
@@ -254,7 +254,7 @@ impl Pat {
         p.pure_val = Some(Rc::new(v));
         p
     }
-    /// 切れ目のない波。聞かれた範囲の頭の時刻で値が決まる
+    /// A continuous wave. The value comes from the start of the range asked for
     pub fn new_buffer(f: impl Fn(Frac) -> V + 'static) -> Self {
         Pat::new(move |s| vec![Hap { whole: None, part: s, v: f(s.0), tags: None }])
     }
@@ -301,7 +301,7 @@ impl Pat {
         self.hat = false;
         self
     }
-    /// 重みをつけて1小節に並べる
+    /// Fits weighted patterns into one bar
     pub fn arranged(v: Vec<(Frac, Pat)>) -> Self {
         let sum = v.iter().fold(ZERO, |a, x| a + x.0);
         if v.is_empty() {
@@ -350,7 +350,7 @@ impl Pat {
         }
         Pat::arranged(v.into_iter().map(|p| (ONE, p)).collect())
     }
-    /// 1小節に1つずつ順番に
+    /// One pattern per bar, in turn
     pub fn slowcat(v: Vec<Pat>) -> Self {
         if v.len() == 1 {
             return v[0].clone();
@@ -373,7 +373,7 @@ impl Pat {
         })
         .with_steps(k)
     }
-    /// 順番に。ただし中の時間はずらさない (every などの中身)
+    /// One pattern per bar, without shifting the time inside (for every and the like)
     pub fn slowcat_prime(v: Vec<Pat>) -> Self {
         let n = v.len() as i128;
         if n == 0 {
@@ -395,7 +395,7 @@ impl Pat {
             h
         })
     }
-    /// 値ごとに別のパターンを作ってつなぐ
+    /// Makes a pattern for each value and joins them
     pub fn bind_join(&self, t: Join, f: impl Fn(&V) -> Pat + 'static) -> Self {
         let p = self.clone();
         let r = Pat::new(move |s| {
@@ -423,7 +423,7 @@ impl Pat {
     pub fn unwrap_pat(&self, f: impl Fn(&V) -> Pat + 'static) -> Self {
         self.bind_join(Join::Inside, f)
     }
-    /// 外の音ごとに、中を頭から始め直す (program=true なら1小節目から)
+    /// Restarts the inner pattern at every outer note (from bar 1 if the flag is true)
     pub fn write_back(&self, program: bool, f: impl Fn(&V) -> Pat + 'static) -> Self {
         let p = self.clone();
         Pat::new(move |s| {
@@ -438,7 +438,7 @@ impl Pat {
             o
         })
     }
-    /// 外の音ごとに、中の1小節を押しこむ
+    /// Squeezes one bar of the inner pattern into every outer note
     pub fn squeeze_join(&self, f: impl Fn(&V) -> Pat + 'static) -> Self {
         let p = self.clone();
         Pat::new(move |s| {
@@ -463,7 +463,7 @@ impl Pat {
     pub fn focus_on(&self, b: Frac, e: Frac) -> Self {
         self.early(b.floor_time()).fast(ONE / (e - b)).late(b)
     }
-    /// 左(自分)の刻みのまま、右の値を合わせる。f が None を返した所は消える
+    /// Combines with the value on the right, keeping the timing of the left. Where f returns None, the note is dropped
     pub fn join_with(&self, r: &Pat, right: bool, f: impl Fn(&V, &V) -> Option<V> + 'static) -> Self {
         let (a, b) = (self.clone(), r.clone());
         Pat::new(move |s| {
@@ -484,7 +484,7 @@ impl Pat {
         })
         .with_steps(if right { r.to_num } else { self.to_num })
     }
-    /// 両方の刻みの重なりで合わせる
+    /// Combines where the timings of both overlap
     pub fn join_mix(&self, r: &Pat, f: impl Fn(&V, &V) -> Option<V> + 'static) -> Self {
         let (a, b) = (self.clone(), r.clone());
         Pat::new(move |s| {
@@ -509,7 +509,7 @@ impl Pat {
         })
         .with_steps(lcm([r.to_num, self.to_num]))
     }
-    /// 1小節を縮めて、残りを空ける
+    /// Compresses one bar and leaves the rest empty
     pub fn fast_gap(&self, k: Frac) -> Self {
         let p = self.clone();
         Pat::new(move |s| {
@@ -606,7 +606,7 @@ impl Pat {
         let p = self.clone();
         Pat::new(move |s| (p.q)(f(s)).into_iter().map(|h| Hap { whole: h.whole.map(&g), part: g(h.part), ..h }).collect())
     }
-    /// 歩数を合わせて並べる。重みのないものは、ほかの平均
+    /// Puts patterns side by side with matching steps. Those without a weight get the average of the others
     pub fn poly_steps(mut v: Vec<(Option<Frac>, Pat)>) -> Self {
         if v.is_empty() {
             return Pat::during(ZERO);
@@ -659,7 +659,7 @@ impl Pat {
         Pat::stack_all(v.iter().map(|p| p.pace(k)).collect()).with_steps(Some(k))
     }
 }
-/// (5,16) みたいなリズム: 5個を16マスにできるだけ均等に。負の数は裏返し
+/// Rhythms like (5,16): 5 hits spread over 16 steps as evenly as possible. A negative number inverts them
 pub fn bjorklund(k: i64, n: i64) -> Vec<bool> {
     let (mut on, mut of) = (k.abs(), n - k.abs());
     let (mut a, mut b) = (vec![vec![true]; on.max(0) as usize], vec![vec![false]; of.max(0) as usize]);
@@ -680,7 +680,7 @@ pub fn bjorklund(k: i64, n: i64) -> Vec<bool> {
     }
     a.into_iter().chain(b).flatten().map(|x| x != (k < 0)).collect()
 }
-/// c4 → 60。# と s は上げる、b と f は下げる。数字がなければ3
+/// c4 to 60. # and s raise, b and f lower. The octave defaults to 3
 pub fn pitch_num(s: &str) -> Option<f64> {
     crate::js::parse_num(s).or_else(|| note_num(s))
 }

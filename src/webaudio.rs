@@ -1,5 +1,5 @@
-//! ブラウザの音の部品 (WebAudio) を、曲を鳴らす前に全部計算してしまう形で。OfflineAudioContext で作る素材と、曲全体にかける加工の両方に使う
-//! 部品を線でつないだ図を、入り口から順に計算する。輪になった所(こだまの戻りなど)だけは、ブラウザと同じ128こまずつ
+//! The parts of the browser's audio system (WebAudio), computed ahead of playback. Used for sounds made with OfflineAudioContext and for effects on the whole song
+//! Computes the graph of connected nodes from the inputs on. Only loops (such as the feedback of a delay) run in blocks of 128 samples, like the browser
 use crate::{
     assets,
     dsp::{SR, Stereo, convolve},
@@ -19,13 +19,13 @@ pub enum AudioObj {
     Param(Rc<Param>),
     WaveBuf(Rc<WaveBuf>),
 }
-/// 計算する場。n = 何こま計算するか(曲全体のものは0)
+/// Where the graph is computed. n = how many samples (0 for the whole song)
 pub struct Context {
     sr: f64,
     n: usize,
     finish_at: J,
 }
-/// 部品1つ。iri = (つながってくる部品, その何番目の出口, こっちの何番目の入り口)
+/// One node. inputs = (the node it comes from, which output, which input here)
 pub struct Node {
     name: &'static str,
     sr: f64,
@@ -54,7 +54,7 @@ enum Automation {
     Target(f64, f64, f64),
     Line(f64, f64, Vec<f32>),
 }
-/// 計算ずみの波形 (AudioBuffer)
+/// A finished waveform (AudioBuffer)
 pub struct WaveBuf {
     sr: f64,
     ch: Vec<J>,
@@ -85,7 +85,7 @@ fn new_buffer(sr: f64, ch: Vec<Vec<f32>>) -> J {
     let n = ch.first().map_or(0, |c| c.len());
     js_obj(AudioObj::WaveBuf(Rc::new(WaveBuf { sr, n, ch: ch.iter().map(|c| TypedArray::f32s(c)).collect() })))
 }
-/// 曲全体の出口。getSuperdoughAudioController().output.destinationGain と getAudioContext()
+/// The output of the whole song: getSuperdoughAudioController().output.destinationGain and getAudioContext()
 fn master() -> (J, Rc<Context>, Rc<Node>) {
     MASTER.with_borrow_mut(|z| {
         z.get_or_insert_with(|| {
@@ -172,7 +172,7 @@ impl AudioObj {
             },
         })
     }
-    /// つまみや type を書きかえる。知らない名前なら止まる
+    /// Changes a parameter or type. Stops on unknown names
     pub fn put(&self, n: &str, v: &J) -> R<()> {
         match self {
             AudioObj::Param(t) if n == "value" => t.v.set(v.number_of()?),
@@ -409,7 +409,7 @@ impl Automation {
     }
 }
 impl Param {
-    /// 予定にそって動いた、時刻 t の値
+    /// The value at time t, following the schedule
     fn at(&self, t: f64) -> f64 {
         let events = self.events.borrow();
         let (mut v, mut t0) = (self.v.get(), 0.0);
@@ -449,9 +449,9 @@ impl Param {
         f(approach, v, t)
     }
 }
-// ---------- 図の計算 ----------
-type Flow = Vec<Vec<f32>>; // チャンネルごとの波形
-/// 計算中の部品。de = 出口ごとの波形, ire = 入ってきた波形(遅らせる部品だけ), z = フィルターの覚え, p = 発振器の位置
+// ---------- computing the graph ----------
+type Flow = Vec<Vec<f32>>; // one waveform per channel
+/// A node being computed: waveforms per output, incoming waveforms (delays only), z = filter memory, p = oscillator phase
 struct Inner2 {
     f: Rc<Node>,
     ch: usize,
@@ -483,7 +483,7 @@ fn arith(finish_at: &Rc<Node>, n: usize, origin: Option<&Stereo>) -> R<Flow> {
     let e: Vec<Vec<usize>> = v.iter().map(|f| parents(f).iter().map(|x| find_index(&v, x).unwrap()).collect()).collect();
     let tuple_fn = cycles_in(&e);
     let mut s: Vec<Inner2> = v.iter().map(|f| Inner2 { f: f.clone(), ch: 1, de: vec![], incoming: vec![], z: vec![], p: 0.0 }).collect();
-    // チャンネルの数を決める。輪があるので、変わらなくなるまで
+    // settle the number of channels. There can be loops, so repeat until nothing changes
     let prop = |f: &Node, k: &str| f.z.borrow().get(k).cloned().unwrap_or(J::Undef);
     let bufch = |f: &Node| match prop(f, "buffer") {
         J::Obj(o) => match &o.n {
@@ -514,7 +514,7 @@ fn arith(finish_at: &Rc<Node>, n: usize, origin: Option<&Stereo>) -> R<Flow> {
             x.de[0] = vec![m.l.clone(), m.r.clone()]
         }
     }
-    // 部品 i の入り口 k に来る波形を足し合わせる。c = いくつのチャンネルにするか
+    // sum the waveforms that arrive at input k of node i. c = number of channels wanted
     let expect = |s: &[Inner2], inputs: &[(usize, usize)], c: usize, a: usize, b: usize, separate: bool| -> Flow {
         let mut o = vec![vec![0f32; b - a]; c];
         for (j, d) in inputs {
@@ -819,7 +819,7 @@ fn arith(finish_at: &Rc<Node>, n: usize, origin: Option<&Stereo>) -> R<Flow> {
             susumu(&mut s, k[0], 0, n, false)?;
             continue;
         }
-        // 輪: 遅らせる部品は前の回までの音だけで先に出し、残りを順番に、最後に入り口をためる
+        // a loop: delays first give out what they heard up to the last block, then the rest in order, and at the end the inputs are stored
         let (slow_nodes, opt_num): (Vec<usize>, Vec<usize>) = k.iter().partition(|i| v[**i].name == "Delay");
         if slow_nodes.is_empty() {
             return throw("a loop of nodes needs a Delay");
@@ -851,7 +851,7 @@ fn arith(finish_at: &Rc<Node>, n: usize, origin: Option<&Stereo>) -> R<Flow> {
     }
     Ok(s.swap_remove(0).de.swap_remove(0))
 }
-/// 輪になっている所をひとまとめにして、入り口から順に並べる
+/// Orders the nodes from the inputs on, with each loop as one group
 fn cycles_in(e: &[Vec<usize>]) -> Vec<Vec<usize>> {
     struct S<'a> {
         e: &'a [Vec<usize>],
@@ -899,7 +899,7 @@ fn cycles_in(e: &[Vec<usize>]) -> Vec<Vec<usize>> {
     }
     s.o
 }
-/// フィルターの係数。lowpass と highpass の Q はデシベル
+/// Filter coefficients. Q is in decibels for lowpass and highpass
 fn filter_stage(ty: &str, hz: f64, q: f64, db: f64, sr: f64) -> R<[f64; 5]> {
     let w = PI * (hz / (sr / 2.0)).clamp(0.0, 1.0);
     let (s, c) = w.sin_cos();
@@ -935,7 +935,7 @@ fn filter_stage(ty: &str, hz: f64, q: f64, db: f64, sr: f64) -> R<[f64; 5]> {
     };
     Ok([b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0])
 }
-/// 譜面が曲全体の出口に加工をつないでいたら、できあがった曲をそこに通す
+/// If the score put effects on the output of the whole song, runs the finished song through them
 pub fn run_master(o: Stereo) -> R<Stereo> {
     let Some((_, base_url, g)) = MASTER.with_borrow(|z| z.clone()) else { return Ok(o) };
     let J::Obj(w) = &base_url.finish_at else { return Ok(o) };

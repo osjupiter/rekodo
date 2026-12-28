@@ -1,9 +1,9 @@
 // Based on Strudel, rewritten in Rust by the rekodo project in December 2026. AGPL-3.0-or-later, see NOTICE.md
 // Copyright (C) 2024 Strudel contributors - see <https://codeberg.org/uzu/strudel/src/branch/main/packages/core/signal.mjs>
-//! 切れ目のない波と乱数。乱数は時刻から決まるので、同じ譜面なら毎回同じ (Strudelと同じ値になる)
+//! Continuous waves and random numbers. The random numbers come from the time, so a score gives the same ones every run (and the same as Strudel)
 use crate::{js::V, pattern::*};
 use std::{cell::Cell, f64::consts::PI};
-thread_local! { static SEED: Cell<f64> = const { Cell::new(0.0) }; pub static PRECISE: Cell<bool> = const { Cell::new(false) } } // seed(…) の番号, useRNG('precise')
+thread_local! { static SEED: Cell<f64> = const { Cell::new(0.0) }; pub static PRECISE: Cell<bool> = const { Cell::new(false) } } // the number of seed(…), and useRNG('precise')
 fn number_of(f: impl Fn(f64) -> f64 + 'static) -> Pat {
     Pat::new_buffer(move |t| V::Num(f(t.f())))
 }
@@ -31,7 +31,7 @@ fn blend(t: f64, i: u32, seed_of: f64) -> f64 {
     x ^= x >> 16;
     x as f64 / 4294967296.0
 }
-/// 時刻 t の乱数を n 個 (1個のときは 0〜1、2個以上はマイナスも出る)
+/// n random numbers at time t (0 to 1 for a single one; two or more can be negative)
 pub fn rands(t: f64, n: usize) -> Vec<f64> {
     let seed_of = SEED.get();
     if PRECISE.get() {
@@ -60,7 +60,7 @@ pub fn rand() -> Pat {
 pub fn irand(n: f64) -> Pat {
     number_of(move |t| (r1(t) * n).trunc())
 }
-/// seed(n): 中の乱数を別のものにする
+/// seed(n): switches to another set of random numbers
 pub fn seed_of(p: &Pat, f: impl Fn(f64) -> f64 + 'static) -> Pat {
     let (p, k) = (p.clone(), p.to_num);
     Pat::new(move |s| {
@@ -72,11 +72,11 @@ pub fn seed_of(p: &Pat, f: impl Fn(f64) -> f64 + 'static) -> Pat {
     })
     .with_steps(k)
 }
-/// with の値が x 以下の所を消す
+/// Removes the parts where the value of `with` is x or less
 pub fn thin_out(p: &Pat, with: &Pat, x: f64) -> Pat {
     p.join_with(&with.keep(move |h| h.v.num().is_some_and(|v| v > x)), false, |a, _| Some(a.clone()))
 }
-/// 0〜1の値で、並びのどれかを選ぶ
+/// Picks one of the patterns by a value from 0 to 1
 pub fn choose(p: &Pat, v: Vec<Pat>, t: Join) -> Pat {
     if v.is_empty() {
         return Pat::silence();
@@ -119,7 +119,7 @@ fn berlin(t: f64) -> f64 {
     let p = r1(a);
     (p + (t - a) * r1(a + 1.0)) / 2.0
 }
-/// 名前のついた波
+/// Waves that have a name
 pub fn new_buffer(n: &str) -> Option<Pat> {
     if let Some(b) = n.strip_suffix('2')
         && !["log"].contains(&b)
@@ -160,7 +160,7 @@ pub fn new_buffer(n: &str) -> Option<Pat> {
         _ => return None,
     })
 }
-/// 音と音のあいだを、なめらかにつなぐ
+/// Interpolates smoothly between notes
 pub fn smooth(p: &Pat) -> Pat {
     let p = p.clone();
     Pat::new(move |s| {

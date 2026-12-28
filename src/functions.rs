@@ -2,7 +2,7 @@
 // Copyright (C) 2025 Strudel contributors - see <https://codeberg.org/uzu/strudel/src/branch/main/packages/core/pattern.mjs>
 // Copyright (C) 2024 Strudel contributors - see <https://codeberg.org/uzu/strudel/src/branch/main/packages/core/signal.mjs>
 // Copyright (C) 2022 Strudel contributors - see <https://codeberg.org/uzu/strudel/src/branch/main/packages/core/controls.mjs>
-//! 譜面から使える関数。名前も意味もStrudelと同じ。ここにないものは「知らない」と止まる
+//! Functions that scores can use, with the same names and meanings as in Strudel. Anything that is not here stops the run as unknown
 use crate::{
     assets::{self, Clip},
     controls::{self, Ks, search},
@@ -18,7 +18,7 @@ use std::{
     collections::HashMap,
     rc::Rc,
 };
-/// 譜面の samples({…}) に書いてある音: 名前, 元の高さ, 音 (同じ名前と高さがいくつもあれば、書いた順に n で選ぶ)
+/// The sounds in the score's samples({…}): name, original pitch, sound (if several share name and pitch, n picks one in the order written)
 #[derive(Default)]
 pub struct Library {
     pub sound: Vec<(String, f64, Clip)>,
@@ -26,15 +26,15 @@ pub struct Library {
 }
 thread_local! {
     pub static SAMPLE_LIB: RefCell<Library> = Default::default();
-    pub static CPS: Cell<f64> = const { Cell::new(0.5) };   // 1秒に何小節か
-    pub static LENGTH: Cell<Option<f64>> = const { Cell::new(None) };   // 最後に動いた arrange の小節数
-    pub static DEFAULTS: RefCell<Obj> = Default::default();   // setDefaultValue で決めた値
-    pub static GAIN_CURVE: RefCell<Option<V>> = Default::default();   // setGainCurve の関数
-    pub static ALIASES: RefCell<Vec<(String, String)>> = Default::default();   // soundAlias, aliasBank: 別名, 本名
-    static USER_FNS: RefCell<HashMap<String, FnSpec>> = Default::default();   // 譜面が register で足した関数
+    pub static CPS: Cell<f64> = const { Cell::new(0.5) };   // bars per second
+    pub static LENGTH: Cell<Option<f64>> = const { Cell::new(None) };   // number of bars of the last arrange
+    pub static DEFAULTS: RefCell<Obj> = Default::default();   // set by setDefaultValue
+    pub static GAIN_CURVE: RefCell<Option<V>> = Default::default();   // the function given to setGainCurve
+    pub static ALIASES: RefCell<Vec<(String, String)>> = Default::default();   // soundAlias, aliasBank: alias, real name
+    static USER_FNS: RefCell<HashMap<String, FnSpec>> = Default::default();   // functions the score added with register
     static PLAYING: RefCell<PlayList> = Default::default(); static JOIN_MODE: RefCell<String> = RefCell::new("in".into());
 }
-/// $: で並べた曲と、all / each
+/// The patterns written with $:, and all / each
 #[derive(Default)]
 struct PlayList {
     v: Vec<(String, Pat)>,
@@ -42,7 +42,7 @@ struct PlayList {
     all: Vec<V>,
     each: Option<V>,
 }
-// ---------- 計算 ----------
+// ---------- arithmetic ----------
 pub fn to_num(v: &V) -> Option<f64> {
     match v {
         V::Str(s) => parse_num(s).or_else(|| note_num(s)),
@@ -107,7 +107,7 @@ fn arith(k: &str, a: &V, b: &V) -> V {
         _ => i(|a, b| a.wrapping_shr(b as u32)),
     })
 }
-/// 2つの音の中身を合わせる。両方にあるつまみだけ計算して、片方にしかないものはそのまま残る
+/// Combines the contents of two notes. Only controls that both have are calculated, the others stay as they are
 fn merge(k: &str, a: &V, b: &V) -> V {
     let object = |v: &V| if let V::Obj(o) = v { o.clone() } else { Rc::new([("value", v.clone())].into_iter().collect::<Obj>()) };
     if !matches!(a, V::Obj(_)) && !matches!(b, V::Obj(_)) {
@@ -130,7 +130,7 @@ fn merge(k: &str, a: &V, b: &V) -> V {
     }
     V::Obj(Rc::new(o))
 }
-/// p と q を合わせる。how は、どっちの刻みで合わせるか
+/// Combines p and q. `how` says whose timing is kept
 fn combine(p: &Pat, k: &str, how: &str, q: &Pat) -> Pat {
     let ks = k.to_string();
     let f = Rc::new(move |a: &V, b: &V| match merge(&ks, a, b) {
@@ -170,7 +170,7 @@ fn combine(p: &Pat, k: &str, how: &str, q: &Pat) -> Pat {
 fn set(p: &Pat, v: V) -> Pat {
     combine(p, "set", "in", &Pat::pure(v))
 }
-/// つまみの値を、名前のついた形にする
+/// Gives a control value its name
 fn control_map(ks: &Ks, v: V) -> V {
     let (mut o, v) = match &v {
         V::Obj(b) if b.contains_key("value") => {
@@ -200,11 +200,11 @@ fn set_control(p: &Pat, n: &str, v: V) -> Pat {
     let ks = search(n).unwrap();
     set(p, control_map(&ks, v))
 }
-// ---------- 小さい道具 ----------
+// ---------- small helpers ----------
 fn exists<'a>(a: &'a [V], i: usize, n: &str) -> R<&'a V> {
     a.get(i).ok_or(format!("{n} needs more arguments"))
 }
-/// 関数にパターンを渡す。並びを聞いている途中でも呼ばれるので、間違いは取っておいて後で知らせる
+/// Passes a pattern to a function. This can happen while a pattern is queried, so errors are kept and reported later
 fn call_pat(f: &V, a: &[V]) -> Pat {
     if let V::Pat(p) = f {
         return p.clone();
@@ -244,7 +244,7 @@ fn list_of(l: &V) -> R<Vec<V>> {
         v => Ok(vec![v.clone()]),
     }
 }
-/// JSの関数に渡す音の形
+/// The form in which notes are passed to JS functions
 fn hap_v(h: &Hap) -> V {
     let s = |s: Span| Obj::construct([("begin", V::Num(s.0.f())), ("end", V::Num(s.1.f())), ("duration", V::Num((s.1 - s.0).f()))]);
     let tag = h.tags.as_ref().and_then(|f| f.get("tags")).cloned();
@@ -296,7 +296,7 @@ pub fn euclid(k: i64, n: i64, rot: i64, p: &Pat) -> Pat {
     b.rotate_right(rot.rem_euclid(total) as usize);
     p.fast(cb).struct_(&Pat::sequence(b.into_iter().map(pure_bool).collect())).slow(cb)
 }
-/// 形を少しずつ変える (euclidish, morph)
+/// Changes a shape gradually (euclidish, morph)
 fn morph(a: &[V], b: &[V], by: Frac) -> Pat {
     let pos =
         |l: &[V]| l.iter().enumerate().filter(|x| x.1.truthy()).map(|(i, _)| Frac::new(i as i128, l.len() as i128)).collect::<Vec<_>>();
@@ -320,7 +320,7 @@ fn morph(a: &[V], b: &[V], by: Frac) -> Pat {
     })
     .split_cycles()
 }
-/// ほかの並びを番号や名前で選ぶ
+/// Picks other patterns by number or name
 fn pick_from(shelf: &V, p: &Pat, wraps: bool) -> R<Pat> {
     let n = match shelf {
         V::List(l) => l.len(),
@@ -354,7 +354,7 @@ fn as_pat(v: &V) -> Pat {
         v => Pat::pure(v.clone()),
     }
 }
-/// あとで lfo などが名前で探せるように、どのつまみを揺らすか書いておく
+/// Records which control is modulated, so that lfo and the like can find it by name later
 fn add_mod(p: &Pat, sort_of: &str, a: &[V]) -> R<Pat> {
     let Some(V::Obj(o)) = a.first() else { return Err(format!("{sort_of} needs {{ control: …, … }}")) };
     let name = |k: &str| -> String {
@@ -459,7 +459,7 @@ fn fx(p: &Pat, a: &[V]) -> R<Pat> {
         Some(V::Obj(Rc::new(o)))
     }))
 }
-/// 1歩ずつ削っていった並び
+/// Pattern with one more step removed each time
 fn tapered(p: &Pat, a: &V) -> Vec<Pat> {
     let Some(k) = p.to_num else { return vec![p.clone()] };
     let (a, n) = match a {
@@ -486,7 +486,7 @@ fn taper_list(v: Vec<Pat>) -> Pat {
     let k = v.iter().fold(ZERO, |a, p| a + p.to_num.unwrap_or(ZERO));
     Pat::poly_steps(v.into_iter().map(|p| (Some(p.to_num.unwrap_or(ONE)), p)).collect()).with_steps(Some(k))
 }
-/// 録音を n 個に切る
+/// Slices a recording into n parts
 fn tokenize(n: i64) -> Vec<(f64, f64)> {
     (0..n.max(0)).map(|i| (i as f64 / n as f64, (i + 1) as f64 / n as f64)).collect()
 }
@@ -519,8 +519,8 @@ fn slice(n: &Pat, i: &Pat, o: &Pat) -> Pat {
 fn length(h: &Hap) -> f64 {
     h.whole.map_or(1.0, |w| (w.1 - w.0).f())
 }
-// ---------- 関数の表 ----------
-/// params=受け取る数(パターン自身もふくむ), split_cycles=引数もパターンにできる, ho=歩数をそのまま残す, step=歩数でつなぐ, f=譜面で作った関数
+// ---------- table of functions ----------
+/// params = number of arguments (including the pattern itself), split_cycles = arguments can be patterns too, ho = keeps the number of steps, step = joins by steps, f = a function made in the score
 #[derive(Clone)]
 struct FnSpec {
     params: usize,
@@ -529,14 +529,14 @@ struct FnSpec {
     step: bool,
     f: Option<V>,
 }
-/// 「名前,別名 受け取る数 印」。印: n=引数をパターンのまま渡す h=歩数を残す s=歩数でつなぐ
+/// "name,alias arguments marks". Marks: n = passes arguments as patterns  h = keeps the steps  s = joins by steps
 const SPEC: &str = "arpWith 2;arp 2 n;round 1;floor 1;log2 1;ceil 1;toBipolar 1;fromBipolar 1;range 3;rangex 3;range2 3;ratio 1;compress 3;compressSpan,compressspan 2;fastGap,fastgap 2;focus 3;focusSpan,focusspan 2;ply 2;fast 2 h;slow,sparsity 2;inside 3;outside 3;lastOf 3;firstOf,every 3;apply 2;cpm 2;early 2 h;late 2 h;zoom 3;zoomArc,zoomarc 2;bite 3 n;isobite,cyclestruct,cycleStruct 2 n;linger 2 h;segment,seg 2;swingBy 3;swing 2;invert,inv 1 h;when 3;off 3;brak 1;rev 1 nh;revv 1;pressBy 2;press 1;palindrome 1 h;\
 echoWith,echowith,stutWith,stutwith 4;applyN 3;plyWith,plywith 3;plyForEach,plyforeach 3;iter 2 h;iterBack,iterback 2 h;repeatCycles 2 h;chunk,slowchunk,slowChunk 3 h;chunkBack,chunkback 3 h;fastchunk,fastChunk 3 h;chunkinto,chunkInto 3;chunkbackinto,chunkBackInto 3;bypass 2 h;ribbon,rib 3;filter 2;filterWhen 2;within 4;pace,steps 2;take,s_add 2 s;drop,s_sub 2 s;extend,s_extend 2 s;replicate 2 s;expand,s_expand 2 s;contract,s_contract 2 s;shrink,s_taper 2 s;grow 2 s;beat 3;shuffle 2;scramble 2;seed 2;degradeByWith 3;degradeBy 2 h;degrade 1 h;undegradeBy 2 h;undegrade 1 h;\
 sometimesBy 3;sometimes 2;someCyclesBy 3;someCycles 2;often 2;rarely 2;almostNever 2;almostAlways 2;never 2;always 2;smooth 1;pick 2;pickmod 2;pickF 3;pickmodF 3;pickOut 2;pickmodOut 2;pickRestart 2;pickmodRestart 2;pickReset 2;pickmodReset 2;inhabit,pickSqueeze 2;inhabitmod,pickmodSqueeze 2;euclid 3;bjork 2;euclidrot,euclidRot 4;euclidLegato 3;euclidLegatoRot 4;euclidish,eish 4;adsr 2;ad 2;ds 2;ar 2;control 2;sysex 2;as 2;scrub 2 n;hurry 2;juxBy,juxby 3;juxFlipBy,juxflipby,fluxBy,fluxby 3;jux 2;juxFlip,juxflip,flux 2;echo 4;stut 4;hsla 5;hsl 4;\
 chop 2;striate 2;loopAt,loopat 2;slice 3 n;splice 3 n;fit 1;loopAtCps,loopatcps 3;timeline 2 n;transpose,trans 2;scaleTranspose,scaleTrans,strans 2;scale 2 h;voicings 2;rootNotes 2;voicing 1";
-/// 絵をかくだけ、文字を出すだけのもの。音は変わらないので、そのまま通す
+/// Functions that only draw or print. They do not change the sound, so the pattern passes through
 const E: &str = "pianoroll punchcard wordfall spiral pitchwheel scope fscope tscope spectrum waveform draw animate drawLine onPaint markcss log logValues print onTrigger onTriggerTime onSchedule colour rescale moveXY zoomIn";
-/// 書き出しでは意味がないもの: 理由
+/// Functions that mean nothing when exporting, with the reason
 const OUTPUT_ONLY: &[(&str, &str)] = &[
     ("midi", "sends to MIDI devices, so it cannot be rendered"),
     ("osc", "sends to other apps, so it cannot be rendered"),
@@ -575,7 +575,7 @@ fn table(n: &str) -> Option<FnSpec> {
     thread_local! { static M: HashMap<&'static str, FnSpec> = SPEC.split(';').flat_map(|l| { let mut w = l.split(' '); let name = w.next().unwrap(); let params = w.next().unwrap().parse().unwrap(); let s = w.next().unwrap_or(""); let h = FnSpec { params, split_cycles: !s.contains('n'), with_steps: s.contains('h'), step: s.contains('s'), f: None }; name.split(',').map(move |x| (x, h.clone())) }).collect(); }
     USER_FNS.with_borrow(|j| j.get(n).cloned()).or_else(|| M.with(|m| m.get(n).cloned()))
 }
-/// 引数がパターンなら、その値ごとに関数を動かしてつなぐ
+/// If an argument is a pattern, runs the function for each of its values and joins the results
 fn run_method(n: &str, h: &FnSpec, a: &[V], p: &Pat) -> R<Pat> {
     let inner = {
         let (n, f) = (n.to_string(), h.f.clone());
@@ -628,7 +628,7 @@ fn call_method(n: &str, h: &FnSpec, a: &[V], p: &Pat) -> R<Pat> {
     }
     run_method(n, h, a, p)
 }
-/// 関数の中身。a は値(数・文字・関数・配列)になっている
+/// The functions themselves. a holds plain values (numbers, text, functions, arrays)
 fn apply_method(name: &str, a: &[V], p: &Pat) -> R<Pat> {
     let n = |i: usize| exists(a, i, name).and_then(|v| to_num(v).ok_or(format!("{name} needs a number (got {})", v.text())));
     let b = |i: usize| n(i).and_then(|x| if x.is_finite() { Ok(Frac::from_val(x)) } else { Err(format!("{name} got an invalid number")) });
@@ -1227,7 +1227,7 @@ fn apply_method(name: &str, a: &[V], p: &Pat) -> R<Pat> {
         }
     })
 }
-/// 長さのわからない値1つで包む (Strudelの reify(x).fmap(…).innerJoin() と同じ区切り方)
+/// Wraps with a single value of unknown length (splits like Strudel's reify(x).fmap(…).innerJoin())
 trait Event {
     fn single(self) -> Pat;
 }
@@ -1267,7 +1267,7 @@ fn bite(p: &Pat, n: &Pat, i: &Pat) -> Pat {
         p.zoom(a, a + ONE / n)
     })
 }
-/// 同時に鳴る音を1つの配列にまとめる
+/// Collects notes that sound together into one array
 fn collect_params(p: &Pat) -> Pat {
     p.haps(|h| {
         let mut o: Vec<Vec<Hap>> = vec![];
@@ -1280,8 +1280,8 @@ fn collect_params(p: &Pat) -> Pat {
         o.into_iter().map(|g| Hap { v: V::list(g.iter().map(hap_v).collect()), ..g[0].clone() }).collect()
     })
 }
-// ---------- 関数を名前で探す ----------
-/// 足りないうちは残りを待つ関数にする: every(4, rev) や fast(2) のように、まだパターンをもらっていない形で渡せる
+// ---------- finding functions by name ----------
+/// With arguments missing, gives a function that waits for the rest, so that every(4, rev) and fast(2) can be passed on before they get a pattern
 fn curry(n: &str, k: usize, f: Builder1, before: Vec<V>) -> V {
     let name = n.to_string();
     V::tuple_fn(&format!("=>{}", k - before.len()), move |a| {
@@ -1316,7 +1316,7 @@ fn poly_steps(a: &[V]) -> R<Pat> {
     let p = Pat::poly_steps(v);
     Ok(if k.is_some() { p.with_steps(k) } else { p })
 }
-/// 歩数のちがう並びを、いちばん長いものに合わせて重ねる。align: 0=左 1=右 2=まんなか
+/// Stacks patterns with different numbers of steps, aligned to the longest. align: 0 = left, 1 = right, 2 = centre
 fn align_steps(v: Vec<Pat>, align: u8) -> Pat {
     if v.len() < 2 {
         return v.into_iter().next().unwrap_or(Pat::silence());
@@ -1390,7 +1390,7 @@ fn tour(p: &Pat, m: &[Pat]) -> Pat {
     v.extend(m.iter().cloned());
     Pat::poly_steps(v.into_iter().map(|p| (Some(p.to_num.unwrap_or(ONE)), p)).collect())
 }
-/// [値, 重み] の中から、重みに合わせて選ぶ
+/// Picks from [value, weight] pairs by weight
 fn weighted_pick(r: &Pat, a: &[V], t: Join) -> R<Pat> {
     let mut sum = Pat::pure(V::Num(0.0));
     let (mut v, mut w) = (vec![], vec![]);
@@ -1465,7 +1465,7 @@ fn samples(a: &[V], frame: usize) -> R<V> {
     register_clips(v);
     Ok(V::Undef)
 }
-/// 書いてある録音の一覧
+/// The recordings listed there
 fn sample_map(a: &[V], frame: usize) -> R<Vec<(String, f64, Clip)>> {
     let gh = |b: &str, k: &str| {
         let b = b.strip_prefix("bubo:").map_or(b.to_string(), |r| format!("github:Bubobubobubobubo/dough-{r}"));
@@ -1539,7 +1539,7 @@ fn register_clips(v: Vec<(String, f64, Clip)>) {
         r.sound.extend(v)
     })
 }
-/// strudel.cc が最初から読みこんでいる録音。譜面の samples にない名前は、ここを順にさがす
+/// The recordings strudel.cc loads by default. Names that are not in the score's samples are looked up here in order
 const FIRST_MAPS: [&str; 8] = [
     "tidalcycles/uzu-drumkit/main/strudel",
     "felixroos/dough-samples/main/tidal-drum-machines",
@@ -1550,7 +1550,7 @@ const FIRST_MAPS: [&str; 8] = [
     "felixroos/dough-samples/main/Dirt-Samples",
     "felixroos/dough-samples/main/EmuSP12",
 ];
-/// さがした名前と、その本名 (RolandTR909 を TR909 と書いたときなど)
+/// The name that was looked up and its real name (as when RolandTR909 is written TR909)
 pub fn find_sounds(expect: &std::collections::BTreeSet<String>) -> R<HashMap<String, String>> {
     let gh = "https://raw.githubusercontent.com/";
     let mut o = HashMap::new();
@@ -1598,9 +1598,9 @@ pub fn find_sounds(expect: &std::collections::BTreeSet<String>) -> R<HashMap<Str
     }
     Ok(o)
 }
-/// lfo などの、1つ目が設定で2つ目が番号の3つ
+/// The three whose first argument is the settings and whose second is a number, such as lfo
 const MOD_KINDS: [&str; 3] = ["lfo", "env", "bmod"];
-/// 譜面のどこからでも使える名前
+/// Names that can be used anywhere in a score
 pub fn name(n: &str) -> Option<V> {
     if let Some(ks) = search(n) {
         return Some(V::tuple_fn(n, move |a| {
@@ -1761,7 +1761,7 @@ pub fn name(n: &str) -> Option<V> {
                 })
             }))
         }),
-        // partials([…]) だけで始める書き方は、Strudelでも1つ目しか効かない
+        // when it starts from partials([…]) alone, only the first one counts in Strudel too
         "parray" => wrap_fn(|a| arrange_seq(&list_of(exists(a, 0, "parray")?)?)),
         "partials" | "phases" => {
             let name = n.to_string();
@@ -1777,7 +1777,7 @@ pub fn name(n: &str) -> Option<V> {
             let name = n.to_string();
             Some(V::tuple_fn(n, move |a| pf(add_mod(&Pat::pure(Obj::construct([])), &name, a)?)))
         }
-        // 乱数で選ぶもの
+        // random choices
         "run" => wrap_fn(|a| Ok(sg::run(&exists(a, 0, "run")?.pat()?))),
         "randrun" => wrap_fn(|a| Ok(sg::randrun(frac(exists(a, 0, "randrun")?)?.0))),
         "irand" => wrap_fn(|a| Ok(exists(a, 0, "irand")?.pat()?.unwrap_pat(|v| sg::irand(v.num().unwrap_or(0.0))))),
@@ -1853,7 +1853,7 @@ pub fn name(n: &str) -> Option<V> {
             let g = |i: usize, d: f64| a.get(i).map_or(Ok(Pat::pure(V::Num(d))), |x| x.pat());
             Ok(base(&pats(&a[..1.min(a.len())])?.into_iter().next().unwrap_or(Pat::silence()), &g(1, 10.0)?, &g(2, 0.0)?))
         }),
-        // 速さと、決まりごと
+        // tempo and settings
         "setcps" | "setCps" => f(|a| {
             CPS.set(single_num(exists(a, 0, "setcps")?)?);
             pf(Pat::silence())
@@ -2043,7 +2043,7 @@ pub fn name(n: &str) -> Option<V> {
         _ => None,
     }
 }
-/// 数を1つ渡して数を受け取る
+/// Takes one number and returns a number
 pub fn call_num(f: &V, x: f64) -> R<f64> {
     call(f, &[V::Num(x)])?.num().ok_or("the setGainCurve function did not return a number".into())
 }
@@ -2062,7 +2062,7 @@ fn stack_mode(n: &str, v: Vec<Pat>) -> R<Pat> {
         _ => return Err(format!("stackBy has no mode named {n}")),
     })
 }
-/// JavaScriptのもともとの道具
+/// JavaScript's built-ins
 fn jsno(n: &str) -> Option<V> {
     let m = |n: &str, f: fn(f64) -> f64| {
         (n.to_string(), V::tuple_fn(n, move |a| Ok(V::Num(f(a.first().and_then(|x| x.num()).unwrap_or(f64::NAN))))))
@@ -2150,7 +2150,7 @@ fn jsno(n: &str) -> Option<V> {
         _ => Some(V::tuple_fn(n, |a| Ok(V::Bool(a.first().and_then(|x| x.num()).is_some_and(f64::is_finite))))),
     }
 }
-/// カッコなしで取れるもの: .add.out(…) や .p1
+/// What can be taken without parentheses: .add.out(…) and .p1
 pub fn inner(p: &Pat, n: &str) -> Option<V> {
     let start_index = n.strip_prefix(['p', 'd']).filter(|x| x.len() == 1 && ("1"..="9").contains(x));
     if start_index.is_some() {
@@ -2181,7 +2181,7 @@ pub fn inner(p: &Pat, n: &str) -> Option<V> {
     o.insert("()", V::tuple_fn(n, move |a| method(&p, &k, a)));
     Some(V::Obj(Rc::new(o)))
 }
-/// $: や 名前: で並べる。前か後ろに _ がつくと鳴らない
+/// Patterns written with $: or name:. An underscore before or after the name mutes it
 pub fn play_name(n: &str, v: &V) -> R<V> {
     let p = v.pat()?;
     if n.starts_with('_') || n.ends_with('_') {
@@ -2200,7 +2200,7 @@ pub fn play_name(n: &str, v: &V) -> R<V> {
     });
     pf(p)
 }
-/// 最後に、並べたものを1つの曲にする。名前が S で始まるものがあれば、それだけ鳴らす
+/// At the end, makes one song of them. If any name starts with S, only those play
 pub fn close(finish_at: V) -> R<Option<Pat>> {
     let k = PLAYING.take();
     let p = if k.v.is_empty() {
@@ -2227,11 +2227,11 @@ pub fn close(finish_at: V) -> R<Option<Pat>> {
     }
     Ok(Some(p))
 }
-/// 譜面が register で足した名前か
+/// Was this name added by the score with register?
 pub fn is_user_fn(n: &str) -> bool {
     USER_FNS.with_borrow(|j| j.contains_key(n))
 }
-/// 録音をまとめて n をまたいで、かけらを1つに戻す
+/// Merges fragments of a recording back into one, across n
 fn connect(p: &Pat) -> Pat {
     p.haps(|h| {
         let mut h: Vec<Hap> = h.into_iter().filter(|h| h.whole.is_some()).collect();
@@ -2252,7 +2252,7 @@ fn connect(p: &Pat) -> Pat {
         o
     })
 }
-/// どれだけ知らない書き方でも、名前を言って止まる
+/// Stops by naming whatever is unknown
 pub fn method(x: &V, n: &str, a: &[V]) -> R<V> {
     let missing = || Err(explain(n).unwrap_or_else(|| format!("{} has no .{n}() (not supported yet, or a typo)", x.text())));
     match x {
@@ -2374,7 +2374,7 @@ pub fn method(x: &V, n: &str, a: &[V]) -> R<V> {
                     _ => *v,
                 })),
             };
-        } // 時刻(分数)につく計算
+        } // calculations on times (fractions)
         V::Num(v) => {
             return Ok(match n {
                 "toFixed" => V::str(&format!("{v:.*}", a.first().and_then(|x| x.num()).unwrap_or(0.0) as usize)),

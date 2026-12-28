@@ -1,22 +1,22 @@
-//! ブラウザの中(wasm)では、ネットもffmpegも使えない。ほしいものを書き出して一度終わり、ページにそろえてもらってから動き直す
+//! In the browser (wasm) there is no network and no ffmpeg. rekodo writes down what it needs and stops, the page gets it, and rekodo starts again
 use std::{
     cell::RefCell,
     sync::atomic::{AtomicUsize, Ordering::Relaxed},
 };
 
 pub const WASM: bool = cfg!(target_family = "wasm");
-/// 「ほしいものを書き出した」という終わり方
+/// The exit code for "I wrote down what I need"
 const RETRY_CODE: i32 = 75;
 thread_local!(static WANTED: RefCell<String> = const { RefCell::new(String::new()) });
 
-/// ほしいものを1つ頼む。1行に1つ、タブで区切る
-///   ito 置く所 URL 範囲    … 取ってきて、そのまま置く
-///   oto 置く所 元 速さ     … 音のファイルを波形にほどいて置く (速さ0は、ファイルに書いてある速さのまま)
-///   gm 名前                … サウンドフォントを sound_dir/ にそろえる
+/// Asks for one thing. One per line, separated by tabs
+///   fetch PATH URL RANGE           download it and store it as it is
+///   decode PATH SOURCE RATE LABEL  decode an audio file to samples (rate 0 keeps the rate written in the file)
+///   font NAME                      put a soundfont into sound_dir/
 pub fn want(x: &[&str]) {
     WANTED.with_borrow_mut(|h| *h += &(x.join("\t") + "\n"))
 }
-/// 頼んだものがそろうまで待つ (ここで終わって、はじめから動き直す)
+/// Waits for everything asked for (stops here and starts over from the beginning)
 pub fn wait() -> ! {
     std::fs::create_dir_all("cache").unwrap();
     std::fs::write("cache/wanted", WANTED.take()).unwrap();
@@ -27,7 +27,7 @@ pub fn wait_if_wanted() {
         wait()
     }
 }
-/// まだ取っていないものを、まとめて頼む
+/// Asks for everything that is not here yet, all at once
 pub fn want_all(u: &[String]) {
     for u in u.iter().filter(|u| !crate::assets::exists(u)) {
         crate::assets::want_url(u);

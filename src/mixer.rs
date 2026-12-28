@@ -1,7 +1,7 @@
 // Based on Strudel, rewritten in Rust by the rekodo project in December 2026. AGPL-3.0-or-later, see NOTICE.md
 // Copyright (C) 2022 Strudel contributors - see <https://codeberg.org/uzu/strudel/src/branch/main/packages/superdough/superdough.mjs>
 // Copyright (C) 2025 Strudel contributors - see <https://codeberg.org/uzu/strudel/src/branch/main/packages/superdough/superdoughoutput.mjs>
-//! 音の一覧(1行1音)をそのまま鳴らす。Strudelの答えと比べる用
+//! Plays a list of notes (one per line) as it is
 use crate::{
     dsp::*,
     modulate::{BLOCK_PHASE, CLOCK, reliance, reset_reliance},
@@ -17,7 +17,7 @@ use std::{
         atomic::{AtomicUsize, Ordering::Relaxed},
     },
 };
-/// 頭の小節, 長さ, つまみ
+/// Start bar, length, controls
 pub type Event = (f64, f64, Params);
 fn out_key(v: &Params) -> String {
     s(v, "orbit").unwrap_or("1".into())
@@ -28,7 +28,7 @@ fn exists(v: &Params, k: &str) -> bool {
 fn has_echo(v: &Params) -> bool {
     exists(v, "delay") && n(v, "delaytime").is_none_or(|x| x > 0.0) && n(v, "delayfeedback").is_none_or(|x| x > 0.0)
 }
-/// その音が中身を使う bus の番号 (s("bus:n") と bmod)
+/// Numbers of the buses this note reads from (s("bus:n") and bmod)
 fn bus_list(v: &Params) -> Vec<String> {
     let mut o = vec![];
     if s(v, "s").is_some_and(|s| s == "bus") {
@@ -51,7 +51,7 @@ fn bus_list(v: &Params) -> Vec<String> {
 }
 const REVERB_KEYS: [(&str, f64); 6] =
     [("roomsize", 2.0), ("roomfade", 0.1), ("roomlp", 15000.0), ("roomdim", 1000.0), ("irspeed", 1.0), ("irbegin", 0.0)];
-/// 出口(orbit)ひとつの、こだま・響き・djf・duck の移り変わり。時刻は秒
+/// How delay, reverb, djf and duck of one orbit change over time. Times are in seconds
 #[derive(Clone, Default, Debug, PartialEq)]
 pub struct Flow {
     echoes: Vec<(f64, f64, f64)>,
@@ -61,7 +61,7 @@ pub struct Flow {
     ch: Option<Vec<i64>>,
 }
 impl Flow {
-    /// 曲ぜんぶの音を頭から見て、出口ごとに決める。設定は、次に変える音が来るまで続く
+    /// Walks through all notes from the start and decides the settings per orbit. A setting lasts until a note changes it
     fn inspect(h: &[Event], cps: f64) -> BTreeMap<String, Flow> {
         let mut o: BTreeMap<String, Flow> = BTreeMap::new();
         for (t, _, v) in h {
@@ -113,11 +113,11 @@ impl Flow {
         }
         o
     }
-    /// 途中で変わらないなら、設定を音に書きこめばほかの出口といっしょに差分がとれる
+    /// If nothing changes along the way, the settings can be written into the notes, and the orbit shares one incremental mix with the others
     fn is_uniform(&self) -> bool {
         self.echoes.len() < 2 && self.reverbs.len() < 2 && self.djf.is_empty() && self.duck.is_empty() && self.ch.is_none()
     }
-    /// 出口の最後: djf, duck, 行き先
+    /// The end of an orbit: djf, duck, output channels
     fn finalize(&self, q: &mut Stereo) {
         if !self.djf.is_empty() {
             for c in [&mut q.l, &mut q.r] {
@@ -169,8 +169,8 @@ impl Flow {
     }
 }
 type Rendered = Arc<(Stereo, [Option<Vec<f32>>; 2])>;
-type Slot = (i64, usize, usize); // 頭のずれ、区切りの何番目か、区切りで動く部品が始まる所
-/// 長さとつまみが同じ音は、1回だけ作って使い回す。時刻そのものに頼る音だけは、毎回作る
+type Slot = (i64, usize, usize); // sample offset of the start, position within the block, where the block-based parts start
+/// Notes with the same length and controls are rendered once and reused. Only notes that depend on the time itself are rendered every time
 struct Dupes(HashMap<String, Peers>);
 #[derive(Default)]
 struct Peers {
@@ -241,7 +241,7 @@ pub fn render_all(sz: &Samples, h: &[Event], cps: f64, origin: usize, m: usize, 
             (k, b.values().flatten().map(|x| &x.2).find(|v| exists(v, "room") || has_echo(v)).unwrap_or(&b.values().next().unwrap()[0].2))
         })
         .collect();
-    // 響きの設定と雑音の種が同じ出口は、まぜてから1回だけ響かせる (たたみ込みは足し算と順番を入れかえられる)
+    // orbits with the same reverb settings and noise seed are mixed first and get one reverb (convolution and addition can swap places)
     let mut rooms: BTreeMap<String, (Vec<(f64, Params)>, u32, Mutex<Stereo>)> = BTreeMap::new();
     let find_index: Vec<String> = ks
         .iter()
@@ -263,7 +263,7 @@ pub fn render_all(sz: &Samples, h: &[Event], cps: f64, origin: usize, m: usize, 
             name
         })
         .collect();
-    // 足すだけのものは、出口ごとに持たず1本にまとめる (曲の長さぶんの波は大きい)
+    // what is only added up shares one buffer instead of one per orbit (a buffer as long as the song is large)
     let outer = Mutex::new(Stereo::new(0));
     let echoes: Vec<Mutex<Stereo>> = ks.iter().map(|_| Mutex::new(Stereo::new(0))).collect();
     let append_to = |o: &mut Stereo, a: usize, x: &Stereo, k: f32| {
@@ -327,7 +327,7 @@ pub fn render_all(sz: &Samples, h: &[Event], cps: f64, origin: usize, m: usize, 
             if !o.l.is_empty() {
                 let mut g = g.lock().unwrap();
                 if g.l.capacity() == 0 {
-                    // 少しずつ伸ばすと、伸ばすたびに倍の場所がいる。使う長さは分かっているので、先に取る
+                    // growing bit by bit needs twice the memory each time. The final length is known, so reserve it now
                     g.l.reserve_exact(m);
                     g.r.reserve_exact(m)
                 }
@@ -336,7 +336,7 @@ pub fn render_all(sz: &Samples, h: &[Event], cps: f64, origin: usize, m: usize, 
         }
     });
     let reset = origin as f64 / SR as f64;
-    // 設定が変わらない区間ごとに
+    // for each stretch with the same settings
     let rooms: Vec<(Vec<(f64, Params)>, u32, Stereo)> =
         rooms.into_values().map(|(e, t, g)| (e, t, g.into_inner().unwrap())).filter(|x| !x.2.l.is_empty()).collect();
     let echoes: Vec<Stereo> = echoes.into_iter().map(|g| g.into_inner().unwrap()).collect();
@@ -351,7 +351,7 @@ pub fn render_all(sz: &Samples, h: &[Event], cps: f64, origin: usize, m: usize, 
         }
     }
     let ir_cache = Mutex::new(HashMap::<String, Arc<OnceLock<[Vec<f32>; 2]>>>::new());
-    // できた端から外へ足す。ためておくと、そのぶん場所がいる
+    // add each result as soon as it is done. Keeping them would take that much more memory
     let add_outer = |c: usize, a: usize, y: &[f32]| {
         let mut o = outer.lock().unwrap();
         let o = if c == 0 { &mut o.l } else { &mut o.r };
@@ -422,28 +422,27 @@ fn expect(d: &[Event]) -> std::collections::BTreeSet<String> {
     }
     o
 }
-/// 先に作る小節の範囲。いま鳴っている所の少し先を、残りより先に新しくする。曲の終わりをこえたら頭に戻る
+/// The bars to update first: just ahead of what is playing, before the rest. Wraps around at the end of the song
 #[derive(Clone, Copy)]
 pub struct Dest {
     pub start_index: f64,
     pub length: f64,
     pub program: f64,
 }
-/// あと回しにした音の数
+/// Number of notes left for later
 pub static REMAINING: AtomicUsize = AtomicUsize::new(0);
-/// これより少ない直しなら、分けずに一度に作る
+/// Changes smaller than this are rendered in one go
 const FEW: usize = 24;
-/// 1音を作る重さの見当。重ねる波の数と、手間のかかる効果の数で決める
+/// A rough cost of rendering one note, from the number of stacked waves and expensive effects
 fn cost(d: f64, v: &Params) -> f64 {
     let stack_all = n(v, "unison").unwrap_or(if s(v, "s").as_deref() == Some("supersaw") { 5.0 } else { 1.0 });
     let has_fx = ["phaserrate", "stretch", "vowel", "distort", "cutoff", "hcutoff"].iter().filter(|k| v.contains_key(**k)).count();
     let fx = if let Some(ParamVal::List(f)) = v.get("FX") { f.len() * 2 } else { 0 };
     (d + n(v, "release").unwrap_or(0.0)) * (stack_all + (has_fx + fx) as f64)
 }
-/// これより重い楽器は、波形を1本べつに取っておく。直すときに、消える音を作り直して引かなくてすむ
+/// Sounds that cost more than this keep a mix of their own, so an edit does not have to render the removed notes again just to subtract them
 const HEAVY: f64 = 300.0;
-/// 差分だけ鳴らす。前に作った曲(出口の手前まで)と、そのときの音の一覧を取っておいて、消えた音は引き、増えた音は足す
-/// 波形の読み書き。丸ごとの写しを作らず、少しずつ流す
+/// Reading and writing a mix, bit by bit and without a full copy
 fn load_mix(path: &str, m: usize) -> Option<Stereo> {
     let mut f = std::fs::File::open(path).ok()?;
     if f.metadata().ok()?.len() != m as u64 * 8 {
@@ -463,7 +462,7 @@ fn load_mix(path: &str, m: usize) -> Option<Stereo> {
 }
 fn save_mix(path: &str, o: &Stereo) -> std::io::Result<()> {
     let mut f = std::fs::File::create(path)?;
-    // 先に長さを決めておく。書くたびに伸びると、ブラウザの中のファイルは毎回丸ごと写し直しになる
+    // set the length first. In the browser a file that grows is copied as a whole on every write
     f.set_len(o.l.len() as u64 * 8)?;
     let mut b = Vec::with_capacity(1 << 18);
     for c in [&o.l, &o.r] {
@@ -475,6 +474,7 @@ fn save_mix(path: &str, o: &Stereo) -> std::io::Result<()> {
     }
     Ok(())
 }
+/// Renders only the difference. Keeps the previous mix (before the end of the orbit) and its list of notes, subtracts the notes that are gone and adds the new ones
 pub fn update_mix(
     sound_dir: &str,
     h: &[Event],
@@ -513,7 +513,7 @@ pub fn update_mix(
     for l in &postfix {
         *to_num.entry(l).or_default() += 1
     }
-    // 引く音と足す音を合わせて曲ぜんぶより多いなら、前の波形は捨てて、新しい音だけで作り直すほうが早い
+    // if the notes to subtract and add outnumber the song, dropping the old mix and rendering the new notes is faster
     if !before.is_empty() && to_num.values().filter(|c| **c != 0).count() >= postfix.len() {
         before.clear();
         to_num.clear();
@@ -522,7 +522,7 @@ pub fn update_mix(
             *to_num.entry(l).or_default() += 1
         }
     }
-    // 範囲の外の直しはあと回しにして、前の音のまま残す
+    // changes outside the range wait, and the old notes stay for now
     let many = to_num.values().filter(|c| **c != 0).count() > FEW;
     let outer = |l: &str| {
         let t: f64 = l.split('\t').next().and_then(|t| t.parse().ok()).unwrap_or(0.0);
@@ -572,7 +572,7 @@ pub fn update_mix(
     std::fs::write(&fh, order + "\n" + &now_val.join("\n") + "\n").unwrap();
     (o, d.len())
 }
-/// cut / scut: 同じ番号の録音が次に鳴ったら、前の音を止める。止まる時刻(秒)を音に書いておく
+/// cut / scut: a recording stops when the next one with the same number starts. The time it stops (seconds) is written into the note
 fn tokenize(h: &mut [Event], cps: f64) {
     let (mut cut, mut scut) = (BTreeMap::<String, usize>::new(), BTreeMap::<String, (f64, Vec<usize>)>::new());
     for i in 0..h.len() {
@@ -607,12 +607,12 @@ fn tokenize(h: &mut [Event], cps: f64) {
         }
     }
 }
-/// 曲ぜんぶ。bus(n) に送った音を先にまとめて、s("bus:n") がそれを楽器のように鳴らす。返り値は曲と、作り直した音の数
+/// The whole song. What is sent to bus(n) is mixed first, and s("bus:n") plays that mix like an instrument. Returns the song and the number of notes rendered
 pub fn render_song(sound_dir: &str, h: &[Event], cps: f64, secs: f64, dir: &str, within: Option<Dest>) -> Result<(Stereo, usize), String> {
     let mut h = h.to_vec();
     tokenize(&mut h, cps);
     let flow = Flow::inspect(&h, cps);
-    // 行き先ごとに分ける。"" は外、ほかは bus の番号
+    // group by destination. "" is the main output, others are bus numbers
     let mut target: BTreeMap<String, Vec<Event>> = BTreeMap::from([(String::new(), vec![])]);
     for (a, d, v) in &h {
         let mut v = v.clone();
@@ -673,7 +673,7 @@ pub fn render_song(sound_dir: &str, h: &[Event], cps: f64, secs: f64, dir: &str,
             return Err("a bus feeds back into itself".into());
         };
         let k = rest_of.remove(i);
-        // 途中で設定が変わる出口と、djf や duck がかかる出口は、べつに取っておいて最後の仕上げを毎回かける
+        // orbits whose settings change, or that have djf or duck, keep a mix of their own and get their finish on every run
         let mut cost_by_name = BTreeMap::<String, f64>::new();
         for (_, d, v) in &target[&k] {
             *cost_by_name.entry(s(v, "s").unwrap_or_default()).or_default() += cost(d / cps, v)
@@ -722,7 +722,7 @@ pub fn render_song(sound_dir: &str, h: &[Event], cps: f64, secs: f64, dir: &str,
         sz.1.insert(k, o);
     }
 }
-/// 楽器ひとつだけ。bus へ送る音も、送る前のそのままの音で出す
+/// One sound alone. Notes that go to a bus come out as they are before the bus
 pub fn stem(sound_dir: &str, h: &[Event], cps: f64, secs: f64, dir: &str) -> Result<(Stereo, usize), String> {
     let h: Vec<Event> = h
         .iter()
@@ -736,7 +736,7 @@ pub fn stem(sound_dir: &str, h: &[Event], cps: f64, secs: f64, dir: &str) -> Res
         .collect();
     render_song(sound_dir, &h, cps, secs, dir, None)
 }
-/// duck: ほかの出口を引っこませる予約 (時刻, 始まるまで, 戻るまで, 深さ)。その出口でまだ何も鳴っていないうちの予約は、Strudelと同じく効かない
+/// Scheduled ducking of other orbits (time, onset, attack, depth). As in Strudel, it does nothing while the target orbit has not played yet
 type Ducks = Vec<(f64, f64, f64, f64)>;
 fn duck_plan(h: &[Event], cps: f64) -> BTreeMap<String, Ducks> {
     let mut o: BTreeMap<String, Ducks> = BTreeMap::new();
@@ -760,7 +760,7 @@ fn duck_plan(h: &[Event], cps: f64) -> BTreeMap<String, Ducks> {
     }
     o
 }
-/// 予約どおりに下がって戻る音量の線。戻る途中で次が来たら、そこからまた下がる
+/// The volume curve of the scheduled ducking. If the next one comes on the way back up, it goes down again from there
 fn duck_curve(e: &Ducks, m: usize) -> Vec<f32> {
     let mut o = vec![1f32; m];
     let mut now_val = 1f64;

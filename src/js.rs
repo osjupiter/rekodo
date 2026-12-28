@@ -1,5 +1,5 @@
-//! 譜面のスクリプト(JavaScript)を読んで、式の木にする。動かすのは run_loop.rs、波形の計算のような重い くり返し を速くするのは quick.rs
-//! 時計も本物の乱数も使わないので、同じ譜面からは必ず同じ音の一覧が出る。知らない書き方と知らない関数は行番号つきで止まる
+//! Reads the score's script (JavaScript) into a tree. interp.rs runs it, and fastvm.rs speeds up heavy loops such as computing a waveform
+//! It uses no clock and no real random numbers, so a score always gives the same list of notes. Unknown syntax and unknown functions stop with a line number
 pub use crate::interp::{expr_of, run_script};
 use crate::{
     interp::J,
@@ -13,7 +13,7 @@ use std::{
     rc::Rc,
 };
 pub type R<T> = Result<T, String>;
-/// 入れた順番を覚えている名前つきの箱 (JSのオブジェクトと同じ)
+/// A map that remembers insertion order (like a JS object)
 #[derive(Clone, Default, Debug)]
 pub struct Obj(Vec<(Rc<str>, V)>);
 impl Obj {
@@ -120,7 +120,7 @@ impl V {
             _ => matches!((self.num(), o.num()), (Some(a), Some(b)) if a == b),
         }
     }
-    /// 何でもパターンにする (関数や undefined も、そのままの値として)。'…' はただの文字で、ミニ記法になるのは "…" と mini('…')
+    /// Turns anything into a pattern (functions and undefined stay plain values). '…' is plain text. Only "…" and mini('…') are mini-notation
     pub fn pat(&self) -> R<Pat> {
         match self {
             V::Pat(p) => Ok(p.clone()),
@@ -129,7 +129,7 @@ impl V {
         }
     }
 }
-/// 文字を数に。読めないものは None ("e3" や "inf" は数ではない)
+/// Text to number. None if it cannot be read ("e3" and "inf" are not numbers)
 pub fn parse_num(s: &str) -> Option<f64> {
     let s = s.trim();
     if let Some(h) = s.strip_prefix("0x") {
@@ -144,7 +144,7 @@ pub fn call(f: &V, a: &[V]) -> R<V> {
         v => Err(format!("{} is not a function", v.text())),
     }
 }
-// ---------- 文字を言葉に切る ----------
+// ---------- splitting the text into tokens ----------
 #[derive(Clone, Debug, PartialEq)]
 enum T {
     Num(f64),
@@ -153,7 +153,7 @@ enum T {
     Name(String),
     Punct(&'static str),
     End,
-} // Str の bool = ミニ記法になる書き方("" か ``)
+} // the bool of Str = written in a way that means mini-notation ("" or ``)
 const GOLDEN: u64 = 0x9E3779B97F4A7C15;
 impl T {
     fn number(&self) -> u64 {
@@ -319,13 +319,13 @@ fn tokenize(s: &str) -> R<Vec<(T, usize)>> {
     o.push((T::End, ln));
     Ok(o)
 }
-// ---------- 式の木 ----------
-/// 変数1つの置き場所。中の関数からも使われる変数は、箱(J::Box1)に入れて分けあう
+// ---------- the tree ----------
+/// Where one variable lives. A variable that inner functions use too goes into a shared box (J::Box1)
 pub struct Slot {
     pub i: usize,
     pub object: Cell<bool>,
 }
-/// 変数の名前が出てきた所。置き場所が決まらなければ、Strudelの関数など外の名前
+/// A place where a variable name appears. If it has no home here, it is an outer name such as a Strudel function
 pub struct VarRef {
     pub name: Rc<str>,
     pub b: OnceCell<Rc<Slot>>,
@@ -337,13 +337,13 @@ pub enum PatternX {
     DefaultTo(Box<PatternX>, ExprNode),
     List(Vec<Option<PatternX>>, Option<Rc<Slot>>),
     Obj(Vec<(Rc<str>, PatternX)>, Option<Rc<Slot>>),
-} // 受け取り方: x, ...x, x = 1, [a, , b, ...c], {a, b: c, ...d}
+} // parameters: x, ...x, x = 1, [a, , b, ...c], {a, b: c, ...d}
 pub type ParamList = Vec<(PatternX, Option<ExprNode>)>;
 pub enum MiniX {
     ExprNode(ExprNode),
     Stmt(Vec<Stmt>),
 }
-/// 関数1つ。alloc_reg = 変数の置き場所の数, by_ref = 外から持ってくる変数, hash_key = 書いてあることの番号, is_heavy = 計算が重そうか, is_light = 思ったより軽かった回数
+/// One function: how many slots it needs, which outer variables it captures, a key for its source, whether it looks heavy, and how often it turned out lighter than it looked
 pub struct Def {
     pub params: ParamList,
     pub as_pat: MiniX,
@@ -458,7 +458,7 @@ fn number_of(n: &str) -> Option<NumLit> {
         _ => return None,
     })
 }
-/// べき乗。1の無限乗だけJavaScriptは数じゃない
+/// Power. Only in JavaScript, 1 to the power of infinity is not a number
 pub fn js_pow(x: f64, y: f64) -> f64 {
     if y == 2.0 {
         x * x
@@ -471,17 +471,17 @@ pub fn js_pow(x: f64, y: f64) -> f64 {
 struct Scope {
     name: HashMap<String, Rc<Slot>>,
     pending: Vec<Rc<VarRef>>,
-} // 1つの { } の中で作った名前と、置き場所がまだ決まっていない名前
+} // names made inside one { }, and names that have no home yet
 struct Inner {
     within: Vec<Scope>,
     alloc_reg: usize,
-} // 読んでいる途中の関数
+} // a function being read
 pub struct P {
     t: Vec<(T, usize)>,
     i: usize,
     f: Vec<Inner>,
     prefix: Vec<u64>,
-} // prefix = 言葉の番号を前から足していったもの
+} // running hash of the tokens so far
 impl P {
     pub fn new(src: &str) -> R<P> {
         let t = tokenize(src)?;
@@ -494,7 +494,7 @@ impl P {
     fn hash_key(&self, a: usize) -> u64 {
         self.prefix[self.i].wrapping_sub(self.prefix[a].wrapping_mul(GOLDEN.wrapping_pow((self.i - a) as u32)))
     }
-    /// 最後まで読む。function で書いた関数は前に出す
+    /// Reads to the end. Functions written with `function` move to the front
     pub fn program(&mut self) -> R<Vec<Stmt>> {
         let (mut v, mut f) = (vec![], vec![]);
         while self.t[self.i].0 != T::End {
@@ -512,7 +512,7 @@ impl P {
     fn is_fn_stmt(&self) -> bool {
         self.is_name("function") || self.is_name("async") && matches!(&self.t[self.i + 1].0, T::Name(x) if x == "function")
     }
-    /// bytebeat では Math. を書かなくていい
+    /// bytebeat does not need the Math. prefix
     pub fn bytebeat(src: &str) -> R<String> {
         let mut o = String::new();
         for (t, _) in tokenize(src)? {
@@ -530,7 +530,7 @@ impl P {
         }
         Ok(o)
     }
-    /// 全部読み終わったあとの、いちばん外の名前と置き場所
+    /// The outermost names and their slots, after everything has been read
     pub fn close(mut self) -> (HashMap<String, Rc<Slot>>, usize) {
         let h = self.f[0].within.pop().unwrap();
         for r in h.pending {
@@ -598,7 +598,7 @@ impl P {
     pub fn e<X>(&self, s: &str) -> R<X> {
         Err(format!("line {}: {s}", self.ln()))
     }
-    /// いまの言葉を、エラーに出す形で
+    /// The current token, as shown in errors
     fn token_text(&self) -> String {
         match &self.t[self.i].0 {
             T::Punct(x) => x.to_string(),
@@ -804,7 +804,7 @@ impl P {
         while self.eat(";") {}
         Ok(b)
     }
-    /// 中かっこの中。function で書いた関数は、書いてある場所より前からでも呼べる
+    /// Inside braces. Functions written with `function` can be called before the place they are written
     fn body(&mut self) -> R<Vec<Stmt>> {
         self.expect("{")?;
         let (mut v, mut f) = (vec![], vec![]);
@@ -828,7 +828,7 @@ impl P {
         Ok(Stmt::Box1(v, s))
     }
     fn is_arrow(&self) -> bool {
-        // ( から始まるのが関数か、ただの括弧か
+        // does ( start a function or is it just a parenthesis?
         let mut d = 0;
         let mut j = self.i;
         loop {
@@ -846,7 +846,7 @@ impl P {
             j += 1
         }
     }
-    /// (a, b = 1, ...c) から後ろ。ya = => がいる書き方
+    /// From (a, b = 1, ...c) on. The flag says whether => is required
     fn fn_paren(&mut self, arrow: bool) -> R<K> {
         let a = self.i;
         self.f.push(Inner { within: vec![Scope { name: HashMap::new(), pending: vec![] }], alloc_reg: 0 });
@@ -910,7 +910,7 @@ impl P {
             is_light: Cell::new(0),
         })))
     }
-    /// , でつないだ式。答えは最後のもの
+    /// Expressions joined with a comma. The answer is the last one
     pub fn sequence(&mut self) -> R<ExprNode> {
         let mut a = self.expr_of()?;
         while self.is(",") {
@@ -1189,7 +1189,7 @@ impl P {
         Ok(a)
     }
 }
-/// ビットの計算は32桁の整数で
+/// Bit operations use 32-bit integers
 pub fn i32w(x: f64) -> i32 {
     if x.is_finite() { x.trunc().rem_euclid(4294967296.0) as u32 as i32 } else { 0 }
 }

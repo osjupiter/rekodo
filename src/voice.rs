@@ -1,6 +1,6 @@
 // Based on Strudel, rewritten in Rust by the rekodo project in December 2026. AGPL-3.0-or-later, see NOTICE.md
 // Copyright (C) 2022 Strudel contributors - see <https://codeberg.org/uzu/strudel/src/branch/main/packages/superdough/superdough.mjs>
-//! 1音を鳴らす。パラメータの名前と計算はStrudelの音源(superdough)と同じ意味
+//! Plays one note. The parameter names and formulas mean the same as in Strudel's synth (superdough)
 use crate::{
     dsp::*,
     modulate::*,
@@ -24,8 +24,8 @@ pub struct Zone {
     pub le: f64,
     pub ch: [Arc<Vec<f32>>; 2],
 }
-/// 名前 → 音。サウンドフォントとドラムは sound_dir/index.txt から、譜面の録音と加工した音は「#番号@元の高さ」の名前で cache から
-pub struct Samples(pub HashMap<String, Vec<Zone>>, pub HashMap<String, Stereo>); // 2つ目は bus にまとめた音
+/// From name to sound. Soundfonts and drums come from sound_dir/index.txt. Recordings of the score and processed sounds come from the cache under "#key@original pitch"
+pub struct Samples(pub HashMap<String, Vec<Zone>>, pub HashMap<String, Stereo>); // the second one holds the mixes of the buses
 impl Samples {
     pub fn read_in(dir: &str, expect: &BTreeSet<String>) -> Self {
         let mut m: HashMap<String, Vec<Zone>> = HashMap::new();
@@ -69,11 +69,11 @@ impl Samples {
         Samples(m, HashMap::new())
     }
 }
-/// 周波数の決め方が WebAudio と同じフィルター (Q はデシベル)
+/// A filter that sets its frequency like WebAudio (Q in decibels)
 pub fn wf(kind: &str, f: f32, q: f32) -> Biq {
     Biq::new(kind, f, if kind == "bp" { q } else { 10f32.powf(q / 20.0) }, 0.0)
 }
-/// 口の形: 5つの山の 周波数, 大きさ, 鋭さ
+/// Vowel shapes: frequency, gain and sharpness of five peaks
 fn formants(s: &str) -> Option<[[f32; 3]; 5]> {
     let (f, g, q) = match s {
         "a" => ([660, 1120, 2750, 3000, 3350], [1.0, 0.5012, 0.0708, 0.0631, 0.0126], [80, 90, 120, 130, 140]),
@@ -96,22 +96,22 @@ fn formants(s: &str) -> Option<[[f32; 3]; 5]> {
     Some([0, 1, 2, 3, 4].map(|i| [f[i] as f32, g[i], q[i] as f32]))
 }
 
-/// 頭のサンプルが、ほんとうの始まりからどれだけ遅いか(秒)。1サンプルの16分の1に丸めて、同じ音を使い回せるようにする
+/// How late the first sample is against the real start (seconds). Rounded to 1/16 of a sample so that equal notes can be reused
 pub fn quantize(i0: usize, t0: f64) -> f64 {
     ((i0 as f64 - t0 * SR as f64) * 16.0).round().clamp(0.0, 15.0) / 16.0 / SR as f64
 }
-/// 頭のサンプル
+/// First sample
 pub fn start_index(v: &Params, t0: f64) -> usize {
     let t0 = if v.contains_key("stretch") { t0 - 0.04 } else { t0 };
     (t0 * SR as f64).ceil().max(0.0) as usize
 }
-/// 同じ音を使い回すとき、ここまで同じなら波形も同じになる
+/// When reusing a note, the waveform is the same if all of this is the same
 pub fn placement(v: &Params, t0: f64) -> (i64, usize, usize) {
     let (i0, t0) = (start_index(v, t0), if v.contains_key("stretch") { t0 - 0.04 } else { t0 });
     let t = Timing::new(t0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, i0);
     ((quantize(i0, t0) * SR as f64 * 16.0).round() as i64, t.inner(0), t.reset())
 }
-/// t0秒目に鳴らす。kai=曲の頭からの小節 (揺れの位置に使う)。返り値は 頭のサンプルと音と、こだま・響きへ送る量の揺れ。None なら音がない
+/// Plays a note at t0 seconds. bar = bars from the start of the song (for lfo phases). Returns the first sample, the sound, and the changing amounts sent to delay and reverb. None if there is no sound
 pub fn play_name(sz: &Samples, v: &Params, t0: f64, dur: f64, cycle_pos: f64, cps: f64) -> Option<(usize, Stereo, [Option<Vec<f32>>; 2])> {
     let (i0, t0) = (start_index(v, t0), if v.contains_key("stretch") { t0 - 0.04 } else { t0 });
     let sub = quantize(i0, t0);
@@ -133,12 +133,12 @@ pub fn play_name(sz: &Samples, v: &Params, t0: f64, dur: f64, cycle_pos: f64, cp
                 }
             }
         }
-    } // cut: 次の音が来たら10ミリ秒で消える
+    } // cut: fade out within 10 ms when the next note comes
     l.resize(l.len() + tail_len(v) + (fxr * SR as f64) as usize, 0.0);
     if st {
         r.resize(l.len(), 0.0)
     }
-    // FX(…) を順番に、最後に外側のつまみ
+    // the FX(…) in order, then the outer controls
     if let Some(ParamVal::List(f)) = v.get("FX") {
         for (i, f) in f.iter().enumerate() {
             if let ParamVal::Obj(f) = f {
@@ -173,7 +173,7 @@ pub fn play_name(sz: &Samples, v: &Params, t0: f64, dur: f64, cycle_pos: f64, cp
     let place = ["delay", "room"].map(|k| modulation.curve_of(None, &[k], n(v, k).unwrap_or(0.0), false));
     Some((i0, Stereo { l, r }, place))
 }
-/// 音が切れたあとも、鋭いフィルターやこだまはしばらく鳴り続ける。その長さ(サンプル)
+/// After a note ends, sharp filters and echoes ring on for a while. This is that length in samples
 fn tail_len(v: &Params) -> usize {
     let (mut b, mut k) = (0f64, 0f64);
     let mut inspect = |v: &Params, inner: bool| {
@@ -209,7 +209,7 @@ fn tail_len(v: &Params) -> usize {
     }
     ((7.0 * b / std::f64::consts::PI * SR as f64) as usize).clamp(2400, SR) + (k * SR as f64) as usize
 }
-/// 音にかける効果。順番はStrudelと同じ。r が空なら左右同じ音。fx = FX(…) の何番目か (None なら外側)
+/// The effects of a note, in Strudel's order. If r is empty, left and right are the same. fx = which FX(…) this is (None for the outer controls)
 fn apply_fx(
     sz: &Samples,
     v: &Params,
@@ -428,7 +428,7 @@ fn apply_fx(
                 width: Some((-sw, sw)),
             }
             .curve_of(t, l.len());
-            // フィルターの形は左右で同じなので、1回計算して両方に使う
+            // the curve is the same left and right, so compute it once and use it for both
             let mut z = [Moving::default(), Moving::default()];
             for i in 0..l.len() {
                 let k = Moving::coeffs("no", (c0 + e(&yc, i)) * 2f64.powf(lf[i] as f64 / 1200.0), q + e(&yq, i));
@@ -442,7 +442,7 @@ fn apply_fx(
     if fx.is_none() {
         return;
     }
-    // ここから先は FX の中だけ。外側のこだまと響きは、出口(orbit)でまとめてかける
+    // from here on only inside FX. The outer delay and reverb are applied per orbit
     if let Some(w) = n(v, "delay").filter(|w| *w > 0.0) {
         let (d, fb, dry) = (
             n(v, "delaytime").unwrap_or(n(v, "delaysync").unwrap_or(0.1875) / t.cps).min(1.0),
@@ -453,7 +453,7 @@ fn apply_fx(
             let (yd, yf, yw) = (y(&["delaytime", "delaysync"], d, false), y(&["delayfeedback"], fb as f64, false), y(&["delay"], w, false));
             if r.is_empty() {
                 *r = l.clone()
-            } // こだまの出口は左右2本になる。後ろの pan の効き方が変わる
+            } // a delay always has a stereo output, which changes how a later pan works
             for c in [&mut *l, &mut *r] {
                 let mut u = vec![0f32; c.len()];
                 for i in 0..c.len() {
@@ -487,7 +487,7 @@ fn apply_fx(
         }
     }
 }
-/// 響きの型。録音(ir)があればそれ、なければ部屋の響きを作る
+/// The impulse response: the recording (ir) if there is one, otherwise a computed room
 pub fn reverb_ir(sz: &Samples, v: &Params, seed_of: u32) -> [Vec<f32>; 2] {
     let d = n(v, "roomsize").unwrap_or(2.0);
     if let Some(z) = s(v, "ir").and_then(|x| sz.0.get(&x)) {
@@ -495,7 +495,7 @@ pub fn reverb_ir(sz: &Samples, v: &Params, seed_of: u32) -> [Vec<f32>; 2] {
     }
     room_ir(d, n(v, "roomfade").unwrap_or(0.1), n(v, "roomlp").unwrap_or(15000.0), n(v, "roomdim").unwrap_or(1000.0), seed_of)
 }
-/// フィルター3種類: 種類, つまみの名前
+/// The three kinds of filter: type and control names
 type Name = [&'static str; 14];
 const FILTERS: [(&str, Name); 3] = [
     (
@@ -556,7 +556,7 @@ const FILTERS: [(&str, Name); 3] = [
         ],
     ),
 ];
-/// 高い所や低い所を削る。ftype: 12db, ladder(低い所だけ), 24db(2回かける)。env や lfo のつまみがあれば動く
+/// Cuts highs or lows. ftype: 12db, ladder (lowpass only), 24db (applied twice). Moves if there are env or lfo controls
 fn filter_stage(
     v: &Params,
     t: &Timing,
@@ -660,7 +660,7 @@ fn filter_stage(
         }
     }
 }
-/// 歪ませ方
+/// Ways to distort
 fn shape_index(v: Option<&ParamVal>) -> usize {
     match v {
         Some(ParamVal::Str(s)) => {
@@ -707,7 +707,7 @@ fn distortion(pat_kind: usize, x: f32, k: f32) -> f32 {
         }
     }
 }
-/// 大きい音を抑える (WebAudio の DynamicsCompressor)。6ミリ秒遅れて出る
+/// Holds down loud parts (WebAudio's DynamicsCompressor). The output is 6 ms late
 fn compressor(v: &Params, l: &mut [f32], r: &mut [f32]) {
     let g = |k: &str, d: f64| n(v, k).unwrap_or(d) as f32;
     let (th, ra, kn, at, re) = (
@@ -749,7 +749,7 @@ fn compressor(v: &Params, l: &mut [f32], r: &mut [f32]) {
         }
     }
 }
-/// 立ち上がりと余韻の強さを変える
+/// Changes the strength of attack and sustain
 fn transient(a: f64, get_num: f64, t: &Timing, l: &mut [f32], r: &mut [f32]) {
     let coef = |x: f64| 1.0 - (-1.0 / SR as f64 / x).exp();
     let (automated, ks, kg) = (coef(0.003), coef(0.08), coef(0.2));
@@ -786,7 +786,7 @@ fn transient(a: f64, get_num: f64, t: &Timing, l: &mut [f32], r: &mut [f32]) {
         }
     }
 }
-/// 長さを変えずに高さを変える (stretch)。2048サンプルずつ山をずらして重ねる
+/// Changes the pitch without changing the length (stretch). Overlaps windows of 2048 samples with shifted peaks
 fn stretch(x: &[f32], i0: usize, p: &dyn Fn(usize) -> f64) -> Vec<f32> {
     const N: usize = 2048;
     let ff = Fft::new(N);

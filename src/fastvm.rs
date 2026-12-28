@@ -1,5 +1,5 @@
-//! 波形の計算のような、数ばかりの重い くり返し を速くする。くり返しに入ったところで、そのときの変数の中身を見て
-//! 番号のついた置き場所と短い命令の列に直し、まとめて動かす。直せない書き方が1つでもあれば何もせず、run_loop.rs がふつうに動かす。答えはどちらでも同じ
+//! Speeds up heavy loops over numbers, such as computing a waveform. On entering a loop it looks at the current values of the variables,
+//! compiles the loop to short instructions on numbered registers, and runs them. If anything in the loop cannot be compiled, it does nothing and interp.rs runs the loop as usual. The answer is the same either way
 use crate::{
     interp::{
         Func, Inner, J, Kind, TypedArray, arith, arr, arranged, call, construct, fetch, get_key, load_ta, method, modulo, outer, put,
@@ -8,7 +8,7 @@ use crate::{
     js::*,
 };
 use std::{collections::HashMap, rc::Rc};
-/// 速くするのをやめる(確かめ用)。答えを取っておくのもやめる
+/// Turns this off, for testing, together with the cache of function results
 pub fn slow_mode() -> bool {
     thread_local!(static Y: bool = std::env::var_os("REKODO_SLOW").is_some());
     Y.with(|y| *y)
@@ -84,14 +84,14 @@ enum Key {
     Store(usize, usize),
     Box1(usize),
     ExprNode(usize, usize),
-} // 何番目の関数の何番目の置き場所か、分けあう箱か、枝分かれした式の答えか
+} // which slot of which function, whether it is a shared box, and whether it holds the result of a branch
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Kt {
     NumLit,
     Method,
     J,
 }
-/// 式の答え: 決まっている値か、数の置き場所か(trueなら真偽)、何でもの置き場所か
+/// The result of an expression: a known value, a number register (true if it is a boolean) or a register for anything
 #[derive(Clone)]
 enum At {
     K(J),
@@ -103,7 +103,7 @@ type Q<T> = Result<T, ()>;
 struct Memory {
     pat_kind: HashMap<Key, Kt>,
     refit: bool,
-} // 書きかえる変数と、その種類。種類が変わったら最初から直し直す
+} // variables that get reassigned and their types. When a type changes, compile again from the start
 struct Function {
     id: usize,
     f: Option<Rc<Func>>,
@@ -135,7 +135,7 @@ fn pat_kind(a: &At) -> Kt {
         _ => Kt::J,
     }
 }
-/// 変数を書きかえるかもしれない式か
+/// Could this expression assign to a variable?
 fn can_change(s: &ExprNode) -> bool {
     let n = |v: &Args| v.iter().any(|x| can_change(&x.1));
     match &s.k {
@@ -147,7 +147,7 @@ fn can_change(s: &ExprNode) -> bool {
         _ => false,
     }
 }
-/// DataView の set… の名前と種類とバイト数
+/// DataView setters: name, type, size in bytes
 const VIEWS: [(&str, Kind, usize); 8] = [
     ("Int8", Kind::I8, 1),
     ("Uint8", Kind::U8, 1),
@@ -249,7 +249,7 @@ impl Builder1<'_> {
             At::J(d) => Ok(*d),
         }
     }
-    /// 計算したばかりの答えを、別の置き場所に直接出させる
+    /// Makes the last instruction write straight to another register
     fn copy_reg(&mut self, d: D, a: &At) -> Q<()> {
         let s = self.f(a)?;
         if s == d {
@@ -293,7 +293,7 @@ impl Builder1<'_> {
         self.t(I::Copy1(d, s));
         Ok(())
     }
-    // ----- 変数 -----
+    // ----- variables -----
     fn hash_key(&self, b: &Slot) -> Q<(Key, Option<J>)> {
         let k = self.funcs.last().unwrap();
         let r = match &k.f {
@@ -347,7 +347,7 @@ impl Builder1<'_> {
             At::F(d, t == Kt::Method)
         })
     }
-    /// 種類を合わせて書く。合わなければ種類を広げて、最初からやり直す
+    /// Writes a value of matching type. If it does not match, widens the type and starts over
     fn place(&mut self, k: Key, a: &At) -> Q<At> {
         let t = pat_kind(a);
         let Some(b) = self.change.get(&k).cloned() else { return Err(()) };
@@ -367,7 +367,7 @@ impl Builder1<'_> {
         }
         Ok(b)
     }
-    /// 新しい変数。後で書きかえないものは、答えをそのまま名前にする
+    /// A new variable. If it is never reassigned, it just names the value
     fn declare(&mut self, b: &Slot, a: At) -> Q<()> {
         if self.funcs.last().unwrap().f.is_none() && b.object.get() {
             return Err(());
@@ -407,7 +407,7 @@ impl Builder1<'_> {
         self.change.insert(k, v);
         Ok(())
     }
-    /// 変数に入れる
+    /// Assigns to a variable
     fn put(&mut self, b: &Slot, a: &At) -> Q<At> {
         let (k, v) = self.hash_key(b)?;
         if let Key::Store(usize::MAX, _) = k {
@@ -477,7 +477,7 @@ impl Builder1<'_> {
             _ => Err(()),
         }
     }
-    /// 枝分かれの答えを1か所に集める
+    /// Brings the results of both branches into one register
     fn dispatch(&mut self, k: Key, a: &At) -> Q<At> {
         self.m.pat_kind.entry(k).or_insert_with(|| pat_kind(a));
         if !self.change.contains_key(&k) {
@@ -486,7 +486,7 @@ impl Builder1<'_> {
         }
         self.place(k, a)
     }
-    // ----- 式 -----
+    // ----- expressions -----
     fn binary(&mut self, k: &str, a: At, b: At) -> Q<At> {
         if let (At::K(x), At::K(y)) = (&a, &b)
             && !matches!((x, y), (J::Arr(_), _) | (_, J::Arr(_)) | (J::TypedArray(_), _) | (_, J::TypedArray(_)))
@@ -575,7 +575,7 @@ impl Builder1<'_> {
         }
         Ok(x)
     }
-    /// 本当かうそかで飛ぶ。飛び先は後で決める
+    /// Jumps if true or false. The target is filled in later
     fn branch(&mut self, s: &ExprNode, truthy: bool) -> Q<Vec<usize>> {
         match &s.k {
             K::SubF("!", a) => return self.branch(a, !truthy),
@@ -1044,7 +1044,7 @@ impl Builder1<'_> {
             _ => return Err(()),
         })
     }
-    /// 答えを使わない式
+    /// An expression whose result is not used
     fn discard(&mut self, s: &ExprNode) -> Q<()> {
         match &s.k {
             K::IncDec(d, _, a) => {
@@ -1060,7 +1060,7 @@ impl Builder1<'_> {
         }
         Ok(())
     }
-    /// (前の値, 新しい値)。fetch なら前の値を別に取っておく
+    /// (old value, new value). Keeps a copy of the old one if asked to
     fn write_out(&mut self, k: &str, a: &ExprNode, b: impl FnOnce(&mut Self) -> Q<At>, fetch: bool) -> Q<(At, At)> {
         if matches!(k, "&&" | "||" | "??") {
             return Err(());
@@ -1153,7 +1153,7 @@ impl Builder1<'_> {
             _ => Err(()),
         }
     }
-    /// 譜面の関数を、呼んだ場所に中身ごと書きこむ
+    /// Inlines a function of the score at the place it is called
     fn inline_fn(&mut self, f: &Rc<Func>, a: Vec<At>) -> Q<At> {
         if self.funcs.len() > 8 {
             return Err(());
@@ -1222,7 +1222,7 @@ impl Builder1<'_> {
         self.returns = returns;
         Ok(r)
     }
-    // ----- 文 -----
+    // ----- statements -----
     fn stmt(&mut self, b: &Stmt) -> Q<()> {
         match b {
             Stmt::NoneX => {}
@@ -1363,8 +1363,8 @@ impl Builder1<'_> {
         Ok(())
     }
 }
-// ---------- 動かす ----------
-/// 直しおわった命令の列。outer = 外の変数との行き来
+// ---------- running ----------
+/// Compiled instructions. outer = exchange with the variables outside
 struct Compiled {
     c: Vec<I>,
     f: Vec<f64>,
@@ -1437,7 +1437,7 @@ impl Compiled {
             At::J(d) => self.j[*d as usize].clone(),
         }
     }
-    /// 書きかえた変数を元の場所に戻す
+    /// Writes the changed variables back to where they came from
     fn write_back(&self, e: &mut [J]) {
         for (k, a) in &self.outer {
             let v = self.value_of(a);
@@ -1457,7 +1457,7 @@ impl Compiled {
         let f = self.f.as_mut_ptr();
         let mut p = 0usize;
         let truthy = |x: f64| x != 0.0 && !x.is_nan();
-        // 置き場所の番号は全部 Builder1 が作ったものなので、外に出ることはない
+        // all register numbers were made by the compiler above, so they are always in range
         macro_rules! f {
             ($i:expr) => {
                 unsafe { *f.add($i as usize) }
@@ -1655,8 +1655,8 @@ impl Compiled {
         Ok(())
     }
 }
-const WARMUP: usize = 12; // 短い くり返し は直すほうが遅いので、何回か回ってから直す
-/// for を動かす。全部すませたら true。途中まで(ふつうの動かし方で)進んでいてもいい
+const WARMUP: usize = 12; // short loops are not worth compiling, so go around a few times first
+/// Runs a for loop. Returns true if it ran to the end. The loop may already have advanced the slow way
 pub fn loop_stmt(f: &Loop, e: &mut [J], cycle_pos: usize) -> R<bool> {
     if cycle_pos != WARMUP || f.rejects.get() >= 2 || slow_mode() {
         return Ok(false);
@@ -1677,7 +1677,7 @@ pub fn loop_stmt(f: &Loop, e: &mut [J], cycle_pos: usize) -> R<bool> {
         }
     }
 }
-/// 配列の map や reduce に渡した関数を、何回も続けて呼ぶ
+/// Calls the function given to map, reduce and so on many times in a row
 pub struct CallSpec {
     f: J,
     n: usize,

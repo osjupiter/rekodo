@@ -1,6 +1,6 @@
 // Based on Strudel, rewritten in Rust by the rekodo project in December 2026. AGPL-3.0-or-later, see NOTICE.md
 // Copyright (C) 2022 Strudel contributors - see <https://codeberg.org/uzu/strudel/src/branch/main/packages/mini/krill.pegjs>
-//! ミニ記法 "…"。書き方と読む順番はStrudelの krill.pegjs と同じ
+//! Mini-notation "…". The syntax and the reading order follow Strudel's krill.pegjs
 use crate::{
     js::{R, V, parse_num},
     pattern::*,
@@ -12,9 +12,9 @@ struct Reader {
     i: usize,
     seed_of: i128,
 }
-/// 1つぶん: 並び, 重み
+/// One item: pattern, weight
 type Grain = (Pat, Frac);
-const OFFSET: Frac = Frac(3, 10000); // ? と | は、書いた順にこの時間ずつずらした乱数を使う
+const OFFSET: Frac = Frac(3, 10000); // ? and | use random numbers shifted by this much time each, in the order they are written
 pub fn mini(s: &str) -> R<Pat> {
     let mut y = Reader { c: s.chars().collect(), i: 0, seed_of: 0 };
     y.skip_ws();
@@ -99,7 +99,7 @@ impl Reader {
         self.i = j;
         self.c[a..j].iter().collect::<String>().parse().ok()
     }
-    /// 言葉1つ。. と _ だけのものは言葉ではなく記号
+    /// One word. A lone . or _ is a symbol, not a word
     fn read_word(&mut self) -> Option<String> {
         let mut j = self.i;
         while self.c.get(j).is_some_and(|c| is_word(*c)) {
@@ -169,7 +169,7 @@ impl Reader {
         self.skip_ws();
         if self.eat(k) { Ok(()) } else { self.e(&format!("missing {k}")) }
     }
-    /// 1つと、その後ろの *2 や (3,8) や ? など
+    /// One item and what follows it: *2, (3,8), ? and so on
     fn suffixes(&mut self) -> R<Grain> {
         let mut p = self.atom()?.0;
         let (mut weight, mut cycle_pos) = (ONE, 1i128);
@@ -322,7 +322,7 @@ impl Reader {
             if self.eat(",") { v.push(self.args_list()?) } else { return Ok(v) }
         }
     }
-    /// , で重ねる  | でどれか1つ  . で区切る
+    /// , stacks   | picks one   . groups
     fn tuple_fn(&mut self) -> R<Grain> {
         let a = self.args_list()?;
         self.skip_ws();

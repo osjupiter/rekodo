@@ -1,6 +1,6 @@
 // Based on Strudel, rewritten in Rust by the rekodo project in December 2026. AGPL-3.0-or-later, see NOTICE.md
 // Copyright (C) 2022 Strudel contributors - see <https://codeberg.org/uzu/strudel/src/branch/main/packages/superdough/superdough.mjs>
-//! 音のもと。波、雑音、録音、サウンドフォント、波形の表。名前と計算は superdough と同じ
+//! Sound sources: waves, noise, recordings, soundfonts and wavetables. Names and formulas follow superdough
 use crate::{
     dsp::*,
     modulate::*,
@@ -11,7 +11,7 @@ use std::{
     f64::consts::TAU,
     sync::{Arc, OnceLock},
 };
-/// 計算で作る音の名前
+/// Names of the computed sounds
 pub const WAVEFORMS: [&str; 27] = [
     "sine",
     "sin",
@@ -41,9 +41,9 @@ pub const WAVEFORMS: [&str; 27] = [
     "z_tan",
     "z_noise",
 ];
-/// 立ち上がりなどを書いてないときの形 (波と雑音)
+/// The envelope when none is written (waves and noise)
 pub const ENV_DEFAULTS: [f64; 4] = [0.001, 0.05, 0.6, 0.01];
-/// 音の高さの動き (半音の100分の1)。penv と vib と、譜面の lfo など
+/// Pitch movement in cents: penv, vib, and lfo and the like from the score
 struct Pitch {
     env: Option<Line>,
     vb: f64,
@@ -96,7 +96,7 @@ impl Pitch {
         }
     }
 }
-/// 周波数を揺らす波の組み合わせ。w = 揺らす波, g = [揺らす側, 揺らされる側(0=音そのもの), 深さ]
+/// Frequency modulation. w = modulator waves, g = [modulator, target (0 = the note itself), depth]
 struct Fm {
     w: Vec<WaveBuf>,
     g: Vec<(usize, usize, f64, Option<Vec<f32>>)>,
@@ -126,7 +126,7 @@ impl Fm {
         if g.is_empty() {
             return None;
         }
-        let ft = t.t0() - (t.t0().floor() - 1.0).max(0.0); // 揺らす側は音の頭より前から回っている
+        let ft = t.t0() - (t.t0().floor() - 1.0).max(0.0); // the modulator starts before the note does
         let w: Vec<WaveBuf> = (1..=8)
             .filter(|i| g.iter().any(|x| x.0 == *i || x.1 == *i))
             .map(|i| {
@@ -150,7 +150,7 @@ impl Fm {
         let tan = g.len() == 1 && g[0].1 == 0 && g[0].3.is_none() && w[0].pat_kind == "sine" && w[0].y.is_none();
         Some(Fm { w, g, tan, ft })
     }
-    /// 音そのものの周波数に足す分
+    /// What is added to the frequency of the note itself
     fn at(&mut self, t: f64, i: usize) -> f64 {
         let dt = 1.0 / SR as f64;
         if self.tan {
@@ -190,7 +190,7 @@ impl Fm {
 fn hz(m: f64) -> f64 {
     440.0 * 2f64.powf((m - 69.0) / 12.0)
 }
-/// 音の周波数。freq があればそれ、なければ note から
+/// Frequency of the note: freq if there is one, otherwise from note
 fn frequency(v: &Params, with_default: f64) -> f64 {
     let f = n(v, "freq").filter(|x| *x != 0.0).unwrap_or_else(|| hz(n(v, "note").filter(|x| *x != 0.0).unwrap_or(with_default)));
     n(v, "octave").map_or(f, |o| f * 2f64.powf(o))
@@ -209,7 +209,7 @@ fn blep(p: f64, d: f64) -> f64 {
         0.0
     }
 }
-/// 位置 p (0〜1) の波の高さ。d = 1サンプルで進む量
+/// Height of a wave at phase p (0 to 1). d = phase step per sample
 pub fn waveform(s: &str, p: f64, d: f64, tb: &[f32]) -> Option<f64> {
     Some(match s {
         "sine" | "sin" => (TAU * p).sin(),
@@ -233,7 +233,7 @@ pub fn waveform(s: &str, p: f64, d: f64, tb: &[f32]) -> Option<f64> {
         _ => return None,
     })
 }
-/// 2秒ぶんの雑音。Strudelと同じで、どの音も同じ雑音の頭から鳴る
+/// Two seconds of noise. As in Strudel, every note starts from the same noise
 fn noise_table(s: &str) -> Option<&'static [f32]> {
     static Z: [OnceLock<Vec<f32>>; 3] = [const { OnceLock::new() }; 3];
     let i = ["white", "pink", "brown"].iter().position(|x| *x == s)?;
@@ -269,7 +269,7 @@ fn noise_table(s: &str) -> Option<&'static [f32]> {
             .collect()
     }))
 }
-/// 倍音の表から波を1周ぶん作る。いちばん高い所が1になるようにそろえる
+/// Builds one cycle from a table of partials, scaled so that the peak is 1
 fn table(v: &Params, pat_kind: &str, f0: f64) -> Option<Vec<f32>> {
     let sequence = |x: &ParamVal| {
         if let ParamVal::List(l) = x { l.iter().map(|x| x.num().unwrap_or(0.0)).collect() } else { vec![x.num().unwrap_or(0.0)] }
@@ -312,7 +312,7 @@ fn table(v: &Params, pat_kind: &str, f0: f64) -> Option<Vec<f32>> {
     let mx = t.iter().fold(0f64, |a, x| a.max(x.abs())).max(1e-9);
     Some(t.iter().map(|x| (x / mx) as f32).collect())
 }
-/// 音のもとを作る。返り値は 左, 右(左右同じなら空), 揺れ
+/// Makes the source. Returns left, right (empty if the same) and modulation
 pub fn origin<'a>(sz: &'a Samples, v: &'a Params, t: &'a Timing, span_len: usize) -> Option<(Vec<f32>, Vec<f32>, Modulation<'a>)> {
     let name = s(v, "_sound").or(s(v, "s")).unwrap_or("triangle".into());
     let s = name.as_str();
@@ -424,7 +424,7 @@ pub fn origin<'a>(sz: &'a Samples, v: &'a Params, t: &'a Timing, span_len: usize
     };
     Some((l, r, modulation))
 }
-/// 録音とサウンドフォント
+/// Recordings and soundfonts
 fn play_clip(v: &Params, z: &[Zone], t: &Timing, modulation: &Modulation, span_len: usize) -> Option<(Vec<f32>, Vec<f32>)> {
     let font = z[0].font;
     let midi = tone(v);
@@ -476,7 +476,7 @@ fn play_clip(v: &Params, z: &[Zone], t: &Timing, modulation: &Modulation, span_l
     let absent = tk.absent();
     let mut gain_at = 1.0;
     let events = |c: &[f32], j: usize| if backwards { c[len - 1 - j] } else { c[j] };
-    let ym = |c: &[f32], j: usize| if backwards { if j == 0 { 0.0 } else { c[len - j] } } else { c[j] }; // 逆再生は、Strudelの書きまちがいで右だけ1サンプル遅れる
+    let ym = |c: &[f32], j: usize| if backwards { if j == 0 { 0.0 } else { c[len - j] } } else { c[j] }; // a typo in Strudel makes the right channel one sample late when played backwards
     for i in 0..m {
         if p >= 0.0 {
             let mut q = p + fanchor_amt;
@@ -498,11 +498,11 @@ fn play_clip(v: &Params, z: &[Zone], t: &Timing, modulation: &Modulation, span_l
         if !absent && i < span_len && (i == 0 || t.inner(i) == 0) {
             gain_at = if t.inner(i) == 0 { tk.gain_at(t.t(i), i) } else { 1.0 }
         }
-        p += rate * gain_at; // 録音の速さは128サンプルごとに決まる
+        p += rate * gain_at; // the speed of a recording is set every 128 samples
     }
     Some((l, r))
 }
-/// のこぎり波を何本か、少しずつずらして左右に散らす。頭の位置は本物では毎回ちがう。ここでは音ごとに決まった乱数
+/// Several sawtooths, slightly detuned and spread left and right. The real one starts at random phases. Here they come from a random number fixed per note
 fn supersaw(v: &Params, t: &Timing, modulation: &Modulation, span_len: usize) -> (Vec<f32>, Vec<f32>) {
     let e = DrawCurve::new(v, t.dur, 0.3, ENV_DEFAULTS);
     let m = ((e.end() * SR as f64) as usize).min(span_len);
@@ -535,7 +535,7 @@ fn supersaw(v: &Params, t: &Timing, modulation: &Modulation, span_len: usize) ->
     };
     let mut lr = width(sp);
     let top = 1.0 / k.sqrt();
-    // 1サンプルで進む量と、角をなめらかにする幅。高さが動かない音なら、はじめに1回だけ計算する
+    // step per sample and the width for smoothing the corner. Computed once if the pitch does not move
     let susumu = |f: f64, z: f64| {
         let d = f * z * dt;
         let d = d - d.floor();
@@ -582,7 +582,7 @@ fn supersaw(v: &Params, t: &Timing, modulation: &Modulation, span_len: usize) ->
     }
     (l, r)
 }
-/// 幅の変わる四角い波
+/// A square wave with variable width
 fn pulse(v: &Params, t: &Timing, modulation: &Modulation, span_len: usize) -> (Vec<f32>, Vec<f32>) {
     let e = DrawCurve::new(v, t.dur, 1.0, ENV_DEFAULTS);
     let m = ((e.end() * SR as f64) as usize).min(span_len);
@@ -644,7 +644,7 @@ fn pulse(v: &Params, t: &Timing, modulation: &Modulation, span_len: usize) -> (V
     }
     (l, vec![])
 }
-/// 式で作る音。t を1秒に 256×周波数 ずつ進めて、答えの下8桁を音にする
+/// Sound from a formula. t advances by 256 times the frequency per second, and the low 8 bits of the answer are the sound
 fn bytebeat(v: &Params, t: &Timing, span_len: usize) -> Option<(Vec<f32>, Vec<f32>)> {
     const DEFAULT_EXPRS: [&str; 15] = [
         "(t%255 >= t/255%255)*255",
@@ -681,7 +681,7 @@ fn bytebeat(v: &Params, t: &Timing, span_len: usize) -> Option<(Vec<f32>, Vec<f3
     }
     Some((l, vec![]))
 }
-/// 作りもののバスドラム
+/// A synthetic bass drum
 fn sbd(v: &Params, t: &Timing) -> (Vec<f32>, Vec<f32>) {
     let d = n(v, "decay").unwrap_or(0.5);
     let finish_at = if v.contains_key("clip") { (n(v, "clip").unwrap() * t.dur).min(d + 0.01) } else { d + 0.01 };
@@ -704,7 +704,7 @@ fn sbd(v: &Params, t: &Timing) -> (Vec<f32>, Vec<f32>) {
         vec![],
     )
 }
-/// ゴア風のバスドラム
+/// A gabber bass drum
 fn goabd(v: &Params, t: &Timing) -> (Vec<f32>, Vec<f32>) {
     let q = |k: &str, d: f64| n(v, k).unwrap_or(d);
     let (a, h, d, get_num, r, pd, c) =
@@ -740,7 +740,7 @@ fn goabd(v: &Params, t: &Timing) -> (Vec<f32>, Vec<f32>) {
         vec![],
     )
 }
-/// ゲームの効果音のような小さい音源 (ZzFX)
+/// A tiny synth for sounds like game effects (ZzFX)
 fn zzfx(v: &Params, name: &str, t: &Timing) -> Vec<f32> {
     let q = |k: &str, d: f64| n(v, k).unwrap_or(d);
     let (at, de, get_num) = (q("attack", 0.0), q("decay", 0.0), q("sustain", 0.8));
@@ -864,7 +864,7 @@ fn zzfx(v: &Params, name: &str, t: &Timing) -> Vec<f32> {
         })
         .collect()
 }
-/// 波形の表を読む音源。wt で表の中を動き、warp で波を曲げる
+/// Plays wavetables. wt moves through the table and warp bends the wave
 fn wavetable(v: &Params, z: &Zone, frame: usize, t: &Timing, modulation: &Modulation, span_len: usize) -> (Vec<f32>, Vec<f32>) {
     let q = |k: &str, d: f64| n(v, k).unwrap_or(d);
     let dur = if v.contains_key("clip") { (q("clip", 1.0) * t.dur).min(t.dur) } else { t.dur };
@@ -999,7 +999,7 @@ fn wavetable(v: &Params, z: &Zone, frame: usize, t: &Timing, modulation: &Modula
     }
     (l, r)
 }
-/// 波の曲げ方22種類
+/// The 22 ways to bend a wave
 fn warp(p: f64, a: f64, mode: usize) -> f64 {
     let round_half = |x: f64| (x + 0.5).floor();
     let bit = |lo: f64, hi: f64| {
@@ -1099,7 +1099,7 @@ fn warp(p: f64, a: f64, mode: usize) -> f64 {
         _ => p,
     }
 }
-/// superdough の hash32。途中が32桁をこえる足し算も、そのとおりに
+/// superdough's hash32, including the additions that go past 32 bits
 fn scramble32(i: i64) -> f64 {
     let w = |x: f64| crate::js::i32w(x);
     let mut u = i as f64;
