@@ -30,7 +30,7 @@ export function createEditor(area, layer, onChange) {
   const expand = text => text.replace(TAG, (all, id) => bytes.get(+id) ?? all)
   let queued = false
   const draw = () => { queued = false; layer.innerHTML = paint(area.value); scroll() }
-  const scroll = () => { layer.style.transform = `translate(${-area.scrollLeft}px,${-area.scrollTop}px)` }
+  const scroll = () => { layer.parentNode.style.transform = `translate(${-area.scrollLeft}px,${-area.scrollTop}px)` }
   const changed = () => { if (!queued) { queued = true; requestAnimationFrame(draw) } onChange() }
   // Undo history. The browser's own does not survive text that is set from a script
   let past = [], future = [], current = { text: '', at: [0, 0] }, last = [0, 0], lastKind = '', lastTime = 0
