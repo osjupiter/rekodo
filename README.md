@@ -17,7 +17,7 @@ There is also a command line version ([install](#install)):
 
 ```
 $ rekodo examples/uzu.js uzu.wav      # 44 bars, 94 seconds, 3302 notes
-3302 notes rendered, 2.6 s
+3302 notes rendered, 2.0 s
 
 $ rekodo examples/uzu.js uzu.wav      # after changing one note of the hook
 10 notes rendered, 0.7 s
@@ -118,24 +118,60 @@ rekodo song.js --strudel song_for_strudel.js
 
 ## Benchmarks
 
-| Song | Audio | Notes | First render |
-| --- | ---: | ---: | ---: |
-| `examples/small.js`: drums, bass, melody | 17 s | 136 | 0.14 s |
-| `examples/uzu.js`: full arrangement with 18 pasted recordings, ducking, reverb | 94 s | 3302 | 2.6 s |
+`examples/uzu.js`, the song the playground opens with, is a full arrangement: 94 seconds, 3302 notes, 18 pasted recordings, ducking and reverb.
 
-Rendering `examples/uzu.js` again after one edit:
-
-| Edit | Notes removed + added | Time |
+| | Command line | Browser |
 | --- | ---: | ---: |
-| Nothing changed | 0 | 0.6 s |
-| One note of the hook | 10 | 0.7 s |
-| Drum volume | 1100 | 0.8 s |
-| Shamisen volume | 352 | 0.8 s |
-| Bass volume | 948 | 1.0 s |
-| Shakuhachi volume | 48 | 1.0 s |
-| Koto volume | 336 | 1.2 s |
+| Play to first sound | – | 7.6 s |
+| Whole song, first render | 5.0 s | 17.6 s |
+| Whole song again, with its sounds ready but no previous mix | 2.0 s | – |
+| Saving the WAV | included | 0.07 s |
 
-Median wall time of 5 runs, December 2026, on a cloud VM with 4 cores of an Intel Xeon at 2.30 GHz, running Linux. Samples were already downloaded and decoded, and the shamisen and shakuhachi that the score computes were already cached. "First render" starts with no previous mix. The very first run of `examples/uzu.js`, with nothing cached at all, took about 6 seconds. These are rekodo's own times, not a comparison with Strudel.
+The first render is about 5 times faster than real time in the browser and 19 times faster on the command line. It includes decoding the recordings and computing the shamisen and shakuhachi, which are written as code in the score. The drum samples were already downloaded. Getting them the first time comes on top and depends on your connection.
+
+A short sketch is quicker: `examples/small.js`, 17 seconds of drums, bass and melody with 136 notes, takes 0.11 s on the command line.
+
+### After one edit
+
+In the browser you hear an edit before the whole song is done, because the bars around the playhead are rendered first.
+
+| Edit to `examples/uzu.js` | Notes removed + added | Command line | Browser, heard after | Browser, whole song |
+| --- | ---: | ---: | ---: | ---: |
+| Nothing changed | 0 | 0.6 s | – | – |
+| One note of the hook | 10 | 0.7 s | – | – |
+| Shamisen volume | 352 | 0.7 s | 1.6 s | 3.3 s |
+| Drum volume | 1100 | 0.7 s | 1.7 s | 4.4 s |
+| Bass volume | 948 | 0.8 s | 1.6 s | 4.2 s |
+| Shakuhachi volume | 48 | 0.9 s | 1.5 s | 4.0 s |
+| Koto volume | 336 | 0.9 s | 1.6 s | 4.2 s |
+| Taiko and bells volume | 479 | 1.0 s | 2.0 s | 7.2 s |
+| Master volume | every note | 2.2 s | 3.5 s | 19.0 s |
+
+The master slider is the slow one. It changes every note, so the previous mix is of no use.
+
+### Effects on a long recording
+
+One recording, pasted into the score, with a filter, a reverb and a distortion on it. The recording is a single note, so it is rendered again as a whole. In the browser the new version takes over at the playhead, even in the middle of the recording.
+
+| | 30 s recording, command line | 30 s, browser | 60 s recording, command line | 60 s, browser |
+| --- | ---: | ---: | ---: | ---: |
+| First render | 0.25 s | 0.57 s | 0.41 s | 0.98 s |
+| Filter cutoff (`lpf`) | 0.19 s | 0.52 s | 0.32 s | 0.82 s |
+| Reverb amount (`room`) | 0.19 s | 0.54 s | 0.33 s | 0.82 s |
+| Distortion (`distort`) | 0.20 s | 0.54 s | 0.33 s | 0.82 s |
+
+Strudel works differently here, because it is made for playing live. It sets up the effects of a sound when that sound starts, so a new cutoff applies from the next time the recording starts. For short sounds that is almost at once, and always in time with the music. A long recording can be cut up with `.chop(16)`, and then a change arrives with the next slice. Settings that a whole orbit shares, such as the reverb size, the delay time and the DJ filter, also change for what is already playing, as soon as another sound starts on that orbit. This comes from reading the source of `@strudel/core` 1.3.0 and `superdough` 1.4.0. Strudel's speed was not measured, and none of these numbers are a comparison with it.
+
+### How this was measured
+
+December 2026, with the same version of rekodo everywhere, but **on two different machines**, so the two columns do not show the cost of WebAssembly alone:
+
+- **Command line:** wall time on a cloud VM with 4 cores of an Intel Xeon at 2.30 GHz, running Linux.
+- **Browser:** Chrome 159 on a cloud VM with 2 logical cores, running Linux. Times after an edit include the 0.09 s the page waits for a slider to rest.
+
+The numbers are medians of 5 runs, with two exceptions in the browser: the times after an edit of `examples/uzu.js` are medians of 3, and the first renders of the long recordings are single runs. The same command can take around 15% longer or shorter from one series to the next.
+
+You can run the browser part on your own machine: open the [benchmark page](https://osjupiter.github.io/rekodo/bench.html) and press a button. It has not been measured on phones, Safari or Firefox yet.
 
 ## How the cache works
 
