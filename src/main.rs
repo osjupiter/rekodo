@@ -100,7 +100,7 @@ fn yameru<T>(e: String) -> T {
 fn strudel(t: &str, file: &[String]) -> Result<String, String> {
     let mut o = t.to_string();
     for p in file {
-        let b = fs::read(p).map_err(|_| format!("音のファイル {p} がない"))?;
+        let b = fs::read(p).map_err(|_| format!("audio file {p} not found"))?;
         let kata = match p.rsplit('.').next() {
             Some("wav") => "wav",
             Some("ogg") => "ogg",
@@ -111,7 +111,7 @@ fn strudel(t: &str, file: &[String]) -> Result<String, String> {
         let q = s.chunks(4000).map(|c| format!("'{}'", String::from_utf8_lossy(c))).collect::<Vec<_>>().join(",\n    ");
         let mae = format!("'{p}'");
         if !o.contains(&mae) {
-            return Err(format!("{mae} が譜面の中に見つからない (ファイル名は ' ' でそのまま書く)"));
+            return Err(format!("{mae} not found in the score (write file names directly, in single quotes)"));
         }
         o = o.replace(&mae, &format!("[{q}].join('')"))
     }
@@ -132,7 +132,7 @@ fn soroeru(iru: BTreeSet<String>) {
         n.iter().for_each(|x| soto::tanomu(&["gm", x]));
         return;
     }
-    eprintln!("取ってくる: {}", n.join(" "));
+    eprintln!("downloading: {}", n.join(" "));
     fs::create_dir_all("cache").unwrap();
     fs::write("cache/gm.mjs", include_str!("../gm.mjs")).unwrap();
     let _ = std::process::Command::new("python3")
@@ -142,7 +142,7 @@ fn soroeru(iru: BTreeSet<String>) {
         .status();
     let n = nai();
     if !n.is_empty() {
-        yameru::<()>(format!("この音がどこにもない: {} (samples に書くか、名前を確かめる)", n.join(" ")))
+        yameru::<()>(format!("unknown sound: {} (add it with samples, or check the name)", n.join(" ")))
     }
 }
 /// 深く入れ子になった譜面でも足りるように、広い場所で動かす
@@ -163,11 +163,11 @@ fn hontai() {
     let (src, dst) = (pos.first().map_or("kyoku.js", |x| x), pos.get(1).map_or("out.wav", |x| x));
     let t = fs::read_to_string(src).unwrap_or_else(|e| yameru(format!("{src}: {e}")));
     let (mut l, nbar, cps) =
-        shin::script(&t, opt("--nagasa").and_then(|x| x.parse().ok())).unwrap_or_else(|e| yameru(format!("{src} {e}")));
+        shin::script(&t, opt("--nagasa").and_then(|x| x.parse().ok())).unwrap_or_else(|e| yameru(format!("{src}: {e}")));
     hayaku();
     if let Some(d) = opt("--strudel") {
         fs::write(&d, strudel(&t, &kansuu::ROKUON.with_borrow(|r| r.file.clone())).unwrap_or_else(yameru)).unwrap();
-        return eprintln!("{d} に出した。全部コピーして strudel.cc に貼る");
+        return eprintln!("wrote {d}. Copy all of it and paste it into strudel.cc");
     }
     if let Some(d) = opt("--ichiran") {
         return fs::write(d, l.iter().map(|x| atai::gyou(x) + "\n").collect::<String>()).unwrap();
@@ -220,7 +220,7 @@ fn hontai() {
             let x2 = hon.get(&x2).unwrap_or(&x2);
             let k: Vec<usize> = (0..rk.oto.len()).filter(|j| rk.oto[*j].0 == *x2).collect();
             if k.is_empty() {
-                yameru::<()>(format!("ir の {x} が samples にない"))
+                yameru::<()>(format!("ir: {x} is not in samples"))
             }
             let j = k[i.max(0.0) as usize % k.len()];
             tsukau.insert(j);
@@ -296,10 +296,10 @@ fn hontai() {
     let f = |a: std::time::Duration, b: std::time::Duration| (b - a).as_secs_f32();
     let nokori = narabe::NOKORI.load(Relaxed);
     eprintln!(
-        "{nbar}小節 {}音のうち{}音を作り直し{}  譜面{:.2} 録音{:.2} 音{:.2} 合計{:.2}秒",
+        "{nbar} bars, {} notes, {} rendered{}  (score {:.2} s, samples {:.2} s, audio {:.2} s, total {:.2} s)",
         l.len(),
         kawari.min(l.len()),
-        if nokori > 0 { format!(" 残り{nokori}音") } else { String::new() },
+        if nokori > 0 { format!(", {nokori} left") } else { String::new() },
         t1.as_secs_f32(),
         f(t1, t2),
         f(t2, t3),

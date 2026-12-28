@@ -26,7 +26,7 @@ fn na(b: Option<&str>, s: &str) -> String {
 pub fn script(src: &str, nagasa: Option<f64>) -> Result<Kyoku, String> {
     crate::ugoku::hajime();
     let (v, e) = hashiru(src)?;
-    let p = kansuu::shimeru(v)?.ok_or("鳴らすもの(パターン)がない。最後の行か $: に書く")?;
+    let p = kansuu::shimeru(v)?.ok_or("nothing to play. Put a pattern on the last line or after $:")?;
     let kazu = match e.mieru("nagasa") {
         Some(V::Num(x)) => Some(x),
         Some(V::Pat(p)) => p.kiku(Bu(0, 1), Bu(1, 1)).first().and_then(|h| h.v.num()),
@@ -40,7 +40,7 @@ pub fn script(src: &str, nagasa: Option<f64>) -> Result<Kyoku, String> {
         crate::mado::IMA.set(c as f64 / cps);
         let h = p.kiku(Bu(c as i128, 1), Bu(c as i128 + 1, 1));
         if let Some(e) = shippai_toru() {
-            return Err(format!("{}小節目で: {e}", c + 1));
+            return Err(format!("bar {}: {e}", c + 1));
         }
         for h in h {
             if !h.atama() {
@@ -48,18 +48,18 @@ pub fn script(src: &str, nagasa: Option<f64>) -> Result<Kyoku, String> {
             }
             let w = h.whole.unwrap();
             let V::Obj(b) = &h.v else {
-                return Err(format!("{:.2}小節目に、音じゃなくて {} がある (note や s をつける)", w.0.f() + 1.0, h.v.moji()));
+                return Err(format!("bar {:.2}: {} is not a sound (use note or s)", w.0.f() + 1.0, h.v.moji()));
             };
             let mut v = atsumeru(b);
             for (k, x) in kansuu::KITEI.with_borrow(atsumeru) {
                 v.entry(k).or_insert(x);
             }
             if let Some(Ne::Str(x)) = v.get("note").cloned() {
-                let q = crate::js::suuji(&x).or_else(|| onmei(&x)).ok_or(format!("音の名前 {x} が読めない"))?;
+                let q = crate::js::suuji(&x).or_else(|| onmei(&x)).ok_or(format!("cannot read the note name {x}"))?;
                 v.insert("note".into(), Ne::Num(q));
             }
             let bank = v.remove("bank").map(|b| b.str());
-            let moto = s(&v, "s").ok_or_else(|| format!("{:.2}小節目の音に s がない", w.0.f() + 1.0));
+            let moto = s(&v, "s").ok_or_else(|| format!("bar {:.2}: this note has no s", w.0.f() + 1.0));
             let moto = match moto {
                 Ok(m) => m,
                 Err(_) => "triangle".into(),
@@ -102,7 +102,7 @@ pub fn script(src: &str, nagasa: Option<f64>) -> Result<Kyoku, String> {
                 }
             }
             if let Some(e) = crate::ugoki::yurasenai(&v) {
-                return Err(format!("{:.2}小節目: {e}", w.0.f() + 1.0));
+                return Err(format!("bar {:.2}: {e}", w.0.f() + 1.0));
             }
             o.push((w.0.f(), nagai, v));
         }

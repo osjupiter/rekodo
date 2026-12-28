@@ -116,10 +116,10 @@ fn onkai(s: &str) -> R<(Option<On>, Rc<Vec<Do>>)> {
     let s = s.replace(':', " ");
     let (t, k) = match s.split_once(' ').and_then(|(a, b)| On::yomu(a).map(|o| (o, b))) {
         Some((o, b)) => (Some(o), b.to_lowercase()),
-        None if On::yomu(&s).is_some() => return Err(format!("音階 {s} は種類が足りない (C:major のように書く)")),
+        None if On::yomu(&s).is_some() => return Err(format!("scale {s} has no type (write it like C:major)")),
         None => (None, s.to_lowercase()),
     };
-    HYOU.with_borrow(|h| h.onkai.get(&k).cloned()).map(|i| (t, i)).ok_or(format!("音階 {s} は知らない"))
+    HYOU.with_borrow(|h| h.onkai.get(&k).cloned()).map(|i| (t, i)).ok_or(format!("unknown scale {s}"))
 }
 fn hodo(step: f64, s: &str) -> R<On> {
     let (t, i) = onkai(s)?;
@@ -183,13 +183,13 @@ pub fn scale(s: &V, p: &Pat) -> Pat {
                         None => {
                             let k = w.trim_end_matches(['#', 'b', 's', 'f']);
                             (
-                                k.parse::<i64>().map_err(|_| format!("scale に渡した {w} は、数でも音の名前でもない"))? as f64,
+                                k.parse::<i64>().map_err(|_| format!("scale: {w} is neither a number nor a note name"))? as f64,
                                 w[k.len()..].chars().map(|c| if c == '#' || c == 's' { 1 } else { -1 }).sum(),
                             )
                         }
                     };
                     if let Some(a) = o.as_ref().and_then(|o| o.get("anchor")).filter(|a| a.shin()) {
-                        let a = a.num().or(takasa(a)).ok_or("anchor が音の名前じゃない")?;
+                        let a = a.num().or(takasa(a)).ok_or("anchor is not a note name")?;
                         return Ok(V::Num(hodo_anchor(n, &na, a)? + zure as f64));
                     }
                     let x = hodo(n, &na)?;
@@ -243,15 +243,15 @@ pub fn scale_transpose(k: &V, p: &Pat) -> Pat {
         h.into_iter()
             .filter_map(|h| {
                 let Some(s) = h.fuda.as_ref().and_then(|f| f.get("scale")).map(|s| s.moji()) else {
-                    shippai("scaleTranspose は scale の後ろで使う".into());
+                    shippai("scaleTranspose must come after scale".into());
                     return None;
                 };
                 note_kaeru(h, |n| {
                     let (t, i) = onkai(&s)?;
                     let t = t.unwrap_or(On { step: 0, alt: 0, oct: None });
                     let v: Vec<String> = i.iter().map(|d| t.utsusu(*d).pc()).collect();
-                    let o = On::yomu(&n.moji()).ok_or(format!("scaleTranspose: {} は音の名前じゃない", n.moji()))?;
-                    let a = v.iter().position(|x| *x == o.pc()).ok_or(format!("{} は音階 {s} に入っていない", n.moji()))? as i32;
+                    let o = On::yomu(&n.moji()).ok_or(format!("scaleTranspose: {} is not a note name", n.moji()))?;
+                    let a = v.iter().position(|x| *x == o.pc()).ok_or(format!("{} is not in the scale {s}", n.moji()))? as i32;
                     let (mut j, mut oct, mut na, d) = (a, o.oct.unwrap_or(3), o.pc(), if k < 0.0 { -1 } else { 1 });
                     while ((j - a).abs() as f64) < k.abs() {
                         j += d;
@@ -277,7 +277,7 @@ pub fn transpose(k: &V, p: &Pat) -> Pat {
                 note_kaeru(h, |n| {
                     let iv = || match k.num() {
                         Some(x) => Ok(hanon_kara(x as i32)),
-                        None => ontei(&k.moji()).ok_or(format!("transpose: {} は音程じゃない", k.moji())),
+                        None => ontei(&k.moji()).ok_or(format!("transpose: {} is not an interval", k.moji())),
                     };
                     if let V::Num(x) = n {
                         return Ok(V::Num(
@@ -291,7 +291,7 @@ pub fn transpose(k: &V, p: &Pat) -> Pat {
                         return if takasa(n).is_some() {
                             Ok(V::Num(takasa(n).unwrap() + hanon(iv()?) as f64))
                         } else {
-                            Err(format!("transpose: {} は音の名前じゃない", n.moji()))
+                            Err(format!("transpose: {} is not a note name", n.moji()))
                         };
                     };
                     let r = On { oct: o.oct.or(Some(3)), ..o }.utsusu(iv()?);
@@ -320,20 +320,20 @@ pub fn voicing(v: &V) -> Pat {
         v => [("chord", v.clone())].into_iter().collect(),
     };
     let r = (|| -> R<Pat> {
-        let c = o.get("chord").ok_or("voicing には chord がいる")?.moji();
-        let (root, kigou) = wa_yomu(&c).ok_or(format!("和音 {c} が読めない"))?;
+        let c = o.get("chord").ok_or("voicing needs a chord")?.moji();
+        let (root, kigou) = wa_yomu(&c).ok_or(format!("cannot read the chord {c}"))?;
         let jn = o.get("dictionary").map_or_else(|| HYOU.with_borrow(|h| h.kihon.clone()), |d| d.moji());
         let kata: Vec<Vec<i32>> = if let Some(V::Obj(d)) = o.get("dictionary") {
             d.get(&kigou).map(yomu_oshi)
         } else {
-            HYOU.with_borrow(|h| h.wa.get(&jn).ok_or(format!("和音の辞書 {jn} は知らない")).map(|j| j.0.get(&kigou).cloned()))?
+            HYOU.with_borrow(|h| h.wa.get(&jn).ok_or(format!("unknown voicing dictionary {jn}")).map(|j| j.0.get(&kigou).cloned()))?
         }
-        .ok_or(format!("和音 {c} は辞書 {jn} にない"))?
+        .ok_or(format!("chord {c} is not in the voicing dictionary {jn}"))?
         .iter()
         .map(|v| v.iter().map(|x| hansuu(x)).collect())
         .collect();
         if kata.iter().all(|v: &Vec<i32>| v.is_empty()) {
-            return Err(format!("和音 {c} の押さえ方が空っぽ"));
+            return Err(format!("chord {c} has no voicings"));
         }
         let anc = match o.get("anchor") {
             Some(V::Obj(a)) => a.get("note").cloned(),
@@ -346,12 +346,12 @@ pub fn voicing(v: &V) -> Pat {
                 let s = anc.moji();
                 onmei(&s).map(|m| if s.ends_with(|c: char| c.is_ascii_digit()) { m } else { m + 12.0 })
             })
-            .ok_or("anchor が音の名前じゃない")? as i32;
+            .ok_or("anchor is not a note name")? as i32;
         let mode = o.get("mode").map_or("below".into(), |m| m.moji());
         let ue = ["below", "duck"].contains(&mode.as_str());
         let mult = if ["above", "root"].contains(&mode.as_str()) { -1 } else { 1 };
         if !ue && !["above", "root", "oldabove", "oldroot"].contains(&mode.as_str()) {
-            return Err(format!("mode {mode} は知らない"));
+            return Err(format!("unknown mode {mode}"));
         }
         let mato = |v: &Vec<i32>| if ue { v[v.len() - 1] } else { v[0] };
         let sa: Vec<i32> = kata.iter().map(|v| ((anc.rem_euclid(12) - mato(v) - root.iro()) * mult).rem_euclid(12)).collect();
@@ -414,11 +414,11 @@ fn yomu_oshi(v: &V) -> Vec<Vec<String>> {
 pub fn voicings(d: &str, v: &V) -> Pat {
     let r = (|| -> R<Pat> {
         let c = v.moji();
-        let (root, k) = wa_yomu(&c).ok_or(format!("和音 {c} が読めない"))?;
+        let (root, k) = wa_yomu(&c).ok_or(format!("cannot read the chord {c}"))?;
         HYOU.with_borrow_mut(|h| {
-            let j = h.wa.get(d).ok_or(format!("和音の辞書 {d} は知らない"))?;
+            let j = h.wa.get(d).ok_or(format!("unknown voicing dictionary {d}"))?;
             let (lo, hi) = j.1.clone().unwrap_or(("F3".into(), "A4".into()));
-            let (lo, hi) = (On::yomu(&lo).ok_or("range が読めない")?.midi(), On::yomu(&hi).ok_or("range が読めない")?.midi());
+            let (lo, hi) = (On::yomu(&lo).ok_or("cannot read the range")?.midi(), On::yomu(&hi).ok_or("cannot read the range")?.midi());
             let mut koho = vec![];
             for o in j.0.get(&k).into_iter().flatten() {
                 let o: Vec<Do> = o.iter().filter_map(|x| ontei(x)).collect();
@@ -433,7 +433,7 @@ pub fn voicings(d: &str, v: &V) -> Pat {
                 }
             }
             if koho.is_empty() {
-                return Err(format!("和音 {c} は辞書 {d} にない"));
+                return Err(format!("chord {c} is not in the voicing dictionary {d}"));
             }
             let t = |v: &Vec<On>| v[v.len() - 1].midi();
             let e = match &h.mae {

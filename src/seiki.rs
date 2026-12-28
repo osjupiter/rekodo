@@ -79,7 +79,7 @@ impl Y {
                 '^' => Fushi::Atama,
                 '$' => Fushi::Shiri,
                 '\\' => {
-                    let Some(&d) = self.c.get(self.i) else { return Err("正規表現が \\ で終わってる".into()) };
+                    let Some(&d) = self.c.get(self.i) else { return Err("the regular expression ends with \\".into()) };
                     if let Some((v, n)) = kihon(d) {
                         self.i += 1;
                         Fushi::Kumi(v, n)
@@ -100,7 +100,7 @@ impl Y {
                     }
                     let mut v = vec![];
                     loop {
-                        let Some(&c) = self.c.get(self.i) else { return Err("正規表現の [ が閉じてない".into()) };
+                        let Some(&c) = self.c.get(self.i) else { return Err("the regular expression has an unclosed [".into()) };
                         self.i += 1;
                         if c == ']' {
                             break;
@@ -137,7 +137,7 @@ impl Y {
                             Some(':') => Fushi::Kakko(None, self.eda()?),
                             Some('=') => Fushi::Saki(true, self.eda()?),
                             Some('!') => Fushi::Saki(false, self.eda()?),
-                            _ => return Err("正規表現の (?… はまだ読めない".into()),
+                            _ => return Err("(?… in regular expressions is not supported yet".into()),
                         }
                     } else {
                         self.k += 1;
@@ -145,7 +145,7 @@ impl Y {
                         Fushi::Kakko(Some(k), self.eda()?)
                     };
                     if self.c.get(self.i) != Some(&')') {
-                        return Err("正規表現の ( が閉じてない".into());
+                        return Err("the regular expression has an unclosed (".into());
                     }
                     self.i += 1;
                     f
@@ -193,7 +193,7 @@ impl Re {
         let mut y = Y { c: p.chars().collect(), i: 0, k: 0 };
         let e = y.eda()?;
         if y.i < y.c.len() {
-            return Err(format!("正規表現 /{p}/ が読めない"));
+            return Err(format!("cannot read the regular expression /{p}/"));
         }
         Ok(Re { e, kazu: y.k + 1, g: f.contains('g'), i: f.contains('i'), s: f.contains('s'), m: f.contains('m') })
     }

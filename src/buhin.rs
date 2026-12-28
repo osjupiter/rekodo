@@ -14,11 +14,11 @@ pub fn kagi(h: u64, b: &[u8]) -> u64 {
 /// 譜面に書いてある場所から。https:// なら名前だけ覚えておいて、使うときに取ってくる
 pub fn hiraku(p: &str) -> Result<Rok, String> {
     if let Some(k) = p.strip_prefix("blob:") {
-        Ok(Rok { kagi: u64::from_str_radix(k, 16).map_err(|_| format!("{p} は知らない"))?, p: p.into(), koma: 0 })
+        Ok(Rok { kagi: u64::from_str_radix(k, 16).map_err(|_| format!("unknown address {p}"))?, p: p.into(), koma: 0 })
     } else if let Some(d) = p.strip_prefix("data:") {
-        let (h, d) = d.split_once(',').ok_or("data: の形がおかしい")?;
+        let (h, d) = d.split_once(',').ok_or("malformed data: URI")?;
         hiraku(&oku(&if h.ends_with(";base64") {
-            b64(d.as_bytes()).ok_or("data: の base64 が読めない")?
+            b64(d.as_bytes()).ok_or("cannot decode the base64 in a data: URI")?
         } else {
             d.bytes().collect()
         })?)
@@ -57,9 +57,9 @@ pub fn ito(u: &str) -> Result<Vec<u8>, String> {
     let o = std::process::Command::new("curl")
         .args(["-sfL", "--retry", "2", "-o", &t, "--", &u.replace('#', "%23").replace(' ', "%20")])
         .status()
-        .map_err(|_| "音を取ってくるのに curl がいる".to_string())?;
+        .map_err(|_| "curl is needed to download sounds".to_string())?;
     if !o.success() {
-        return Err(format!("{u} が取れない"));
+        return Err(format!("cannot download {u}"));
     }
     let b = fs::read(&t).map_err(|e| e.to_string())?;
     fs::rename(t, q).unwrap();
@@ -77,7 +77,7 @@ pub fn ito_han(u: &str, han: Option<&str>) -> Result<Vec<u8>, String> {
     let r = h
         .strip_prefix("bytes=")
         .filter(|x| x.bytes().all(|c| c.is_ascii_digit() || c == b'-'))
-        .ok_or(format!("Range の {h} が読めない"))?;
+        .ok_or(format!("cannot read the Range {h}"))?;
     if WASM {
         soto::tanomu(&["ito", &q, u, h]);
         soto::matsu()
@@ -85,9 +85,9 @@ pub fn ito_han(u: &str, han: Option<&str>) -> Result<Vec<u8>, String> {
     let o = std::process::Command::new("curl")
         .args(["-sfL", "--retry", "2", "-r", r, "-o", &t, "--", &u.replace('#', "%23").replace(' ', "%20")])
         .status()
-        .map_err(|_| "音を取ってくるのに curl がいる".to_string())?;
+        .map_err(|_| "curl is needed to download sounds".to_string())?;
     if !o.success() {
-        return Err(format!("{u} が取れない"));
+        return Err(format!("cannot download {u}"));
     }
     let b = fs::read(&t).map_err(|e| e.to_string())?;
     fs::rename(t, q).unwrap();
@@ -144,10 +144,10 @@ pub fn b64_kaku(b: &[u8]) -> String {
 pub fn yomu(p: &str) -> Result<Rok, String> {
     if WASM {
         // ブラウザのメモリの中のファイルには日付がないので、中身で番号をつける
-        let b = fs::read(p).map_err(|_| format!("音のファイル {p} がない"))?;
+        let b = fs::read(p).map_err(|_| format!("audio file {p} not found"))?;
         return Ok(Rok { kagi: kagi(kagi(0xcbf29ce484222325, p.as_bytes()), &b), p: p.into(), koma: 0 });
     }
-    let m = fs::metadata(p).map_err(|_| format!("音のファイル {p} がない"))?;
+    let m = fs::metadata(p).map_err(|_| format!("audio file {p} not found"))?;
     Ok(Rok { kagi: kagi(0xcbf29ce484222325, format!("{p} {} {:?}", m.len(), m.modified().ok()).as_bytes()), p: p.into(), koma: 0 })
 }
 /// 音のファイルの中身を、1秒 sr こまの波形にほどく。これも取っておく
@@ -209,9 +209,9 @@ fn ffmpeg(p: &str, hayasa: &str, q: &str) -> Result<(), String> {
             "-",
         ])
         .output()
-        .map_err(|_| "音のファイルを読むのに ffmpeg がいる".to_string())?;
+        .map_err(|_| "ffmpeg is needed to read audio files".to_string())?;
     if !o.status.success() || o.stdout.len() < 44 {
-        return Err(format!("音のファイル {p} が読めない: {}", String::from_utf8_lossy(&o.stderr).trim()));
+        return Err(format!("cannot read audio file {p}: {}", String::from_utf8_lossy(&o.stderr).trim()));
     }
     let w = o.stdout;
     let ch = w[22] as usize;

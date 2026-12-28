@@ -198,7 +198,7 @@ pub struct Pat {
 }
 impl std::fmt::Debug for Pat {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        f.write_str("パターン")
+        f.write_str("pattern")
     }
 }
 thread_local! { static SHIPPAI: RefCell<Option<String>> = const { RefCell::new(None) } }

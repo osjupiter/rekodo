@@ -1561,7 +1561,7 @@ impl Dekita {
                     let (x, v) = (f!(k), f!(v));
                     let (_, _, w) = MIRU[s as usize];
                     if !(x >= 0.0 && x as usize + w <= *n) {
-                        return Err("DataView の外に書いた".into());
+                        return Err("write outside the DataView".into());
                     }
                     let i = x as usize;
                     let g = |b: &[u8]| unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), q.add(i), w) };
@@ -1656,7 +1656,7 @@ pub fn kurikaesu(f: &Kurikaeshi, e: &mut [J], kai: usize) -> R<bool> {
         Some(mut d) => {
             let r = d.ugoku();
             d.modosu(e);
-            r.map_err(|x| if x.contains("行目:") { x } else { format!("{}行目からの くり返し の中: {x}", f.ln) })?;
+            r.map_err(|x| if x.starts_with("line ") { x } else { format!("line {}: in this loop: {x}", f.ln) })?;
             Ok(true)
         }
         None => {

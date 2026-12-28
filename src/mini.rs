@@ -24,7 +24,7 @@ pub fn mini(s: &str) -> R<Pat> {
     let p = y.kumi()?.0;
     y.aki();
     if y.i < y.c.len() {
-        return Err(format!("ミニ記法: {} の所が読めない", y.c[y.i..].iter().take(8).collect::<String>()));
+        return Err(format!("mini notation: cannot read from {}", y.c[y.i..].iter().take(8).collect::<String>()));
     }
     Ok(p)
 }
@@ -42,7 +42,7 @@ fn kakeru(p: Pat, n: Pat, f: fn(&Pat, Bu) -> Pat) -> Pat {
     n.hiraku(move |v| match kazu(v) {
         Some(x) => f(&p, x),
         None => {
-            shippai(format!("ミニ記法: {} は数じゃない", v.moji()));
+            shippai(format!("mini notation: {} is not a number", v.moji()));
             Pat::mu()
         }
     })
@@ -65,7 +65,7 @@ impl Yomi {
         }
     }
     fn e<X>(&self, s: &str) -> R<X> {
-        Err(format!("ミニ記法: {s}"))
+        Err(format!("mini notation: {s}"))
     }
     fn suu(&mut self) -> Option<f64> {
         let a = self.i;
@@ -154,8 +154,8 @@ impl Yomi {
             (q, ICHI)
         } else {
             return self.e(&match self.c.get(self.i) {
-                Some(c) => format!("{c} は知らない"),
-                None => "途中で終わっている".into(),
+                Some(c) => format!("unexpected {c}"),
+                None => "ends too early".into(),
             });
         };
         self.aki();
@@ -163,7 +163,7 @@ impl Yomi {
     }
     fn tojiru(&mut self, k: &str) -> R<()> {
         self.aki();
-        if self.eat(k) { Ok(()) } else { self.e(&format!("{k} で閉じてない")) }
+        if self.eat(k) { Ok(()) } else { self.e(&format!("missing {k}")) }
     }
     /// 1つと、その後ろの *2 や (3,8) や ? など
     fn kazari(&mut self) -> R<Tsubu> {
@@ -185,7 +185,7 @@ impl Yomi {
             if self.eat("!") {
                 let n = self.suu().map_or(Bu(2, 1), Bu::kara);
                 if n.1 != 1 {
-                    return self.e("! の後ろは整数");
+                    return self.e("! needs a whole number");
                 }
                 kai += n.0 - 1;
                 let k = Bu(kai, 1);
@@ -205,7 +205,7 @@ impl Yomi {
                 let k = self.kazari()?.0;
                 self.aki();
                 if !self.eat(",") {
-                    return self.e("( ) は (数,マス) と書く");
+                    return self.e("( ) needs (pulses,steps)");
                 }
                 let n = self.kazari()?.0;
                 self.aki();
@@ -264,7 +264,7 @@ impl Yomi {
                             q.musubu(Tsunagi::Mix, move |b| {
                                 let b = b.num().unwrap_or(f64::NAN);
                                 if !(b - a).is_finite() {
-                                    shippai("ミニ記法: .. の両がわは数".into());
+                                    shippai("mini notation: .. needs a number on both sides".into());
                                     return Pat::mu();
                                 }
                                 Pat::retsu(

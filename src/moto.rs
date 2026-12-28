@@ -652,7 +652,7 @@ fn bytebeat(v: &Atai, t: &Toki, nagai: usize) -> Option<(Vec<f32>, Vec<f32>)> {
     let e = Kaku::new(v, t.dur, 1.0, KEI);
     let m = ((e.end() * SR as f64) as usize).min(nagai);
     let siki = s(v, "byteBeatExpression").unwrap_or(KIHON[n(v, "n").unwrap_or(0.0).max(0.0) as usize % 15].into());
-    let mut f = crate::js::shiki(&siki).map_err(|x| eprintln!("bytebeat の式が読めない: {x}")).ok()?;
+    let mut f = crate::js::shiki(&siki).map_err(|x| eprintln!("cannot read the bytebeat expression: {x}")).ok()?;
     let f0 = shuhasu(v, 36.0) as f32 as f64;
     let b0 = t.hajime();
     let (mut k, zu) = match n(v, "byteBeatStartTime") {

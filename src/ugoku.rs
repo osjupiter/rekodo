@@ -394,7 +394,7 @@ impl J {
                     o.p.borrow().get("message").map_or(String::new(), |x| x.moji())
                 ),
                 Naka::Re(_, s) => s.clone(),
-                Naka::Tada if o.p.borrow().v.iter().any(|x| &*x.0 == "()") => "関数".into(),
+                Naka::Tada if o.p.borrow().v.iter().any(|x| &*x.0 == "()") => "function".into(),
                 Naka::Tada => format!(
                     "{{{}}}",
                     o.p.borrow()
@@ -408,7 +408,7 @@ impl J {
                 _ => "[object Object]".into(),
             },
             J::V(v) => v.moji(),
-            _ => "関数".into(),
+            _ => "function".into(),
         }
     }
     /// 数にする。JavaScriptと同じで、数にならないものは NaN。パターンとオブジェクトは計算できないので止まる
@@ -431,8 +431,8 @@ impl J {
             }
             J::Arr(_) | J::Ta(_) => J::Str(self.moji().into()).suu()?,
             J::Obj(o) if !matches!(o.n, Naka::Tada) || o.p.borrow().get("()").is_some() => f64::NAN,
-            J::V(v) if matches!(**v, V::Pat(_)) => return Err("パターンは数として計算できない (.add や .mul を使う)".into()),
-            J::Obj(_) => return Err(format!("{} は数として計算できない", self.moji())),
+            J::V(v) if matches!(**v, V::Pat(_)) => return Err("a pattern cannot be used as a number (use .add or .mul)".into()),
+            J::Obj(_) => return Err(format!("{} cannot be used as a number", self.moji())),
             _ => f64::NAN,
         })
     }
@@ -489,7 +489,7 @@ impl J {
             }
             J::Dogu(f) => {
                 let f = f.clone();
-                V::kumi("関数", move |a| Ok(f(&a.iter().map(J::kara).collect::<Vec<_>>())?.v()))
+                V::kumi("function", move |a| Ok(f(&a.iter().map(J::kara).collect::<Vec<_>>())?.v()))
             }
             _ => V::Nai,
         }
@@ -531,17 +531,17 @@ pub fn yobu(f: &J, a: &[J]) -> R<J> {
             match (g, &o.n) {
                 (Some(g), _) => yobu(&g, a),
                 (_, Naka::Tsukuru(n)) => tsukuru(n, a),
-                _ => nageru(&format!("{} は関数じゃない", f.moji())),
+                _ => nageru(&format!("{} is not a function", f.moji())),
             }
         }
         J::Soto(n) => yobu(&soto(n)?, a),
-        f => nageru(&format!("{} は関数じゃない", f.moji())),
+        f => nageru(&format!("{} is not a function", f.moji())),
     }
 }
 fn yobu_fun(f: &Rc<Fun>, a: &[J]) -> R<J> {
     let k = FUKASA.get();
     if k > 4000 {
-        return nageru("関数が自分を呼びつづけて終わらない");
+        return nageru("a function keeps calling itself forever");
     }
     FUKASA.set(k + 1);
     let r = yobu_fun2(f, a);
@@ -599,7 +599,7 @@ pub fn soto(n: &str) -> R<J> {
     }
     let v = dougu(n)
         .or_else(|| kansuu::na(n).map(|v| J::kara(&v)))
-        .ok_or_else(|| format!("{n} は知らない (まだ作ってない関数か、書きまちがい)"))?;
+        .ok_or_else(|| format!("unknown name {n} (not supported yet, or a typo)"))?;
     if !jibun {
         SAGASHITA.with_borrow_mut(|s| s.insert(n.into(), v.clone()));
     }
@@ -612,7 +612,7 @@ pub fn yomu(b: &Basho, e: &[J]) -> R<J> {
             J::Hako(h) => {
                 let v = h.borrow().clone();
                 return if let J::Soto(_) = v {
-                    nageru("まだ作ってない変数を使った (const や let より前で呼んでいる)")
+                    nageru("a variable is used before its const or let")
                 } else {
                     Ok(v)
                 };
@@ -644,7 +644,7 @@ fn ukeru(k: &Kata, v: J, e: &mut Vec<J>) -> R<()> {
             ukeru(k, v, e)?
         }
         Kata::List(ks, nokori) => {
-            let l = narabe(&v).map_err(|_| format!("[ ] で受け取るには配列がいるけど {} が来た", v.moji()))?;
+            let l = narabe(&v).map_err(|_| format!("[ ] on the left needs an array but got {}", v.moji()))?;
             for (i, k) in ks.iter().enumerate() {
                 if let Some(k) = k {
                     ukeru(k, l.get(i).cloned().unwrap_or(J::Nai), e)?
@@ -656,7 +656,7 @@ fn ukeru(k: &Kata, v: J, e: &mut Vec<J>) -> R<()> {
         }
         Kata::Obj(ks, nokori) => {
             if v.nashi() {
-                return nageru(&format!("{{ }} で受け取るにはオブジェクトがいるけど {} が来た", v.moji()));
+                return nageru(&format!("{{ }} on the left needs an object but got {}", v.moji()));
             }
             for (n, k) in ks {
                 ukeru(k, toru(&v, n)?, e)?
@@ -677,7 +677,7 @@ fn ukeru(k: &Kata, v: J, e: &mut Vec<J>) -> R<()> {
     Ok(())
 }
 fn basho<X>(ln: usize, r: R<X>) -> R<X> {
-    r.map_err(|e| if e.contains("行目:") || e == NAZO { e } else { format!("{ln}行目: {e}") })
+    r.map_err(|e| if e.starts_with("line ") || e == NAZO { e } else { format!("line {ln}: {e}") })
 }
 // ---------- 文 ----------
 pub enum Nagare {
@@ -827,7 +827,7 @@ pub fn narabe(v: &J) -> R<Vec<J>> {
         J::Obj(o) if let Naka::Chizu(m, set) = &o.n => {
             m.borrow().zenbu().into_iter().map(|(k, v)| if *set { k } else { arr(vec![k, v]) }).collect()
         }
-        v => return nageru(&format!("{} は順番に取り出せない (配列がいる)", v.moji())),
+        v => return nageru(&format!("{} is not iterable (use an array)", v.moji())),
     })
 }
 fn namae(v: &J) -> R<Vec<Rc<str>>> {
@@ -870,17 +870,17 @@ pub fn keisan(k: &str, a: &J, b: &J) -> R<J> {
         "in" => J::Bool(match b {
             J::Obj(o) => o.p.borrow().get(&a.moji()).is_some(),
             J::Arr(v) => a.suu()? < v.borrow().len() as f64,
-            _ => return nageru("in の右はオブジェクト"),
+            _ => return nageru("in needs an object on the right"),
         }),
         "instanceof" => {
-            let J::Obj(o) = b else { return Err(format!("{} は instanceof で比べられない", b.moji())) };
-            let Naka::Tsukuru(n) = &o.n else { return Err("instanceof の右は、作るときの名前".into()) };
+            let J::Obj(o) = b else { return Err(format!("instanceof does not work with {}", b.moji())) };
+            let Naka::Tsukuru(n) = &o.n else { return Err("instanceof needs a constructor on the right".into()) };
             J::Bool(
                 kata(a) == &**n || &**n == "Object" && matches!(a, J::Obj(_) | J::Arr(_) | J::Ta(_)) || &**n == "Function" && a.yoberu(),
             )
         }
         k => {
-            let g = |r: R<f64>| r.map_err(|_| format!("{} {k} {} は計算できない (パターンなら .add や .mul を使う)", a.moji(), b.moji()));
+            let g = |r: R<f64>| r.map_err(|_| format!("cannot compute {} {k} {} (for patterns, use .add or .mul)", a.moji(), b.moji()));
             suushiki(k, g(a.suu())?, g(b.suu())?)
         }
     })
@@ -1082,7 +1082,7 @@ pub fn atai(s: &Shiki, e: &mut Vec<J>) -> R<J> {
             let a = retsu(a, e)?;
             match &g {
                 J::Obj(o) if let Naka::Tsukuru(n) = &o.n => basho(ln, tsukuru(n, &a))?,
-                _ => return Err(format!("{ln}行目: {} は new で作れない", g.moji())),
+                _ => return Err(format!("line {ln}: {} cannot be created with new", g.moji())),
             }
         }
         K::Ten(x, n, q) => {
@@ -1139,7 +1139,7 @@ pub fn atai(s: &Shiki, e: &mut Vec<J>) -> R<J> {
                 let (o, k) = match &x.k {
                     K::Ten(x, n, _) => (atai(x, e)?, J::Str(n.clone())),
                     K::Kagi(x, k, _) => (atai(x, e)?, atai(k, e)?),
-                    _ => return Err(format!("{ln}行目: delete はオブジェクトの中身だけ消せる")),
+                    _ => return Err(format!("line {ln}: delete only works on object properties")),
                 };
                 if let J::Obj(o) = o {
                     o.p.borrow_mut().remove(&k.moji());
@@ -1232,7 +1232,7 @@ fn kaku(k: &str, a: &Shiki, e: &mut Vec<J>, b: &dyn Fn(&J, &mut Vec<J>) -> R<J>,
             basho(ln, ireru(&x, &n, v.1.clone()))?;
             Ok(v)
         }
-        _ => Err(format!("{ln}行目: 書きかえられるものじゃない")),
+        _ => Err(format!("line {ln}: this cannot be assigned to")),
     }
 }
 pub fn ireru(x: &J, k: &J, v: J) -> R<()> {
@@ -1242,7 +1242,7 @@ pub fn ireru(x: &J, k: &J, v: J) -> R<()> {
             let mut a = a.borrow_mut();
             if i >= a.len() {
                 if i > 1 << 28 {
-                    return Err("配列が大きすぎる".into());
+                    return Err("the array is too large".into());
                 }
                 a.resize(i + 1, J::Nai)
             }
@@ -1263,11 +1263,11 @@ pub fn ireru(x: &J, k: &J, v: J) -> R<()> {
         }
         (J::Arr(_) | J::Ta(_), J::Str(k)) if let Some(i) = suuji(k) => return ireru(x, &J::Num(i), v),
         (J::Ta(_), _) => {}
-        (J::Arr(_), J::Num(i)) => return Err(format!("配列の {} 番目には書けない", kazu_moji(*i))),
+        (J::Arr(_), J::Num(i)) => return Err(format!("cannot write to array index {}", kazu_moji(*i))),
         (J::Fun(_) | J::Arr(_), _) => {
-            return Err(format!("{} には .{} を足せない", x.moji().chars().take(20).collect::<String>(), k.moji()));
+            return Err(format!("cannot add .{1} to {0}", x.moji().chars().take(20).collect::<String>(), k.moji()));
         }
-        _ => return nageru(&format!("{} の .{} は書きかえられない", x.moji(), k.moji())),
+        _ => return nageru(&format!("cannot change .{1} on {0}", x.moji(), k.moji())),
     }
     Ok(())
 }
@@ -1307,7 +1307,7 @@ pub fn haba_j(h: Haba) -> J {
 /// 名前で中身を取る。ないものは undefined
 pub fn toru(x: &J, n: &str) -> R<J> {
     Ok(match x {
-        J::Nai | J::Null => return nageru(&format!("{} に .{n} はない", x.moji())),
+        J::Nai | J::Null => return nageru(&format!("{} has no .{n}", x.moji())),
         J::Arr(a) if n == "length" => J::Num(a.borrow().len() as f64),
         J::Str(s) if n == "length" => J::Num(s.chars().map(|c| c.len_utf16()).sum::<usize>() as f64),
         J::Ta(t) => match n {
@@ -1319,9 +1319,9 @@ pub fn toru(x: &J, n: &str) -> R<J> {
             _ => J::Nai,
         },
         J::V(v) => match &**v {
-            V::Pat(p) => J::kara(&kansuu::naka(p, n).ok_or_else(|| format!("パターン に .{n} はない"))?),
+            V::Pat(p) => J::kara(&kansuu::naka(p, n).ok_or_else(|| format!("a pattern has no .{n}"))?),
             _ if n == "length" => J::Num(0.0),
-            v => return Err(format!("{} に .{n} はない", v.moji())),
+            v => return Err(format!("{} has no .{n}", v.moji())),
         },
         J::Obj(o) => {
             if let Some(v) = o.p.borrow().get(n) {
@@ -1377,9 +1377,9 @@ fn bytes(x: &J) -> R<Vec<u8>> {
             Naka::Buf(b) => b.b().to_vec(),
             Naka::View(b, a, n) => b.b()[*a..a + n].to_vec(),
             Naka::Blob(b) | Naka::Henji(_, b) => b.to_vec(),
-            _ => return Err("バイトの並びにできない".into()),
+            _ => return Err("cannot convert this to bytes".into()),
         },
-        _ => return Err("バイトの並びにできない".into()),
+        _ => return Err("cannot convert this to bytes".into()),
     })
 }
 fn tane(x: &J) -> R<Haba> {
@@ -1420,18 +1420,18 @@ pub fn tsukuru(n: &str, a: &[J]) -> R<J> {
             None => Ta::new(*s, 0),
             Some(J::Num(k)) => {
                 if !(0.0..=4e8).contains(k) {
-                    return nageru(&format!("{n} の長さ {k} がおかしい"));
+                    return nageru(&format!("{n}: invalid length {k}"));
                 }
                 Ta::new(*s, *k as usize)
             }
             Some(J::Obj(o)) if let Naka::Buf(b) = &o.n => {
                 let at = kaz(a, 1, 0.0)? as usize;
                 if !at.is_multiple_of(*w) || at > b.n {
-                    return nageru(&format!("{n} の始まりがずれている"));
+                    return nageru(&format!("{n}: misaligned start offset"));
                 }
                 let k = kaz(a, 2, ((b.n - at) / w) as f64)? as usize;
                 if at + k * w > b.n || a.get(2).is_none() && !(b.n - at).is_multiple_of(*w) {
-                    return nageru(&format!("{n} の長さが中身と合わない"));
+                    return nageru(&format!("{n}: the length does not match the buffer"));
                 }
                 Ta { s: *s, b: b.clone(), a: at, n: k }
             }
@@ -1441,8 +1441,8 @@ pub fn tsukuru(n: &str, a: &[J]) -> R<J> {
     Ok(match n {
         "ArrayBuffer" => hako(Naka::Buf(Rc::new(Buf::new(kaz(a, 0, 0.0)? as usize))), []),
         "DataView" => {
-            let J::Obj(o) = aru(a, 0) else { return nageru("DataView には ArrayBuffer を渡す") };
-            let Naka::Buf(b) = &o.n else { return nageru("DataView には ArrayBuffer を渡す") };
+            let J::Obj(o) = aru(a, 0) else { return nageru("DataView needs an ArrayBuffer") };
+            let Naka::Buf(b) = &o.n else { return nageru("DataView needs an ArrayBuffer") };
             let at = kaz(a, 1, 0.0)? as usize;
             hako(Naka::View(b.clone(), at, kaz(a, 2, (b.n - at.min(b.n)) as f64)? as usize), [])
         }
@@ -1530,7 +1530,7 @@ pub fn tsukuru(n: &str, a: &[J]) -> R<J> {
             )))
         }
         "OfflineAudioContext" | "AudioContext" => mado::tsukuru(n, a)?,
-        n => return Err(format!("new {n} は知らない")),
+        n => return Err(format!("unknown constructor new {n}")),
     })
 }
 /// 配列や Array.from に渡せるものの中身。{ length: 数 } なら空が並ぶ
@@ -1603,7 +1603,7 @@ fn dougu(n: &str) -> Option<J> {
         Ok(match x {
             J::Obj(o) => o.p.borrow().iter(),
             J::Arr(_) | J::Ta(_) | J::Str(_) => narabe(x)?.into_iter().enumerate().map(|(i, v)| (i.to_string().into(), v)).collect(),
-            J::Nai | J::Null => return nageru("Object.… にはオブジェクトを渡す"),
+            J::Nai | J::Null => return nageru("Object.… needs an object"),
             _ => vec![],
         })
     }
@@ -1730,7 +1730,7 @@ fn dougu(n: &str) -> Option<J> {
                     let s = aru(a, 0).moji();
                     match json_yomu(&s) {
                         Some(v) => Ok(v),
-                        None => nageru("JSON.parse: 読めない文字"),
+                        None => nageru("JSON.parse: invalid JSON"),
                     }
                 }),
             ),
@@ -1738,7 +1738,7 @@ fn dougu(n: &str) -> Option<J> {
         ])),
         "atob" => Some(dogu(|a| match buhin::b64(aru(a, 0).moji().as_bytes()) {
             Some(b) => Ok(J::Str(b.into_iter().map(|c| c as char).collect::<String>().into())),
-            None => nageru("atob: base64 じゃない文字がある"),
+            None => nageru("atob: invalid base64"),
         })),
         "btoa" => Some(dogu(|a| Ok(J::Str(buhin::b64_kaku(&aru(a, 0).moji().chars().map(|c| c as u32 as u8).collect::<Vec<_>>()).into())))),
         "URL" => Some(obj([
@@ -1799,7 +1799,7 @@ fn json_kaku(x: &J) -> Option<String> {
 }
 /// samples の一覧などの JSON を読む
 pub fn json(t: &str) -> R<V> {
-    json_yomu(t.trim_start_matches('\u{feff}')).map(|v| v.v()).ok_or("JSONの書き方がおかしい".into())
+    json_yomu(t.trim_start_matches('\u{feff}')).map(|v| v.v()).ok_or("invalid JSON".into())
 }
 fn json_yomu(s: &str) -> Option<J> {
     fn yomu(c: &[u8], i: &mut usize) -> Option<J> {
@@ -1932,7 +1932,7 @@ pub fn method(x: &J, n: &str, a: &[J]) -> R<J> {
                 return Ok(v);
             }
         }
-        J::Nai | J::Null => return nageru(&format!("{} に .{n}() はない", x.moji())),
+        J::Nai | J::Null => return nageru(&format!("{} has no .{n}()", x.moji())),
         J::V(v) => {
             if let V::Pat(p) = &**v {
                 match n {
@@ -1971,13 +1971,13 @@ pub fn method(x: &J, n: &str, a: &[J]) -> R<J> {
         _ => {}
     }
     if let J::Arr(_) | J::Ta(_) | J::Obj(_) = x {
-        return Err(format!("{} の .{n}() は知らない (まだ作ってない関数か、書きまちがい)", x.moji().chars().take(60).collect::<String>()));
+        return Err(format!("{} has no .{n}() (not supported yet, or a typo)", x.moji().chars().take(60).collect::<String>()));
     }
     Ok(J::kara(&kansuu::method(&x.v(), n, &vs(a))?))
 }
 fn obj_method(x: &J, o: &Rc<O>, n: &str, a: &[J]) -> R<Option<J>> {
     let bb = |b: &Buf, at: usize, k: usize, i: f64| -> R<usize> {
-        if i >= 0.0 && i as usize + k <= b.n - at { Ok(at + i as usize) } else { nageru("DataView の外を読み書きした") }
+        if i >= 0.0 && i as usize + k <= b.n - at { Ok(at + i as usize) } else { nageru("access outside the DataView") }
     };
     Ok(Some(match (&o.n, n) {
         (Naka::Chizu(m, _), "get") => m.borrow().get(&aru(a, 0)).unwrap_or(J::Nai),
@@ -2071,7 +2071,7 @@ fn obj_method(x: &J, o: &Rc<O>, n: &str, a: &[J]) -> R<Option<J>> {
         (Naka::Henji(_, b) | Naka::Blob(b), "text") => J::Str(String::from_utf8_lossy(b).into()),
         (Naka::Henji(_, b), "json") => match json_yomu(&String::from_utf8_lossy(b)) {
             Some(v) => v,
-            None => return nageru("json: 読めない文字"),
+            None => return nageru("json: invalid JSON"),
         },
         (Naka::Henji(_, b), "blob") => hako(Naka::Blob(b.clone()), []),
         (Naka::Haba(h), "intersection") => {
@@ -2293,7 +2293,7 @@ fn arr_method(x: &J, n: &str, a: &[J]) -> R<Option<J>> {
     let f = |i: usize| -> R<hayai::Yobi> {
         let f = aru(a, 0);
         if !f.yoberu() {
-            return nageru(&format!(".{n}() には関数を渡す"));
+            return nageru(&format!(".{n}() needs a function"));
         }
         Ok(hayai::Yobi::new(&f, i))
     };
@@ -2363,7 +2363,7 @@ fn arr_method(x: &J, n: &str, a: &[J]) -> R<Option<J>> {
             let at = |i: usize| if migi { l - 1 - i } else { i };
             let (mut s, h) = match a.get(1) {
                 Some(v) => (v.clone(), 0),
-                None if l == 0 => return nageru("空の配列は reduce できない"),
+                None if l == 0 => return nageru("cannot reduce an empty array"),
                 None => (g(at(0)), 1),
             };
             for i in h..l {
@@ -2422,7 +2422,7 @@ fn arr_method(x: &J, n: &str, a: &[J]) -> R<Option<J>> {
             let i = kaz(a, 0, 0.0)?;
             let i = if i < 0.0 { i + l as f64 } else { i } as usize;
             if i >= l {
-                return nageru("with の番号が外");
+                return nageru("with: index out of range");
             }
             v[i] = aru(a, 1);
             onaji(v)?
@@ -2488,7 +2488,7 @@ fn arr_method(x: &J, n: &str, a: &[J]) -> R<Option<J>> {
                 v => hiroi(&v)?.iter().map(|x| x.suu()).collect::<R<_>>()?,
             };
             if at + v.len() > l {
-                return nageru("set: 入りきらない");
+                return nageru("set: the source does not fit");
             }
             for (i, x) in v.into_iter().enumerate() {
                 t.set(at + i, x)

@@ -89,7 +89,7 @@ fn keisan(k: &str, a: &V, b: &V) -> V {
         _ => {}
     }
     let (Some(x), Some(y)) = (kazu(a), kazu(b)) else {
-        shippai(format!(".{k} で {} と {} は計算できない", a.moji(), b.moji()));
+        shippai(format!(".{k} cannot combine {} and {}", a.moji(), b.moji()));
         return V::Nai;
     };
     let i = |f: fn(i32, i32) -> i32| f(i32w(x), i32w(y)) as f64;
@@ -202,7 +202,7 @@ fn tsukeru(p: &Pat, n: &str, v: V) -> Pat {
 }
 // ---------- 小さい道具 ----------
 fn aru<'a>(a: &'a [V], i: usize, n: &str) -> R<&'a V> {
-    a.get(i).ok_or(format!("{n} に渡すものが足りない"))
+    a.get(i).ok_or(format!("{n} needs more arguments"))
 }
 /// 関数にパターンを渡す。並びを聞いている途中でも呼ばれるので、間違いは取っておいて後で知らせる
 fn yobup(f: &V, a: &[V]) -> Pat {
@@ -227,7 +227,7 @@ fn hako(v: &V, n: &str) -> Option<Rc<Obj>> {
     if let V::Obj(o) = v {
         Some(o.clone())
     } else {
-        shippai(format!("{n} は note や s のついた音に使う ({} には使えない)", v.moji()));
+        shippai(format!("{n} works on sounds with note or s (not on {})", v.moji()));
         None
     }
 }
@@ -324,7 +324,7 @@ fn erande(tana: &V, p: &Pat, mawaru: bool) -> R<Pat> {
     let n = match tana {
         V::List(l) => l.len(),
         V::Obj(o) => o.len(),
-        v => return Err(format!("pick には配列かオブジェクトを渡す ({} が来た)", v.moji())),
+        v => return Err(format!("pick needs an array or an object (got {})", v.moji())),
     };
     if n == 0 {
         return Ok(Pat::mu());
@@ -338,7 +338,7 @@ fn erande(tana: &V, p: &Pat, mawaru: bool) -> R<Pat> {
         }
         V::Obj(o) => o.get(&i.moji()).and_then(|x| x.pat().ok()).map_or_else(
             || {
-                shippai(format!("pick の中に {} がない", i.moji()));
+                shippai(format!("pick has no entry named {}", i.moji()));
                 V::Nai
             },
             V::Pat,
@@ -355,7 +355,7 @@ fn mi(v: &V) -> Pat {
 }
 /// あとで lfo などが名前で探せるように、どのつまみを揺らすか書いておく
 fn yurasu(p: &Pat, shu: &str, a: &[V]) -> R<Pat> {
-    let Some(V::Obj(o)) = a.first() else { return Err(format!("{shu} には {{ control: …, … }} を渡す")) };
+    let Some(V::Obj(o)) = a.first() else { return Err(format!("{shu} needs {{ control: …, … }}")) };
     let na = |k: &str| -> String {
         let l = k.to_lowercase();
         match (shu, l.as_str()) {
@@ -399,7 +399,7 @@ fn yurasu(p: &Pat, shu: &str, a: &[V]) -> R<Pat> {
             m.insert(id.as_str(), Obj::tsukuru([("control", mae)]))
         }
         o.insert(s1.as_str(), V::Obj(Rc::new(m)));
-        o.insert("いま", V::str(&id));
+        o.insert("#current", V::str(&id));
         Some(V::Obj(Rc::new(o)))
     });
     for (k, v) in o.iter() {
@@ -410,7 +410,7 @@ fn yurasu(p: &Pat, shu: &str, a: &[V]) -> R<Pat> {
         p = p.awase(&v.pat()?, false, move |v, c| {
             let V::Obj(o) = v else { return None };
             let mut o = (**o).clone();
-            let id = o.get("いま")?.moji();
+            let id = o.get("#current")?.moji();
             let V::Obj(m) = o.get(&shu)? else { return None };
             let mut m = (**m).clone();
             let V::Obj(t) = m.get(&id)? else { return None };
@@ -424,7 +424,7 @@ fn yurasu(p: &Pat, shu: &str, a: &[V]) -> R<Pat> {
     Ok(p.map(|v| {
         if let V::Obj(o) = &v {
             let mut o = (**o).clone();
-            o.remove("いま");
+            o.remove("#current");
             V::Obj(Rc::new(o))
         } else {
             v
@@ -537,32 +537,32 @@ chop 2;striate 2;loopAt,loopat 2;slice 3 n;splice 3 n;fit 1;loopAtCps,loopatcps 
 const E: &str = "pianoroll punchcard wordfall spiral pitchwheel scope fscope tscope spectrum waveform draw animate drawLine onPaint markcss log logValues print onTrigger onTriggerTime onSchedule colour rescale moveXY zoomIn";
 /// 書き出しでは意味がないもの: 理由
 const DERU: &[(&str, &str)] = &[
-    ("midi", "MIDI機器に送る関数なので、音の書き出しでは使えない"),
-    ("osc", "外のアプリに送る関数なので、音の書き出しでは使えない"),
-    ("superdirt", "外のアプリに送る関数なので、音の書き出しでは使えない"),
-    ("serial", "外の機械に送る関数なので、音の書き出しでは使えない"),
-    ("mqtt", "外に送る関数なので、音の書き出しでは使えない"),
-    ("speak", "ブラウザの読み上げなので、音の書き出しでは使えない"),
-    ("csound", "Csound用なので、音の書き出しでは使えない"),
-    ("csoundm", "Csound用なので、音の書き出しでは使えない"),
-    ("whenKey", "キーボードの操作なので、音の書き出しでは使えない"),
-    ("keyDown", "キーボードの操作なので、音の書き出しでは使えない"),
-    ("mousex", "マウスの操作なので、音の書き出しでは使えない"),
-    ("mouseX", "マウスの操作なので、音の書き出しでは使えない"),
-    ("mousey", "マウスの操作なので、音の書き出しでは使えない"),
-    ("mouseY", "マウスの操作なので、音の書き出しでは使えない"),
-    ("gamepad", "ゲームパッドの操作なので、音の書き出しでは使えない"),
-    ("midin", "MIDI機器から受け取る関数なので、音の書き出しでは使えない"),
-    ("midikeys", "MIDI機器から受け取る関数なので、音の書き出しでは使えない"),
-    ("sdbus", "SuperDirt用なので、音の書き出しでは使えない"),
-    ("worklet", "譜面の中で音の計算そのものを書く仕組みは、まだ作ってない"),
-    ("K", "譜面の中で音の計算そのものを書く仕組みは、まだ作ってない"),
-    ("rawdsp", "譜面の中で音の計算そのものを書く仕組みは、まだ作ってない"),
-    ("mondo", "mondo記法はまだ作ってない"),
-    ("mondolang", "mondo記法はまだ作ってない"),
-    ("tidal", "Tidal記法はまだ作ってない"),
-    ("hydra", "映像なので、音の書き出しでは使えない"),
-    ("initHydra", "映像なので、音の書き出しでは使えない"),
+    ("midi", "sends to MIDI devices, so it cannot be rendered"),
+    ("osc", "sends to other apps, so it cannot be rendered"),
+    ("superdirt", "sends to other apps, so it cannot be rendered"),
+    ("serial", "sends to external hardware, so it cannot be rendered"),
+    ("mqtt", "sends data elsewhere, so it cannot be rendered"),
+    ("speak", "uses the browser's speech, so it cannot be rendered"),
+    ("csound", "is for Csound, so it cannot be rendered"),
+    ("csoundm", "is for Csound, so it cannot be rendered"),
+    ("whenKey", "reads the keyboard, so it cannot be rendered"),
+    ("keyDown", "reads the keyboard, so it cannot be rendered"),
+    ("mousex", "reads the mouse, so it cannot be rendered"),
+    ("mouseX", "reads the mouse, so it cannot be rendered"),
+    ("mousey", "reads the mouse, so it cannot be rendered"),
+    ("mouseY", "reads the mouse, so it cannot be rendered"),
+    ("gamepad", "reads a gamepad, so it cannot be rendered"),
+    ("midin", "receives from MIDI devices, so it cannot be rendered"),
+    ("midikeys", "receives from MIDI devices, so it cannot be rendered"),
+    ("sdbus", "is for SuperDirt, so it cannot be rendered"),
+    ("worklet", "writing DSP code in a score is not supported yet"),
+    ("K", "writing DSP code in a score is not supported yet"),
+    ("rawdsp", "writing DSP code in a score is not supported yet"),
+    ("mondo", "mondo notation is not supported yet"),
+    ("mondolang", "mondo notation is not supported yet"),
+    ("tidal", "Tidal notation is not supported yet"),
+    ("hydra", "is for visuals, so it cannot be rendered"),
+    ("initHydra", "is for visuals, so it cannot be rendered"),
 ];
 fn deru(n: &str) -> Option<String> {
     DERU.iter().find(|x| x.0 == n).map(|x| format!("{n}: {}", x.1))
@@ -623,27 +623,27 @@ fn yobidasu(n: &str, h: &Hyou, a: &[V], p: &Pat) -> R<Pat> {
         return ugokasu(n, h, &[V::Pat(Pat::retsu(pats(a)?))], p);
     }
     if a.len() + 1 != h.hiki {
-        return Err(format!(".{n}() に渡すものは {} 個のはずが {} 個", h.hiki - 1, a.len()));
+        return Err(format!(".{n}() takes {} arguments but got {}", h.hiki - 1, a.len()));
     }
     ugokasu(n, h, a, p)
 }
 /// 関数の中身。a は値(数・文字・関数・配列)になっている
 fn waza(na: &str, a: &[V], p: &Pat) -> R<Pat> {
-    let n = |i: usize| aru(a, i, na).and_then(|v| kazu(v).ok_or(format!("{na} に渡すのは数 ({} が来た)", v.moji())));
-    let b = |i: usize| n(i).and_then(|x| if x.is_finite() { Ok(Bu::kara(x)) } else { Err(format!("{na} に渡す数がおかしい")) });
+    let n = |i: usize| aru(a, i, na).and_then(|v| kazu(v).ok_or(format!("{na} needs a number (got {})", v.moji())));
+    let b = |i: usize| n(i).and_then(|x| if x.is_finite() { Ok(Bu::kara(x)) } else { Err(format!("{na} got an invalid number")) });
     let f = |i: usize, p: &Pat| ireru(&a[i], p);
     let q = |i: usize| mi(&a[i]);
     let w = |n: &str, a: &[V]| waza(n, a, p);
     let bo = |x: bool| Pat::pure(V::Bool(x));
     let haba = |v: &V| -> R<Haba> {
-        let V::Obj(o) = v else { return Err(format!("{na} には {{ begin, end }} を渡す")) };
+        let V::Obj(o) = v else { return Err(format!("{na} needs {{ begin, end }}")) };
         Ok((Bu::kara(hoka(o, "begin").unwrap_or(0.0)), Bu::kara(hoka(o, "end").unwrap_or(1.0))))
     };
     let suu = |f: fn(f64) -> f64| {
         p.map(move |v| {
             kazu(&v).map_or_else(
                 || {
-                    shippai(format!("{} は数じゃない", v.moji()));
+                    shippai(format!("{} is not a number", v.moji()));
                     V::Nai
                 },
                 |x| V::Num(f(x)),
@@ -1049,7 +1049,7 @@ fn waza(na: &str, a: &[V], p: &Pat) -> R<Pat> {
         "bjork" => {
             let l = retsu(&a[0]);
             let g = |i: usize| l.get(i).and_then(kazu);
-            let k = g(0).ok_or("bjork には [数, マス, ずらし] を渡す")?;
+            let k = g(0).ok_or("bjork needs [pulses, steps, rotation]")?;
             euclid(k as i64, g(1).unwrap_or(k) as i64, g(2).unwrap_or(0.0) as i64, p)
         }
         "euclidrot" | "euclidRot" => euclid(n(0)? as i64, n(1)? as i64, n(2)? as i64, p),
@@ -1212,7 +1212,7 @@ fn waza(na: &str, a: &[V], p: &Pat) -> R<Pat> {
         "voicing" => p.musubu(Tsunagi::Soto, onkai::voicing),
         _ => {
             let _ = w;
-            return Err(format!("{na} の中身がない"));
+            return Err(format!("{na} is empty"));
         }
     })
 }
@@ -1384,7 +1384,7 @@ fn omomi_erabu(r: &Pat, a: &[V], t: Tsunagi) -> R<Pat> {
     let mut sum = Pat::pure(V::Num(0.0));
     let (mut v, mut w) = (vec![], vec![]);
     for x in a {
-        let V::List(l) = x else { return Err("[値, 重み] の形で渡す".into()) };
+        let V::List(l) = x else { return Err("expected [value, weight]".into()) };
         v.push(aru(l, 0, "wchoose")?.pat()?);
         sum = awaseru(&sum, "add", "in", &aru(l, 1, "wchoose")?.pat()?);
         w.push(sum.clone())
@@ -1472,15 +1472,15 @@ fn mokuroku(a: &[V], koma: usize) -> R<Vec<(String, f64, Rok)>> {
             let t = if u.starts_with("http") {
                 String::from_utf8_lossy(&buhin::ito(&u)?).into_owned()
             } else {
-                std::fs::read_to_string(&u).map_err(|_| format!("samples の {u} が読めない"))?
+                std::fs::read_to_string(&u).map_err(|_| format!("samples: cannot read {u}"))?
             };
-            let V::Obj(o) = json(&t).map_err(|e| format!("samples の {u} が読めない: {e}"))? else {
-                return Err(format!("samples の {u} の中身がおかしい"));
+            let V::Obj(o) = json(&t).map_err(|e| format!("samples: cannot read {u}: {e}"))? else {
+                return Err(format!("samples: {u} is not a valid sample map"));
             };
             let b = u.rsplit_once('/').map_or(String::new(), |x| format!("{}/", x.0));
             (o, b)
         }
-        v => return Err(format!("samples に {} は渡せない", v.moji())),
+        v => return Err(format!("samples does not accept {}", v.moji())),
     };
     let mut ba = match (a.get(1), o.get("_base")) {
         (Some(V::Str(b)), _) => b.to_string(),
@@ -1497,7 +1497,7 @@ fn mokuroku(a: &[V], koma: usize) -> R<Vec<(String, f64, Rok)>> {
         let b = gh(&ba, "");
         let mut ireru = |k: f64, x: &V| -> R<()> {
             for f in jun(x)? {
-                let V::Str(f) = &f else { return Err(format!("samples のファイル名のはずが {}", f.moji())) };
+                let V::Str(f) = &f else { return Err(format!("samples: expected a file name but got {}", f.moji())) };
                 let r = buhin::hiraku(&if f.starts_with("blob:") || f.starts_with("data:") { f.to_string() } else { format!("{b}{f}") })?;
                 let koma = if koma == 0 && n.starts_with("wt_") { 2048 } else { koma };
                 v.push((n.to_lowercase(), k, if koma > 0 { r.hyou(koma) } else { r }))
@@ -1506,7 +1506,7 @@ fn mokuroku(a: &[V], koma: usize) -> R<Vec<(String, f64, Rok)>> {
         };
         if let V::Obj(z) = x {
             for (k, x) in z.iter().filter(|x| !x.0.starts_with('_')) {
-                ireru(oto_no_takasa(k).ok_or(format!("音の高さ {k} が読めない"))?, x)?
+                ireru(oto_no_takasa(k).ok_or(format!("cannot read the pitch {k}"))?, x)?
             }
         } else {
             ireru(36.0, x)?
@@ -1697,7 +1697,7 @@ pub fn na(n: &str) -> Option<V> {
             let mut v = vec![];
             let mut sum = ZERO;
             for x in a {
-                let V::List(l) = x else { return Err("arrange には [小節数, パターン] を渡す".into()) };
+                let V::List(l) = x else { return Err("arrange needs [bars, pattern]".into()) };
                 let n = bu(aru(l, 0, "arrange")?)?;
                 sum = sum + n;
                 v.push((n, aru(l, 1, "arrange")?.pat()?.fast(n)))
@@ -1711,7 +1711,7 @@ pub fn na(n: &str) -> Option<V> {
         "seqPLoop" => nani(|a| {
             let (mut sum, mut v) = (ZERO, vec![]);
             for x in a {
-                let V::List(l) = x else { return Err("seqPLoop には [始まり, 終わり, パターン] を渡す".into()) };
+                let V::List(l) = x else { return Err("seqPLoop needs [start, stop, pattern]".into()) };
                 let (s, e, p) = if l.len() == 2 {
                     (sum, bu(&l[0])?, l[1].pat()?)
                 } else {
@@ -1735,7 +1735,7 @@ pub fn na(n: &str) -> Option<V> {
                     b.hiraku(move |b| match (&x, &y) {
                         (V::List(x), V::List(y)) => morph(x, y, Bu::kara(b.num().unwrap_or(0.0))),
                         _ => {
-                            shippai("morph には配列を2つ渡す".into());
+                            shippai("morph needs two arrays".into());
                             Pat::mu()
                         }
                     })
@@ -1862,10 +1862,10 @@ pub fn na(n: &str) -> Option<V> {
                 (V::Str(s), Some(b)) => Rc::new([(s.as_ref(), b.clone())].into_iter().collect()),
                 (V::Str(u), None) => {
                     let t = String::from_utf8_lossy(&buhin::ito(u)?).into_owned();
-                    let V::Obj(o) = json(&t)? else { return Err(format!("aliasBank の {u} が読めない")) };
+                    let V::Obj(o) = json(&t)? else { return Err(format!("aliasBank: cannot read {u}")) };
                     o
                 }
-                _ => return Err("aliasBank には 元の名前, 別名 を渡す".into()),
+                _ => return Err("aliasBank needs a bank name and an alias".into()),
             };
             for (k, b) in o.iter() {
                 for b in jun(b)? {
@@ -1945,7 +1945,7 @@ pub fn na(n: &str) -> Option<V> {
             let g = aru(a, 1, "register")?.clone();
             let hiki = if let V::Kumi(n, _) = &g { n.strip_prefix("=>").and_then(|x| x.parse().ok()) } else { None }
                 .filter(|x| *x > 0)
-                .ok_or("register の2つ目には、パターンを最後に受け取る関数を渡す")?;
+                .ok_or("register needs a function that takes the pattern as its last argument")?;
             let b = |i: usize, d: bool| a.get(i).map_or(d, |v| matches!(v, V::Nai) && d || v.shin());
             let h = Hyou { hiki, wakeru: b(2, true), ho: b(3, false), step: a.get(4).is_some(), f: Some(g) };
             let v = jun(&a[0])?;
@@ -2008,7 +2008,7 @@ pub fn na(n: &str) -> Option<V> {
         }),
         "noteToMidi" => f(|a| {
             let s = aru(a, 0, "noteToMidi")?.moji();
-            Ok(V::Num(onmei(&s).ok_or(format!("{s} は音の名前じゃない"))?))
+            Ok(V::Num(onmei(&s).ok_or(format!("{s} is not a note name"))?))
         }),
         "midiToFreq" => f(|a| Ok(V::Num(2f64.powf((hitotsu_num(aru(a, 0, "midiToFreq")?)? - 69.0) / 12.0) * 440.0))),
         "freqToMidi" => f(|a| Ok(V::Num(12.0 * (hitotsu_num(aru(a, 0, "freqToMidi")?)? / 440.0).log2() + 69.0))),
@@ -2025,11 +2025,11 @@ pub fn na(n: &str) -> Option<V> {
 }
 /// 数を1つ渡して数を受け取る
 pub fn yobi(f: &V, x: f64) -> R<f64> {
-    yobu(f, &[V::Num(x)])?.num().ok_or("setGainCurve の関数が数を返さない".into())
+    yobu(f, &[V::Num(x)])?.num().ok_or("the setGainCurve function did not return a number".into())
 }
 fn hitotsu_num(v: &V) -> R<f64> {
     let v = if let V::Pat(p) = v { p.sono.as_deref().cloned().unwrap_or(V::Nai) } else { v.clone() };
-    v.num().filter(|x| x.is_finite()).ok_or(format!("数がいるけど {} が来た", v.moji()))
+    v.num().filter(|x| x.is_finite()).ok_or(format!("expected a number but got {}", v.moji()))
 }
 fn tsumi(n: &str, v: Vec<Pat>) -> R<Pat> {
     let k = v.iter().filter_map(|p| p.kazu).max();
@@ -2039,7 +2039,7 @@ fn tsumi(n: &str, v: Vec<Pat>) -> R<Pat> {
         "centre" => yoseru(v, 2),
         "expand" => Pat::kasane(v),
         "repeat" => Pat::polymeter(v).pace(k.unwrap_or(ICHI)).ho(k),
-        _ => return Err(format!("stackBy に {n} はない")),
+        _ => return Err(format!("stackBy has no mode named {n}")),
     })
 }
 /// JavaScriptのもともとの道具
@@ -2230,7 +2230,7 @@ fn tsunagu(p: &Pat) -> Pat {
 }
 /// どれだけ知らない書き方でも、名前を言って止まる
 pub fn method(x: &V, n: &str, a: &[V]) -> R<V> {
-    let nai = || Err(deru(n).unwrap_or_else(|| format!("{} の .{n}() は知らない (まだ作ってない関数か、書きまちがい)", x.moji())));
+    let nai = || Err(deru(n).unwrap_or_else(|| format!("{} has no .{n}() (not supported yet, or a typo)", x.moji())));
     match x {
         V::Str(s)
             if [
@@ -2537,7 +2537,7 @@ pub fn method(x: &V, n: &str, a: &[V]) -> R<V> {
         "asNumber" => p.map(|v| {
             kazu(&v).map_or_else(
                 || {
-                    shippai(format!("{} は数じゃない", v.moji()));
+                    shippai(format!("{} is not a number", v.moji()));
                     V::Nai
                 },
                 V::Num,
@@ -2546,7 +2546,7 @@ pub fn method(x: &V, n: &str, a: &[V]) -> R<V> {
         "withQueryTime" | "withHapTime" => {
             let (f, q) = (f()?, n == "withQueryTime");
             let g = move |t: Bu| {
-                Bu::kara(yobu(&f, &[V::Num(t.f())]).and_then(|v| v.num().ok_or("時刻を返していない".into())).unwrap_or_else(|e| {
+                Bu::kara(yobu(&f, &[V::Num(t.f())]).and_then(|v| v.num().ok_or("the function did not return a time".into())).unwrap_or_else(|e| {
                     shippai(e);
                     0.0
                 }))

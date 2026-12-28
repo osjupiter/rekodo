@@ -370,13 +370,13 @@ pub fn yurasenai(v: &Atai) -> Option<String> {
                         || ["lfo", "env", "bmod"].contains(&m) && !["", "rate", "sync", "depth", "depthabs"].contains(&sub.as_str())
                     {
                         Some(format!(
-                            "{k} で {} は動かせない",
+                            "{k} cannot control {}",
                             if c.is_empty() {
-                                "(何を動かすか書いてない)".into()
+                                "(no control given)".into()
                             } else if sub.is_empty() {
                                 c
                             } else {
-                                format!("{c} の {sub}")
+                                format!("{sub} of {c}")
                             }
                         ))
                     } else {

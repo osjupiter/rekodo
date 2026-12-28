@@ -107,8 +107,8 @@ impl V {
             V::Str(s) => s.to_string(),
             V::List(l) => l.iter().map(|x| x.moji()).collect::<Vec<_>>().join(","),
             V::Obj(o) => format!("{{{}}}", o.iter().map(|(k, v)| format!("{k}:{}", v.moji())).collect::<Vec<_>>().join(" ")),
-            V::Pat(_) => "パターン".into(),
-            _ => "関数".into(),
+            V::Pat(_) => "pattern".into(),
+            _ => "function".into(),
         }
     }
     pub fn onaji(&self, o: &V) -> bool {
@@ -141,7 +141,7 @@ pub fn yobu(f: &V, a: &[V]) -> R<V> {
     match f {
         V::Kumi(_, f) => f(a),
         V::Obj(o) if o.contains_key("()") => yobu(&o.get("()").unwrap().clone(), a),
-        v => Err(format!("{} は関数じゃない", v.moji())),
+        v => Err(format!("{} is not a function", v.moji())),
     }
 }
 // ---------- 文字を言葉に切る ----------
@@ -212,7 +212,7 @@ fn kiru(s: &str) -> R<Vec<(T, usize)>> {
                 i += 1
             }
             let w: String = c[a..i].iter().collect();
-            o.push((T::Num(suuji(&w.replace('_', "")).ok_or(format!("{ln}行目: 数 {w} が読めない"))?), ln))
+            o.push((T::Num(suuji(&w.replace('_', "")).ok_or(format!("line {ln}: cannot read the number {w}"))?), ln))
         } else if ch.is_alphabetic() || ch == '_' || ch == '$' {
             let a = i;
             while i < c.len() && (c[i].is_alphanumeric() || c[i] == '_' || c[i] == '$') {
@@ -225,7 +225,7 @@ fn kiru(s: &str) -> R<Vec<(T, usize)>> {
             let mut w = String::new();
             loop {
                 match c.get(i) {
-                    None => return Err(format!("{l0}行目: 文字が閉じてない")),
+                    None => return Err(format!("line {l0}: this string is never closed")),
                     Some(x) if *x == ch => break,
                     Some('\\') => {
                         i += 1;
@@ -253,13 +253,13 @@ fn kiru(s: &str) -> R<Vec<(T, usize)>> {
                         }
                     }
                     Some('$') if ch == '`' && c.get(i + 1) == Some(&'{') => {
-                        return Err(format!("{ln}行目: `${{}}` はStrudelでも使えない。+ でつなぐ"));
+                        return Err(format!("line {ln}: `${{}}` does not work in Strudel either. Join strings with +"));
                     }
                     Some(x) => {
                         if *x == '\n' {
                             ln += 1;
                             if ch != '`' {
-                                return Err(format!("{l0}行目: 文字が閉じてない"));
+                                return Err(format!("line {l0}: this string is never closed"));
                             }
                         }
                         w.push(*x)
@@ -281,7 +281,7 @@ fn kiru(s: &str) -> R<Vec<(T, usize)>> {
             i += 1;
             loop {
                 match c.get(i) {
-                    None | Some('\n') => return Err(format!("{ln}行目: / / が閉じてない")),
+                    None | Some('\n') => return Err(format!("line {ln}: this regular expression is never closed")),
                     Some('/') if !ka => break,
                     Some('\\') => {
                         w.push('\\');
@@ -313,7 +313,7 @@ fn kiru(s: &str) -> R<Vec<(T, usize)>> {
                     continue 'soto;
                 }
             }
-            return Err(format!("{ln}行目: {ch} は知らない"));
+            return Err(format!("line {ln}: unexpected character {ch}"));
         }
     }
     o.push((T::Owari, ln));
@@ -596,7 +596,7 @@ impl P {
         b
     }
     pub fn e<X>(&self, s: &str) -> R<X> {
-        Err(format!("{}行目: {s}", self.ln()))
+        Err(format!("line {}: {s}", self.ln()))
     }
     /// いまの言葉を、エラーに出す形で
     fn ima_moji(&self) -> String {
@@ -606,7 +606,7 @@ impl P {
             T::Num(x) => x.to_string(),
             T::Str(x, _) => format!("\"{}\"", x.chars().take(12).collect::<String>()),
             T::Re(x, _) => format!("/{x}/"),
-            T::Owari => "ファイルの終わり".into(),
+            T::Owari => "end of file".into(),
         }
     }
     fn iru(&mut self, k: &str) -> R<()> {
@@ -614,7 +614,7 @@ impl P {
             Ok(())
         } else {
             let q = self.ima_moji();
-            self.e(&format!("{k} が来るはずの所に {q}"))
+            self.e(&format!("expected {k} but found {q}"))
         }
     }
     fn na(&mut self) -> R<String> {
@@ -622,7 +622,7 @@ impl P {
             self.i += 1;
             Ok(x)
         } else {
-            self.e("名前が来るはず")
+            self.e("expected a name")
         }
     }
     fn kata(&mut self) -> R<Kata> {
@@ -724,7 +724,7 @@ impl P {
             let b = self.bun()?;
             while self.eat(";") {}
             if !self.na_eat("while") {
-                return self.e("do の後ろは while");
+                return self.e("do must be followed by while");
             }
             self.iru("(")?;
             let c = self.retsu()?;
@@ -794,7 +794,7 @@ impl P {
             && ["var", "class", "switch", "import", "export"].contains(&x.as_str())
             && !matches!(self.t[self.i + 1].0, T::Ki("(" | "." | ","))
         {
-            return self.e(&format!("{x} は使えない (const と let と => で書く)"));
+            return self.e(&format!("{x} is not supported (use const, let and =>)"));
         } else {
             Bun::Shiki(self.retsu()?)
         };
@@ -925,7 +925,7 @@ impl P {
         let ln = self.ln();
         if self.na_eat("function") {
             if !self.is("(") {
-                return self.e("function の後ろは (");
+                return self.e("expected ( after function");
             }
             let k = self.fun_kakko(false)?;
             return Ok(Shiki { ln, k });
@@ -948,7 +948,7 @@ impl P {
         {
             let ln = self.ln();
             if !matches!(c.k, K::Na(_) | K::Ten(..) | K::Kagi(..)) && !(k == "=" && matches!(c.k, K::List(_))) {
-                return self.e(&format!("{k} の左は、書きかえられるものじゃない"));
+                return self.e(&format!("the left side of {k} cannot be assigned to"));
             }
             self.i += 1;
             let x = self.shiki()?;
@@ -1022,7 +1022,7 @@ impl P {
         let k = match t {
             T::Num(x) => K::Num(x),
             T::Str(s, false) => K::Str(s.into()),
-            T::Str(s, true) => K::Mini(Rc::new(V::Pat(mini(&s).map_err(|e| format!("{ln}行目: {e}"))?))),
+            T::Str(s, true) => K::Mini(Rc::new(V::Pat(mini(&s).map_err(|e| format!("line {ln}: {e}"))?))),
             T::Re(a, b) => K::Re(a.into(), b.into()),
             T::Na(n) if n == "await" => return self.niko(12),
             T::Na(n) if n == "new" => {
@@ -1035,7 +1035,7 @@ impl P {
                 K::New(f.into(), if self.eat("(") { self.narabi(")")? } else { vec![] })
             }
             T::Na(n) if n == "Math" && self.is(".") => {
-                let T::Na(m) = self.t[self.i + 1].0.clone() else { return self.e("Math. の後ろは名前") };
+                let T::Na(m) = self.t[self.i + 1].0.clone() else { return self.e("expected a name after Math.") };
                 use std::f64::consts::*;
                 let c = match m.as_str() {
                     "PI" => Some(PI),
@@ -1067,7 +1067,7 @@ impl P {
                 "undefined" => K::Tei(J::Nai),
                 "this" | "super" | "yield" => {
                     self.i -= 1;
-                    return self.e(&format!("{n} は使えない"));
+                    return self.e(&format!("{n} is not supported"));
                 }
                 _ => K::Na(self.sasu(&n, false)),
             },
@@ -1121,7 +1121,7 @@ impl P {
                                 self.iru("]")?;
                                 (s, None)
                             }
-                            _ => return self.e("オブジェクトの名前が来るはず"),
+                            _ => return self.e("expected a property name"),
                         };
                         let x = if self.eat(":") {
                             self.shiki()?
@@ -1130,7 +1130,7 @@ impl P {
                         } else if let Some(n) = onaji {
                             Shiki { ln: l, k: K::Na(self.sasu(&n, false)) }
                         } else {
-                            return self.e(": が来るはず");
+                            return self.e("expected :");
                         };
                         v.push((Some(n), x))
                     }
@@ -1143,7 +1143,7 @@ impl P {
             _ => {
                 self.i -= 1;
                 let q = self.ima_moji();
-                return self.e(&format!("ここに {q} は来ない"));
+                return self.e(&format!("unexpected {q}"));
             }
         };
         let mut a = Shiki { ln, k };
@@ -1191,5 +1191,5 @@ pub fn i32w(x: f64) -> i32 {
     if x.is_finite() { x.trunc().rem_euclid(4294967296.0) as u32 as i32 } else { 0 }
 }
 pub fn bu(v: &V) -> R<Bu> {
-    v.num().filter(|x| x.is_finite()).map(Bu::kara).ok_or(format!("数がいるけど {} が来た", v.moji()))
+    v.num().filter(|x| x.is_finite()).map(Bu::kara).ok_or(format!("expected a number but got {}", v.moji()))
 }

@@ -401,7 +401,7 @@ pub fn narasu_zenbu(sz: &Sozai, h: &[Hitotsu], cps: f64, moto: usize, m: usize, 
     out.r.resize(m, 0.0);
     let q = nashi.into_inner().unwrap();
     if !q.is_empty() {
-        eprintln!("鳴らせなかった音: {q:?}")
+        eprintln!("sounds that could not be played: {q:?}")
     }
     out
 }
@@ -654,7 +654,7 @@ pub fn kyoku(sozai: &str, h: &[Hitotsu], cps: f64, byou: f64, dir: &str, han: Op
             .iter()
             .position(|k| (!k.is_empty() || nokori.len() == 1) && saki[k].iter().flat_map(|x| bus_ka(&x.2)).all(|b| !nokori.contains(&b)))
         else {
-            return Err("bus がぐるっと回って自分に戻っている".into());
+            return Err("a bus feeds back into itself".into());
         };
         let k = nokori.remove(i);
         // 途中で設定が変わる出口と、djf や duck がかかる出口は、べつに取っておいて最後の仕上げを毎回かける

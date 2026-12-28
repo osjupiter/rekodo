@@ -65,7 +65,7 @@ fn tj(m: Mado) -> J {
     hako(Naka::Mado(m), [])
 }
 fn ta(x: &J) -> R<Rc<Ta>> {
-    if let J::Ta(t) = x { Ok(t.clone()) } else { Err("Float32Array がいる".into()) }
+    if let J::Ta(t) = x { Ok(t.clone()) } else { Err("expected a Float32Array".into()) }
 }
 fn fushi(na: &'static str, sr: f64, kuchi: usize, t: &[(&'static str, f64)]) -> Rc<Fushi> {
     Rc::new(Fushi {
@@ -124,7 +124,7 @@ pub fn tsukuru(n: &str, a: &[J]) -> R<J> {
     };
     let (ch, k, sr) = (g(0, "numberOfChannels", 1.0)?, g(1, "length", 0.0)?, g(2, "sampleRate", SR as f64)?);
     if !((1.0..2e8).contains(&k) && (1.0..=32.0).contains(&ch) && (3000.0..=768000.0).contains(&sr)) {
-        return nageru("OfflineAudioContext(チャンネル数, こま数, 1秒のこま数) の数がおかしい");
+        return nageru("OfflineAudioContext(channels, length, sampleRate) got invalid numbers");
     }
     let owari = tj(Mado::Fushi(fushi("Owari", sr, ch as usize, &[])));
     Ok(tj(Mado::Ba(Rc::new(Ba { sr, n: k as usize, owari }))))
@@ -190,15 +190,15 @@ impl Mado {
                         | "channelInterpretation"
                         | "oversample"
                 ) {
-                    return Err(format!("{} の .{n} = はまだ使えない", f.na));
+                    return Err(format!("setting .{n} on {} is not supported yet", f.na));
                 }
                 if n == "oversample" && v.moji() != "none" {
-                    return Err("WaveShaper の oversample はまだ使えない".into());
+                    return Err("WaveShaper oversample is not supported yet".into());
                 }
                 f.z.borrow_mut().insert(n.into(), v.clone());
             }
             Mado::Ba(_) if n == "oncomplete" => {}
-            _ => return Err(format!(".{n} = はまだ使えない")),
+            _ => return Err(format!("setting .{n} is not supported yet")),
         }
         Ok(())
     }
@@ -210,7 +210,7 @@ impl Mado {
             {
                 Ok(m.clone())
             } else {
-                nageru("音の部品がいる")
+                nageru("expected an audio node")
             }
         };
         Ok(Some(match self {
@@ -239,8 +239,8 @@ impl Mado {
                     "createChannelMerger" => f("ChannelMerger", k(0, 6.0)? as usize, &[]),
                     "createBuffer" => nami(k(2, b.sr)?, vec![vec![0.0; k(1, 0.0)?.max(0.0) as usize]; k(0, 1.0)?.max(1.0) as usize]),
                     "decodeAudioData" => {
-                        let J::Obj(o) = aru(a, 0) else { return nageru("decodeAudioData には ArrayBuffer を渡す") };
-                        let Naka::Buf(z) = &o.n else { return nageru("decodeAudioData には ArrayBuffer を渡す") };
+                        let J::Obj(o) = aru(a, 0) else { return nageru("decodeAudioData needs an ArrayBuffer") };
+                        let Naka::Buf(z) = &o.n else { return nageru("decodeAudioData needs an ArrayBuffer") };
                         let r = match buhin::hodoku(z.b(), b.sr as usize) {
                             Ok(c) => nami(b.sr, c),
                             Err(e) => return nageru(&e),
@@ -270,7 +270,7 @@ impl Mado {
                             || f.na != "ChannelSplitter" && o > 0
                             || g.na == "ChannelMerger" && i >= g.kuchi
                         {
-                            return nageru("connect: そんな番号の口はない");
+                            return nageru("connect: no input or output with that number");
                         }
                         tsunagu(f, &g, o, i);
                         a[0].clone()
@@ -280,7 +280,7 @@ impl Mado {
                         f.saki.borrow_mut().push(Saki::T(t));
                         J::Nai
                     }
-                    _ => return nageru("connect のつなぎ先がおかしい"),
+                    _ => return nageru("connect: invalid destination"),
                 },
                 "disconnect" => {
                     let dake = if aru(a, 0).nashi() { None } else { Some(hen(&a[0])?) };
@@ -338,7 +338,7 @@ impl Mado {
             Mado::Nami(b) => match n {
                 "getChannelData" => match b.ch.get(k(0, 0.0)? as usize) {
                     Some(c) => c.clone(),
-                    None => return nageru("getChannelData: そんなチャンネルはない"),
+                    None => return nageru("getChannelData: no such channel"),
                 },
                 "copyToChannel" | "copyFromChannel" => {
                     let (s, c, z) = (ta(&aru(a, 0))?, ta(b.ch.get(k(1, 0.0)? as usize).unwrap_or(&J::Nai))?, k(2, 0.0)? as usize);
@@ -685,16 +685,16 @@ fn keisan(owari: &Rc<Fushi>, n: usize, moto: Option<&Naga>) -> R<Nagare> {
             }
             "Convolver" => {
                 if wa {
-                    return Err("Convolver を輪の中に入れることはできない".into());
+                    return Err("a Convolver cannot be part of a loop".into());
                 }
                 let J::Obj(o) = zz(&f, "buffer") else { return Ok(()) };
                 let Naka::Mado(Mado::Nami(h)) = &o.n else { return Ok(()) };
                 if h.sr != sr {
-                    return nageru("Convolver の buffer の速さが合わない");
+                    return nageru("the sample rate of the Convolver buffer does not match");
                 }
                 let mut h = h.ch.iter().map(|c| Ok(ta(c)?.vec32())).collect::<R<Nagare>>()?;
                 if h.len() > 2 {
-                    return Err("Convolver の buffer は2チャンネルまで".into());
+                    return Err("a Convolver buffer can have at most 2 channels".into());
                 }
                 let nz = zz(&f, "normalize");
                 if matches!(nz, J::Nai) || nz.shin() {
@@ -775,7 +775,7 @@ fn keisan(owari: &Rc<Fushi>, n: usize, moto: Option<&Naga>) -> R<Nagare> {
                     *y = if ty == "sine" {
                         (TAU * p).sin()
                     } else {
-                        crate::moto::hakei(&ty, p, h.abs(), &[]).ok_or(format!("Oscillator の type {ty} はまだ使えない"))?
+                        crate::moto::hakei(&ty, p, h.abs(), &[]).ok_or(format!("Oscillator type {ty} is not supported yet"))?
                     } as f32;
                     p = (p + h).rem_euclid(1.0)
                 }
@@ -794,7 +794,7 @@ fn keisan(owari: &Rc<Fushi>, n: usize, moto: Option<&Naga>) -> R<Nagare> {
                         .collect(),
                 ]]
             }
-            n => return Err(format!("{n} はまだ使えない")),
+            n => return Err(format!("{n} is not supported yet")),
         };
         for (d, w) in s[i].de.iter_mut().zip(de) {
             for (d, w) in d.iter_mut().zip(w) {
@@ -811,7 +811,7 @@ fn keisan(owari: &Rc<Fushi>, n: usize, moto: Option<&Naga>) -> R<Nagare> {
         // 輪: 遅らせる部品は前の回までの音だけで先に出し、残りを順番に、最後に入り口をためる
         let (oso, hoka): (Vec<usize>, Vec<usize>) = k.iter().partition(|i| v[**i].na == "Delay");
         if oso.is_empty() {
-            return nageru("輪になったつなぎ方には Delay がいる");
+            return nageru("a loop of nodes needs a Delay");
         }
         let e2: Vec<Vec<usize>> = hoka.iter().map(|i| e[*i].iter().filter_map(|j| hoka.iter().position(|x| x == j)).collect()).collect();
         let jun: Vec<usize> = wa(&e2).into_iter().flatten().map(|i| hoka[i]).collect();
@@ -919,7 +919,7 @@ fn roka(ty: &str, hz: f64, q: f64, db: f64, sr: f64) -> R<[f64; 5]> {
             2.0 * (a - 1.0 - (a + 1.0) * c),
             a + 1.0 - (a - 1.0) * c - k,
         ),
-        _ => return nageru(&format!("フィルターの type {ty} はない")),
+        _ => return nageru(&format!("there is no filter type {ty}")),
     };
     Ok([b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0])
 }
