@@ -2,64 +2,64 @@
 // Copyright (C) 2022 Strudel contributors - see <https://codeberg.org/uzu/strudel/src/branch/main/packages/mini/krill.pegjs>
 //! ミニ記法 "…"。書き方と読む順番はStrudelの krill.pegjs と同じ
 use crate::{
-    js::{R, V, suuji},
-    pat::*,
-    shingou,
+    js::{R, V, parse_num},
+    pattern::*,
+    signal,
 };
 use std::rc::Rc;
-struct Yomi {
+struct Reader {
     c: Vec<char>,
     i: usize,
-    tane: i128,
+    seed_of: i128,
 }
 /// 1つぶん: 並び, 重み
-type Tsubu = (Pat, Bu);
-const ZURE: Bu = Bu(3, 10000); // ? と | は、書いた順にこの時間ずつずらした乱数を使う
+type Grain = (Pat, Frac);
+const OFFSET: Frac = Frac(3, 10000); // ? と | は、書いた順にこの時間ずつずらした乱数を使う
 pub fn mini(s: &str) -> R<Pat> {
-    let mut y = Yomi { c: s.chars().collect(), i: 0, tane: 0 };
-    y.aki();
+    let mut y = Reader { c: s.chars().collect(), i: 0, seed_of: 0 };
+    y.skip_ws();
     if y.i >= y.c.len() {
-        return Ok(Pat::mu());
+        return Ok(Pat::silence());
     }
-    let p = y.kumi()?.0;
-    y.aki();
+    let p = y.tuple_fn()?.0;
+    y.skip_ws();
     if y.i < y.c.len() {
         return Err(format!("mini notation: cannot read from {}", y.c[y.i..].iter().take(8).collect::<String>()));
     }
     Ok(p)
 }
-fn ji(c: char) -> bool {
+fn is_word(c: char) -> bool {
     c.is_alphanumeric() || "~-#.^_'".contains(c)
 }
-fn kazu(v: &V) -> Option<Bu> {
-    v.num().filter(|x| x.is_finite()).map(Bu::kara)
+fn to_num(v: &V) -> Option<Frac> {
+    v.num().filter(|x| x.is_finite()).map(Frac::from_val)
 }
-fn kakeru(p: Pat, n: Pat, f: fn(&Pat, Bu) -> Pat) -> Pat {
-    let k = p.kazu;
-    if let Some(x) = n.sono.as_deref().and_then(kazu) {
+fn apply_fx(p: Pat, n: Pat, f: fn(&Pat, Frac) -> Pat) -> Pat {
+    let k = p.to_num;
+    if let Some(x) = n.pure_val.as_deref().and_then(to_num) {
         return f(&p, x);
     }
-    n.hiraku(move |v| match kazu(v) {
+    n.unwrap_pat(move |v| match to_num(v) {
         Some(x) => f(&p, x),
         None => {
-            shippai(format!("mini notation: {} is not a number", v.moji()));
-            Pat::mu()
+            fail(format!("mini notation: {} is not a number", v.text()));
+            Pat::silence()
         }
     })
-    .ho(k)
+    .with_steps(k)
 }
-impl Yomi {
-    fn mae(&self, k: &str) -> bool {
+impl Reader {
+    fn before(&self, k: &str) -> bool {
         k.chars().enumerate().all(|(j, x)| self.c.get(self.i + j) == Some(&x))
     }
     fn eat(&mut self, k: &str) -> bool {
-        let b = self.mae(k);
+        let b = self.before(k);
         if b {
             self.i += k.len()
         }
         b
     }
-    fn aki(&mut self) {
+    fn skip_ws(&mut self) {
         while self.c.get(self.i).is_some_and(|c| c.is_whitespace()) {
             self.i += 1
         }
@@ -67,7 +67,7 @@ impl Yomi {
     fn e<X>(&self, s: &str) -> R<X> {
         Err(format!("mini notation: {s}"))
     }
-    fn suu(&mut self) -> Option<f64> {
+    fn number_of(&mut self) -> Option<f64> {
         let a = self.i;
         let mut j = a;
         let c = &self.c;
@@ -100,9 +100,9 @@ impl Yomi {
         self.c[a..j].iter().collect::<String>().parse().ok()
     }
     /// 言葉1つ。. と _ だけのものは言葉ではなく記号
-    fn kotoba(&mut self) -> Option<String> {
+    fn read_word(&mut self) -> Option<String> {
         let mut j = self.i;
-        while self.c.get(j).is_some_and(|c| ji(*c)) {
+        while self.c.get(j).is_some_and(|c| is_word(*c)) {
             j += 1
         }
         let w: String = self.c[self.i..j].iter().collect();
@@ -112,116 +112,120 @@ impl Yomi {
         self.i = j;
         Some(w)
     }
-    fn atomu(&mut self) -> R<Tsubu> {
-        self.aki();
-        if let Some(w) = self.kotoba() {
-            self.aki();
+    fn atom(&mut self) -> R<Grain> {
+        self.skip_ws();
+        if let Some(w) = self.read_word() {
+            self.skip_ws();
             return Ok((
-                if w == "~" || w == "-" { Pat::mu() } else { Pat::pure(suuji(&w).map_or_else(|| V::Str(w.as_str().into()), V::Num)) },
-                ICHI,
+                if w == "~" || w == "-" {
+                    Pat::silence()
+                } else {
+                    Pat::pure(parse_num(&w).map_or_else(|| V::Str(w.as_str().into()), V::Num))
+                },
+                ONE,
             ));
         }
         let r = if self.eat("[") {
-            let p = self.kumi()?;
-            self.tojiru("]")?;
+            let p = self.tuple_fn()?;
+            self.leave("]")?;
             p
         } else if self.eat("<") {
-            let v = self.sou()?;
-            self.tojiru(">")?;
+            let v = self.slow_seq()?;
+            self.leave(">")?;
             let k = hat(&v);
-            (kaburu(v.into_iter().map(|(p, w)| p.slow(w)).collect(), k), ICHI)
+            (overlay(v.into_iter().map(|(p, w)| p.slow(w)).collect(), k), ONE)
         } else if self.eat("{") {
-            let v = self.sou()?;
-            self.tojiru("}")?;
+            let v = self.slow_seq()?;
+            self.leave("}")?;
             let k = hat(&v);
             let h = if self.eat("%") {
-                self.atomu()?.0
+                self.atom()?.0
             } else {
                 Pat::pure(V::Num(1.0)).map({
                     let w = v[0].1.f();
                     move |_| V::Num(w)
                 })
             };
-            let mut q = kaburu(
+            let mut q = overlay(
                 v.into_iter()
-                    .map(|(p, w)| kakeru(p, h.map(move |x| V::Num(x.num().unwrap_or(f64::NAN) / w.f())), |p, k| p.fast(k)))
+                    .map(|(p, w)| apply_fx(p, h.map(move |x| V::Num(x.num().unwrap_or(f64::NAN) / w.f())), |p, k| p.fast(k)))
                     .collect(),
                 k,
             );
             if k.is_none() {
-                q.kazu = None
+                q.to_num = None
             }
-            (q, ICHI)
+            (q, ONE)
         } else {
             return self.e(&match self.c.get(self.i) {
                 Some(c) => format!("unexpected {c}"),
                 None => "ends too early".into(),
             });
         };
-        self.aki();
+        self.skip_ws();
         Ok(r)
     }
-    fn tojiru(&mut self, k: &str) -> R<()> {
-        self.aki();
+    fn leave(&mut self, k: &str) -> R<()> {
+        self.skip_ws();
         if self.eat(k) { Ok(()) } else { self.e(&format!("missing {k}")) }
     }
     /// 1つと、その後ろの *2 や (3,8) や ? など
-    fn kazari(&mut self) -> R<Tsubu> {
-        let mut p = self.atomu()?.0;
-        let (mut omo, mut kai) = (ICHI, 1i128);
-        let mut waza: Vec<(bool, Box<dyn Fn(Pat) -> Pat>)> = vec![];
+    fn suffixes(&mut self) -> R<Grain> {
+        let mut p = self.atom()?.0;
+        let (mut weight, mut cycle_pos) = (ONE, 1i128);
+        let mut apply_method: Vec<(bool, Box<dyn Fn(Pat) -> Pat>)> = vec![];
         loop {
             let a = self.i;
-            self.aki();
+            self.skip_ws();
             if self.eat("@")
-                || (self.mae("_")) && {
+                || (self.before("_")) && {
                     self.i += 1;
                     true
                 }
             {
-                omo = omo + self.suu().map_or(Bu(2, 1), Bu::kara) - ICHI;
+                weight = weight + self.number_of().map_or(Frac(2, 1), Frac::from_val) - ONE;
                 continue;
             }
             if self.eat("!") {
-                let n = self.suu().map_or(Bu(2, 1), Bu::kara);
+                let n = self.number_of().map_or(Frac(2, 1), Frac::from_val);
                 if n.1 != 1 {
                     return self.e("! needs a whole number");
                 }
-                kai += n.0 - 1;
-                let k = Bu(kai, 1);
-                waza.retain(|x| !x.0);
-                waza.push((
+                cycle_pos += n.0 - 1;
+                let k = Frac(cycle_pos, 1);
+                apply_method.retain(|x| !x.0);
+                apply_method.push((
                     true,
                     Box::new(move |p| {
-                        let h = p.kazu;
-                        p.kurikaesu(k).fast(k).ho(h)
+                        let h = p.to_num;
+                        p.loop_stmt(k).fast(k).with_steps(h)
                     }),
                 ));
-                omo = k;
+                weight = k;
                 continue;
             }
             self.i = a;
             if self.eat("(") {
-                let k = self.kazari()?.0;
-                self.aki();
+                let k = self.suffixes()?.0;
+                self.skip_ws();
                 if !self.eat(",") {
                     return self.e("( ) needs (pulses,steps)");
                 }
-                let n = self.kazari()?.0;
-                self.aki();
-                let r = if self.eat(",") || !self.mae(")") {
-                    self.aki();
-                    if self.mae(")") { None } else { Some(self.kazari()?.0) }
+                let n = self.suffixes()?.0;
+                self.skip_ws();
+                let r = if self.eat(",") || !self.before(")") {
+                    self.skip_ws();
+                    if self.before(")") { None } else { Some(self.suffixes()?.0) }
                 } else {
                     None
                 };
-                self.tojiru(")")?;
-                waza.push((
+                self.leave(")")?;
+                apply_method.push((
                     false,
                     Box::new(move |p| {
                         let r = r.clone().unwrap_or(Pat::pure(V::Num(0.0)));
                         let f = |p: &Pat, v: &[V]| {
-                            crate::kansuu::euclid(
+                            crate::functions::euclid(
                                 v[0].num().unwrap_or(0.0) as i64,
                                 v[1].num().unwrap_or(0.0) as i64,
                                 v[2].num().unwrap_or(0.0) as i64,
@@ -229,45 +233,45 @@ impl Yomi {
                             )
                         };
                         k.map(|v| V::List(Rc::new(vec![v])))
-                            .awase(&n, false, tasu)
-                            .awase(&r, false, tasu)
-                            .hiraku(move |v| if let V::List(l) = v { f(&p, l) } else { Pat::mu() })
+                            .join_with(&n, false, append_to)
+                            .join_with(&r, false, append_to)
+                            .unwrap_pat(move |v| if let V::List(l) = v { f(&p, l) } else { Pat::silence() })
                     }),
                 ));
                 continue;
             }
             if self.eat("/") {
-                let n = self.atomu()?.0;
-                waza.push((false, Box::new(move |p| kakeru(p, n.clone(), |p, k| p.slow(k)))));
+                let n = self.atom()?.0;
+                apply_method.push((false, Box::new(move |p| apply_fx(p, n.clone(), |p, k| p.slow(k)))));
                 continue;
             }
             if self.eat("*") {
-                let n = self.atomu()?.0;
-                waza.push((false, Box::new(move |p| kakeru(p, n.clone(), |p, k| p.fast(k)))));
+                let n = self.atom()?.0;
+                apply_method.push((false, Box::new(move |p| apply_fx(p, n.clone(), |p, k| p.fast(k)))));
                 continue;
             }
             if self.eat("?") {
-                let x = self.suu().unwrap_or(0.5);
-                let t = ZURE * Bu(self.tane, 1);
-                self.tane += 1;
-                waza.push((false, Box::new(move |p| shingou::herasu(&p, &shingou::rand().early(t), x))));
+                let x = self.number_of().unwrap_or(0.5);
+                let t = OFFSET * Frac(self.seed_of, 1);
+                self.seed_of += 1;
+                apply_method.push((false, Box::new(move |p| signal::thin_out(&p, &signal::rand().early(t), x))));
                 continue;
             }
             if self.eat("..") {
-                let q = self.atomu()?.0;
-                waza.push((
+                let q = self.atom()?.0;
+                apply_method.push((
                     false,
                     Box::new(move |p| {
                         let q = q.clone();
-                        p.tsumeru(move |a| {
+                        p.squeeze_join(move |a| {
                             let a = a.num().unwrap_or(f64::NAN);
-                            q.musubu(Tsunagi::Mix, move |b| {
+                            q.bind_join(Join::Mix, move |b| {
                                 let b = b.num().unwrap_or(f64::NAN);
                                 if !(b - a).is_finite() {
-                                    shippai("mini notation: .. needs a number on both sides".into());
-                                    return Pat::mu();
+                                    fail("mini notation: .. needs a number on both sides".into());
+                                    return Pat::silence();
                                 }
-                                Pat::retsu(
+                                Pat::sequence(
                                     (0..=(b - a).abs() as i64)
                                         .map(|i| Pat::pure(V::Num(if a < b { a + i as f64 } else { a - i as f64 })))
                                         .collect(),
@@ -279,49 +283,49 @@ impl Yomi {
                 continue;
             }
             if self.eat(":") {
-                let q = self.atomu()?.0;
-                waza.push((false, Box::new(move |p| p.awase(&q, false, tasu2))));
+                let q = self.atom()?.0;
+                apply_method.push((false, Box::new(move |p| p.join_with(&q, false, append2))));
                 continue;
             }
             break;
         }
-        for (_, w) in waza {
+        for (_, w) in apply_method {
             let h = p.hat;
             p = w(p);
             p.hat |= h
         }
-        Ok((p, omo))
+        Ok((p, weight))
     }
-    fn narabi(&mut self) -> R<Tsubu> {
-        self.aki();
+    fn args_list(&mut self) -> R<Grain> {
+        self.skip_ws();
         let h = self.eat("^");
-        let mut v = vec![self.kazari()?];
+        let mut v = vec![self.suffixes()?];
         loop {
-            self.aki();
+            self.skip_ws();
             match self.c.get(self.i) {
                 None | Some(',' | '|' | ']' | '>' | '}' | ')') => break,
-                Some('.') if !self.c.get(self.i + 1).is_some_and(|c| ji(*c)) => break,
-                _ => v.push(self.kazari()?),
+                Some('.') if !self.c.get(self.i + 1).is_some_and(|c| is_word(*c)) => break,
+                _ => v.push(self.suffixes()?),
             }
         }
         let w = v.iter().fold(ZERO, |a, x| a + x.1);
         let k = hat(&v);
-        let mut p = Pat::narabe(v.into_iter().map(|(p, w)| (w, p)).collect());
-        p.kazu = Some(w * k.unwrap_or(ICHI));
+        let mut p = Pat::arranged(v.into_iter().map(|(p, w)| (w, p)).collect());
+        p.to_num = Some(w * k.unwrap_or(ONE));
         p.hat = h || k.is_some();
         Ok((p, w))
     }
-    fn sou(&mut self) -> R<Vec<Tsubu>> {
-        let mut v = vec![self.narabi()?];
+    fn slow_seq(&mut self) -> R<Vec<Grain>> {
+        let mut v = vec![self.args_list()?];
         loop {
-            self.aki();
-            if self.eat(",") { v.push(self.narabi()?) } else { return Ok(v) }
+            self.skip_ws();
+            if self.eat(",") { v.push(self.args_list()?) } else { return Ok(v) }
         }
     }
     /// , で重ねる  | でどれか1つ  . で区切る
-    fn kumi(&mut self) -> R<Tsubu> {
-        let a = self.narabi()?;
-        self.aki();
+    fn tuple_fn(&mut self) -> R<Grain> {
+        let a = self.args_list()?;
+        self.skip_ws();
         let k = match self.c.get(self.i) {
             Some(',') => ",",
             Some('|') => "|",
@@ -330,52 +334,52 @@ impl Yomi {
         };
         let mut v = vec![a];
         while {
-            self.aki();
+            self.skip_ws();
             self.eat(k)
         } {
-            v.push(self.narabi()?)
+            v.push(self.args_list()?)
         }
-        let t = ZURE * Bu(self.tane, 1);
+        let t = OFFSET * Frac(self.seed_of, 1);
         let h = hat(&v);
         let v: Vec<Pat> = v.into_iter().map(|x| x.0).collect();
         Ok((
             match k {
-                "," => kaburu(v, h),
+                "," => overlay(v, h),
                 "|" => {
-                    self.tane += 1;
-                    let mut p = shingou::erabu(&shingou::rand().early(t).segment(ICHI), v, Tsunagi::Uchi).ho(h);
+                    self.seed_of += 1;
+                    let mut p = signal::choose(&signal::rand().early(t).segment(ONE), v, Join::Inside).with_steps(h);
                     p.hat = h.is_some();
                     p
                 }
                 _ => {
-                    self.tane += 1;
-                    let mut p = Pat::retsu(v);
+                    self.seed_of += 1;
+                    let mut p = Pat::sequence(v);
                     p.hat = h.is_some();
                     p
                 }
             },
-            ICHI,
+            ONE,
         ))
     }
 }
-fn hat(v: &[Tsubu]) -> Option<Bu> {
-    lcm(v.iter().filter(|x| x.0.hat).map(|x| x.0.kazu))
+fn hat(v: &[Grain]) -> Option<Frac> {
+    lcm(v.iter().filter(|x| x.0.hat).map(|x| x.0.to_num))
 }
-fn kaburu(v: Vec<Pat>, k: Option<Bu>) -> Pat {
-    let mut p = Pat::kasane(v);
+fn overlay(v: Vec<Pat>, k: Option<Frac>) -> Pat {
+    let mut p = Pat::stack_all(v);
     if k.is_some() {
-        p.kazu = k;
+        p.to_num = k;
         p.hat = true
     }
     p
 }
-fn tasu(a: &V, b: &V) -> Option<V> {
+fn append_to(a: &V, b: &V) -> Option<V> {
     let V::List(l) = a else { return None };
     let mut l = (**l).clone();
     l.push(b.clone());
     Some(V::List(Rc::new(l)))
 }
-fn tasu2(a: &V, b: &V) -> Option<V> {
+fn append2(a: &V, b: &V) -> Option<V> {
     let mut l = if let V::List(l) = a { (**l).clone() } else { vec![a.clone()] };
     l.push(b.clone());
     Some(V::List(Rc::new(l)))

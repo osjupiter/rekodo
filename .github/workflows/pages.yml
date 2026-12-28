@@ -1,9 +1,9 @@
-# asobiba/ をそのまま GitHub Pages に出す
+# Publishes playground/ to GitHub Pages as it is
 name: Pages
 on:
   push:
     branches: [main]
-    paths: [asobiba/**, .github/workflows/pages.yml]
+    paths: [playground/**, .github/workflows/pages.yml]
   workflow_dispatch:
 permissions:
   contents: read
@@ -13,7 +13,7 @@ concurrency:
   group: pages
 jobs:
   deploy:
-    if: ${{ !github.event.repository.private }} # 非公開のあいだは何もしない
+    if: ${{ !github.event.repository.private }} # Pages needs a public repository
     runs-on: ubuntu-latest
     environment:
       name: github-pages
@@ -23,6 +23,6 @@ jobs:
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v4
         with:
-          path: asobiba
+          path: playground
       - id: deployment
         uses: actions/deploy-pages@v4

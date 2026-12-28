@@ -1,10 +1,10 @@
-//! 譜面のスクリプト(JavaScript)を読んで、式の木にする。動かすのは ugoku.rs、波形の計算のような重い くり返し を速くするのは hayai.rs
+//! 譜面のスクリプト(JavaScript)を読んで、式の木にする。動かすのは run_loop.rs、波形の計算のような重い くり返し を速くするのは quick.rs
 //! 時計も本物の乱数も使わないので、同じ譜面からは必ず同じ音の一覧が出る。知らない書き方と知らない関数は行番号つきで止まる
-pub use crate::ugoku::{hashiru, shiki};
+pub use crate::interp::{expr_of, run_script};
 use crate::{
+    interp::J,
     mini::mini,
-    pat::{Bu, Pat},
-    ugoku::J,
+    pattern::{Frac, Pat},
 };
 use std::{
     cell::{Cell, OnceCell},
@@ -42,7 +42,7 @@ impl Obj {
     pub fn len(&self) -> usize {
         self.0.len()
     }
-    pub fn tsukuru<const N: usize>(a: [(&str, V); N]) -> V {
+    pub fn construct<const N: usize>(a: [(&str, V); N]) -> V {
         V::Obj(Rc::new(a.into_iter().collect()))
     }
 }
@@ -55,27 +55,27 @@ impl<K: Into<Rc<str>>> FromIterator<(K, V)> for Obj {
         o
     }
 }
-pub type Kumi = Rc<dyn Fn(&[V]) -> R<V>>;
+pub type Builder1 = Rc<dyn Fn(&[V]) -> R<V>>;
 #[derive(Clone)]
 pub enum V {
-    Nai,
+    Undef,
     Bool(bool),
     Num(f64),
     Str(Rc<str>),
     List(Rc<Vec<V>>),
     Obj(Rc<Obj>),
     Pat(Pat),
-    Kumi(Rc<str>, Kumi),
+    Builder1(Rc<str>, Builder1),
 }
 impl std::fmt::Debug for V {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        f.write_str(&self.moji())
+        f.write_str(&self.text())
     }
 }
 impl V {
-    pub fn shin(&self) -> bool {
+    pub fn truthy(&self) -> bool {
         match self {
-            V::Nai => false,
+            V::Undef => false,
             V::Bool(b) => *b,
             V::Num(x) => *x != 0.0 && !x.is_nan(),
             V::Str(s) => !s.is_empty(),
@@ -86,12 +86,12 @@ impl V {
         match self {
             V::Num(x) => Some(*x),
             V::Bool(b) => Some(*b as u8 as f64),
-            V::Str(s) => suuji(s),
+            V::Str(s) => parse_num(s),
             _ => None,
         }
     }
-    pub fn kumi(n: &str, f: impl Fn(&[V]) -> R<V> + 'static) -> V {
-        V::Kumi(n.into(), Rc::new(f))
+    pub fn tuple_fn(n: &str, f: impl Fn(&[V]) -> R<V> + 'static) -> V {
+        V::Builder1(n.into(), Rc::new(f))
     }
     pub fn list(v: Vec<V>) -> V {
         V::List(Rc::new(v))
@@ -99,23 +99,23 @@ impl V {
     pub fn str(s: &str) -> V {
         V::Str(s.into())
     }
-    pub fn moji(&self) -> String {
+    pub fn text(&self) -> String {
         match self {
-            V::Nai => "undefined".into(),
+            V::Undef => "undefined".into(),
             V::Bool(b) => b.to_string(),
             V::Num(x) => x.to_string(),
             V::Str(s) => s.to_string(),
-            V::List(l) => l.iter().map(|x| x.moji()).collect::<Vec<_>>().join(","),
-            V::Obj(o) => format!("{{{}}}", o.iter().map(|(k, v)| format!("{k}:{}", v.moji())).collect::<Vec<_>>().join(" ")),
+            V::List(l) => l.iter().map(|x| x.text()).collect::<Vec<_>>().join(","),
+            V::Obj(o) => format!("{{{}}}", o.iter().map(|(k, v)| format!("{k}:{}", v.text())).collect::<Vec<_>>().join(" ")),
             V::Pat(_) => "pattern".into(),
             _ => "function".into(),
         }
     }
-    pub fn onaji(&self, o: &V) -> bool {
+    pub fn same_as(&self, o: &V) -> bool {
         match (self, o) {
-            (V::Nai, V::Nai) => true,
+            (V::Undef, V::Undef) => true,
             (V::Str(a), V::Str(b)) => a == b,
-            (V::Nai, _) | (_, V::Nai) => false,
+            (V::Undef, _) | (_, V::Undef) => false,
             (V::Bool(a), V::Bool(b)) => a == b,
             _ => matches!((self.num(), o.num()), (Some(a), Some(b)) if a == b),
         }
@@ -130,18 +130,18 @@ impl V {
     }
 }
 /// 文字を数に。読めないものは None ("e3" や "inf" は数ではない)
-pub fn suuji(s: &str) -> Option<f64> {
+pub fn parse_num(s: &str) -> Option<f64> {
     let s = s.trim();
     if let Some(h) = s.strip_prefix("0x") {
         return i64::from_str_radix(h, 16).ok().map(|x| x as f64);
     }
     if s.trim_start_matches(['-', '+', '.']).starts_with(|c: char| c.is_ascii_digit()) { s.parse().ok() } else { None }
 }
-pub fn yobu(f: &V, a: &[V]) -> R<V> {
+pub fn call(f: &V, a: &[V]) -> R<V> {
     match f {
-        V::Kumi(_, f) => f(a),
-        V::Obj(o) if o.contains_key("()") => yobu(&o.get("()").unwrap().clone(), a),
-        v => Err(format!("{} is not a function", v.moji())),
+        V::Builder1(_, f) => f(a),
+        V::Obj(o) if o.contains_key("()") => call(&o.get("()").unwrap().clone(), a),
+        v => Err(format!("{} is not a function", v.text())),
     }
 }
 // ---------- 文字を言葉に切る ----------
@@ -150,46 +150,46 @@ enum T {
     Num(f64),
     Str(String, bool),
     Re(String, String),
-    Na(String),
-    Ki(&'static str),
-    Owari,
+    Name(String),
+    Punct(&'static str),
+    End,
 } // Str の bool = ミニ記法になる書き方("" か ``)
-const KAKE: u64 = 0x9E3779B97F4A7C15;
+const GOLDEN: u64 = 0x9E3779B97F4A7C15;
 impl T {
-    fn bangou(&self) -> u64 {
+    fn number(&self) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         match self {
             T::Num(x) => (1u8, x.to_bits()).hash(&mut h),
             T::Str(s, m) => (2u8, s, m).hash(&mut h),
             T::Re(a, b) => (3u8, a, b).hash(&mut h),
-            T::Na(n) => (4u8, n).hash(&mut h),
-            T::Ki(k) => (5u8, k).hash(&mut h),
-            T::Owari => {}
+            T::Name(n) => (4u8, n).hash(&mut h),
+            T::Punct(k) => (5u8, k).hash(&mut h),
+            T::End => {}
         }
         h.finish()
     }
 }
-const KIGOU: [&str; 58] = [
+const SYMBOLS: [&str; 58] = [
     ">>>=", "...", "===", "!==", ">>>", "<<=", ">>=", "**=", "&&=", "||=", "??=", "<<", ">>", "**", "=>", "==", "!=", "<=", ">=", "&&",
     "||", "??", "?.", "++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "(", ")", "[", "]", "{", "}", ",", ";", ":", "?", ".",
     "+", "-", "*", "/", "%", "<", ">", "=", "!", "&", "|", "~", "^", "#",
 ];
-fn kiru(s: &str) -> R<Vec<(T, usize)>> {
+fn tokenize(s: &str) -> R<Vec<(T, usize)>> {
     let c: Vec<char> = s.chars().collect();
     let (mut i, mut ln, mut o): (usize, usize, Vec<(T, usize)>) = (0, 1, vec![]);
     'soto: while i < c.len() {
         let ch = c[i];
-        let mae = |k: &str| c[i..].iter().take(k.len()).copied().eq(k.chars());
+        let before = |k: &str| c[i..].iter().take(k.len()).copied().eq(k.chars());
         if ch == '\n' {
             ln += 1;
             i += 1
         } else if ch.is_whitespace() {
             i += 1
-        } else if mae("//") {
+        } else if before("//") {
             while i < c.len() && c[i] != '\n' {
                 i += 1
             }
-        } else if mae("/*") {
+        } else if before("/*") {
             while i < c.len() && !(c[i] == '*' && c.get(i + 1) == Some(&'/')) {
                 if c[i] == '\n' {
                     ln += 1
@@ -212,13 +212,13 @@ fn kiru(s: &str) -> R<Vec<(T, usize)>> {
                 i += 1
             }
             let w: String = c[a..i].iter().collect();
-            o.push((T::Num(suuji(&w.replace('_', "")).ok_or(format!("line {ln}: cannot read the number {w}"))?), ln))
+            o.push((T::Num(parse_num(&w.replace('_', "")).ok_or(format!("line {ln}: cannot read the number {w}"))?), ln))
         } else if ch.is_alphabetic() || ch == '_' || ch == '$' {
             let a = i;
             while i < c.len() && (c[i].is_alphanumeric() || c[i] == '_' || c[i] == '$') {
                 i += 1
             }
-            o.push((T::Na(c[a..i].iter().collect()), ln))
+            o.push((T::Name(c[a..i].iter().collect()), ln))
         } else if "'\"`".contains(ch) {
             let l0 = ln;
             i += 1;
@@ -272,27 +272,27 @@ fn kiru(s: &str) -> R<Vec<(T, usize)>> {
         } else if ch == '/'
             && match o.last().map(|x| &x.0) {
                 None => true,
-                Some(T::Ki(k)) => ![")", "]", "}", "++", "--"].contains(k),
-                Some(T::Na(n)) => n == "return",
+                Some(T::Punct(k)) => ![")", "]", "}", "++", "--"].contains(k),
+                Some(T::Name(n)) => n == "return",
                 _ => false,
             }
         {
-            let (mut w, mut ka) = (String::new(), false);
+            let (mut w, mut automated) = (String::new(), false);
             i += 1;
             loop {
                 match c.get(i) {
                     None | Some('\n') => return Err(format!("line {ln}: this regular expression is never closed")),
-                    Some('/') if !ka => break,
+                    Some('/') if !automated => break,
                     Some('\\') => {
                         w.push('\\');
                         i += 1;
                         w.push(*c.get(i).unwrap_or(&' '))
                     }
                     Some(x) => {
-                        ka = match x {
+                        automated = match x {
                             '[' => true,
                             ']' => false,
-                            _ => ka,
+                            _ => automated,
                         };
                         w.push(*x)
                     }
@@ -306,9 +306,9 @@ fn kiru(s: &str) -> R<Vec<(T, usize)>> {
             }
             o.push((T::Re(w, c[a..i].iter().collect()), ln))
         } else {
-            for k in KIGOU {
-                if mae(k) && !(k == "?." && c.get(i + 2).is_some_and(|x| x.is_ascii_digit())) {
-                    o.push((T::Ki(k), ln));
+            for k in SYMBOLS {
+                if before(k) && !(k == "?." && c.get(i + 2).is_some_and(|x| x.is_ascii_digit())) {
+                    o.push((T::Punct(k), ln));
                     i += k.len();
                     continue 'soto;
                 }
@@ -316,150 +316,150 @@ fn kiru(s: &str) -> R<Vec<(T, usize)>> {
             return Err(format!("line {ln}: unexpected character {ch}"));
         }
     }
-    o.push((T::Owari, ln));
+    o.push((T::End, ln));
     Ok(o)
 }
 // ---------- 式の木 ----------
-/// 変数1つの置き場所。中の関数からも使われる変数は、箱(J::Hako)に入れて分けあう
-pub struct Basho {
+/// 変数1つの置き場所。中の関数からも使われる変数は、箱(J::Box1)に入れて分けあう
+pub struct Slot {
     pub i: usize,
-    pub hako: Cell<bool>,
+    pub object: Cell<bool>,
 }
 /// 変数の名前が出てきた所。置き場所が決まらなければ、Strudelの関数など外の名前
-pub struct Sasu {
-    pub na: Rc<str>,
-    pub b: OnceCell<Rc<Basho>>,
-    tori: bool,
+pub struct VarRef {
+    pub name: Rc<str>,
+    pub b: OnceCell<Rc<Slot>>,
+    by_ref: bool,
 }
-pub enum Kata {
-    Na(Rc<Basho>),
-    Nokori(Rc<Basho>),
-    Kihon(Box<Kata>, Shiki),
-    List(Vec<Option<Kata>>, Option<Rc<Basho>>),
-    Obj(Vec<(Rc<str>, Kata)>, Option<Rc<Basho>>),
+pub enum PatternX {
+    Name(Rc<Slot>),
+    RestOf(Rc<Slot>),
+    DefaultTo(Box<PatternX>, ExprNode),
+    List(Vec<Option<PatternX>>, Option<Rc<Slot>>),
+    Obj(Vec<(Rc<str>, PatternX)>, Option<Rc<Slot>>),
 } // 受け取り方: x, ...x, x = 1, [a, , b, ...c], {a, b: c, ...d}
-pub type Hiki = Vec<(Kata, Option<Shiki>)>;
-pub enum Mi {
-    Shiki(Shiki),
-    Bun(Vec<Bun>),
+pub type ParamList = Vec<(PatternX, Option<ExprNode>)>;
+pub enum MiniX {
+    ExprNode(ExprNode),
+    Stmt(Vec<Stmt>),
 }
-/// 関数1つ。okiba = 変数の置き場所の数, tori = 外から持ってくる変数, kagi = 書いてあることの番号, omoi = 計算が重そうか, karui = 思ったより軽かった回数
+/// 関数1つ。alloc_reg = 変数の置き場所の数, by_ref = 外から持ってくる変数, hash_key = 書いてあることの番号, is_heavy = 計算が重そうか, is_light = 思ったより軽かった回数
 pub struct Def {
-    pub hiki: Hiki,
-    pub mi: Mi,
-    pub okiba: usize,
-    pub hako: Vec<Rc<Basho>>,
-    pub tori: Vec<(Rc<Sasu>, usize)>,
-    pub kagi: u64,
-    pub omoi: bool,
-    pub karui: Cell<u8>,
+    pub params: ParamList,
+    pub as_pat: MiniX,
+    pub alloc_reg: usize,
+    pub object: Vec<Rc<Slot>>,
+    pub by_ref: Vec<(Rc<VarRef>, usize)>,
+    pub hash_key: u64,
+    pub is_heavy: bool,
+    pub is_light: Cell<u8>,
 }
-pub type Sen = Vec<Rc<Basho>>;
-pub struct Kurikaeshi {
+pub type Line = Vec<Rc<Slot>>;
+pub struct Loop {
     pub ln: usize,
-    pub hajime: Option<Bun>,
-    pub jouken: Option<Shiki>,
-    pub tsugi: Option<Shiki>,
-    pub mi: Bun,
-    pub sen: Sen,
-    pub dame: Cell<u8>,
+    pub reset: Option<Stmt>,
+    pub cond: Option<ExprNode>,
+    pub step_expr: Option<ExprNode>,
+    pub as_pat: Stmt,
+    pub curve_of: Line,
+    pub rejects: Cell<u8>,
 }
-pub enum Bun {
-    Nashi,
-    Fuda(String, Shiki),
-    Sengen(Vec<(Kata, Option<Shiki>)>),
-    Return(Option<Shiki>),
-    Moshi(Shiki, Box<Bun>, Box<Bun>),
-    For(Box<Kurikaeshi>),
-    Of(Box<(Kata, Shiki, Bun, Sen)>, bool),
-    Do(Box<Bun>, Shiki),
-    Hako(Vec<Bun>, Sen),
-    Yameru,
-    Tsugi,
-    Nageru(Shiki),
-    Tamesu(Box<Bun>, Option<Box<(Option<Kata>, Bun, Sen)>>, Option<Box<Bun>>),
-    Shiki(Shiki),
+pub enum Stmt {
+    NoneX,
+    Tags(String, ExprNode),
+    Declare(Vec<(PatternX, Option<ExprNode>)>),
+    Return(Option<ExprNode>),
+    If(ExprNode, Box<Stmt>, Box<Stmt>),
+    For(Box<Loop>),
+    Of(Box<(PatternX, ExprNode, Stmt, Line)>, bool),
+    Degree(Box<Stmt>, ExprNode),
+    Box1(Vec<Stmt>, Line),
+    Break,
+    Next1,
+    Throw(ExprNode),
+    Try(Box<Stmt>, Option<Box<(Option<PatternX>, Stmt, Line)>>, Option<Box<Stmt>>),
+    ExprNode(ExprNode),
 }
-pub struct Shiki {
+pub struct ExprNode {
     pub ln: usize,
     pub k: K,
 }
 #[derive(Clone, Copy)]
-pub enum Suu {
-    Hito(fn(f64) -> f64),
-    Futa(fn(f64, f64) -> f64),
+pub enum NumLit {
+    Call1(fn(f64) -> f64),
+    Call2(fn(f64, f64) -> f64),
     Max,
     Min,
     Hypot,
-    Ran,
+    Rand,
 }
-pub type Narabi = Vec<(bool, Shiki)>;
+pub type Args = Vec<(bool, ExprNode)>;
 pub enum K {
     Num(f64),
     Str(Rc<str>),
     Mini(Rc<V>),
-    Tei(J),
+    Constant(J),
     Re(Rc<str>, Rc<str>),
-    Na(Rc<Sasu>),
-    List(Narabi),
-    Obj(Vec<(Option<Shiki>, Shiki)>),
-    Fun(Rc<Def>),
-    Yobu(Box<Shiki>, Narabi, bool),
-    New(Box<Shiki>, Narabi),
-    Math(Suu, Narabi),
-    Ten(Box<Shiki>, Rc<str>, bool),
-    Kagi(Box<Shiki>, Box<Shiki>, bool),
-    Kusari(Box<Shiki>),
-    Hiku(&'static str, Box<Shiki>),
-    Niko(&'static str, Box<Shiki>, Box<Shiki>),
-    Sanko(Box<Shiki>, Box<Shiki>, Box<Shiki>),
-    Kaku(&'static str, Box<Shiki>, Box<Shiki>),
-    Zou(f64, bool, Box<Shiki>),
-    Jun(Box<Shiki>, Box<Shiki>),
+    Name(Rc<VarRef>),
+    List(Args),
+    Obj(Vec<(Option<ExprNode>, ExprNode)>),
+    Func(Rc<Def>),
+    Call(Box<ExprNode>, Args, bool),
+    New(Box<ExprNode>, Args),
+    Math(NumLit, Args),
+    Member(Box<ExprNode>, Rc<str>, bool),
+    Key(Box<ExprNode>, Box<ExprNode>, bool),
+    Chain(Box<ExprNode>),
+    SubF(&'static str, Box<ExprNode>),
+    Binary(&'static str, Box<ExprNode>, Box<ExprNode>),
+    Ternary(Box<ExprNode>, Box<ExprNode>, Box<ExprNode>),
+    DrawCurve(&'static str, Box<ExprNode>, Box<ExprNode>),
+    IncDec(f64, bool, Box<ExprNode>),
+    Seq(Box<ExprNode>, Box<ExprNode>),
 }
-fn suu(n: &str) -> Option<Suu> {
-    use Suu::*;
+fn number_of(n: &str) -> Option<NumLit> {
+    use NumLit::*;
     Some(match n {
-        "floor" => Hito(f64::floor),
-        "ceil" => Hito(f64::ceil),
-        "round" => Hito(|x| (x + 0.5).floor()),
-        "trunc" => Hito(f64::trunc),
-        "abs" => Hito(f64::abs),
-        "sign" => Hito(|x| if x == 0.0 || x.is_nan() { x } else { x.signum() }),
-        "sqrt" => Hito(f64::sqrt),
-        "cbrt" => Hito(f64::cbrt),
-        "sin" => Hito(f64::sin),
-        "cos" => Hito(f64::cos),
-        "tan" => Hito(f64::tan),
-        "asin" => Hito(f64::asin),
-        "acos" => Hito(f64::acos),
-        "atan" => Hito(f64::atan),
-        "sinh" => Hito(f64::sinh),
-        "cosh" => Hito(f64::cosh),
-        "tanh" => Hito(f64::tanh),
-        "asinh" => Hito(f64::asinh),
-        "acosh" => Hito(f64::acosh),
-        "atanh" => Hito(f64::atanh),
-        "exp" => Hito(f64::exp),
-        "expm1" => Hito(f64::exp_m1),
-        "log" => Hito(f64::ln),
-        "log1p" => Hito(f64::ln_1p),
-        "log2" => Hito(f64::log2),
-        "log10" => Hito(f64::log10),
-        "fround" => Hito(|x| x as f32 as f64),
-        "clz32" => Hito(|x| (i32w(x) as u32).leading_zeros() as f64),
-        "pow" => Futa(beki),
-        "atan2" => Futa(f64::atan2),
-        "imul" => Futa(|x, y| i32w(x).wrapping_mul(i32w(y)) as f64),
+        "floor" => Call1(f64::floor),
+        "ceil" => Call1(f64::ceil),
+        "round" => Call1(|x| (x + 0.5).floor()),
+        "trunc" => Call1(f64::trunc),
+        "abs" => Call1(f64::abs),
+        "sign" => Call1(|x| if x == 0.0 || x.is_nan() { x } else { x.signum() }),
+        "sqrt" => Call1(f64::sqrt),
+        "cbrt" => Call1(f64::cbrt),
+        "sin" => Call1(f64::sin),
+        "cos" => Call1(f64::cos),
+        "tan" => Call1(f64::tan),
+        "asin" => Call1(f64::asin),
+        "acos" => Call1(f64::acos),
+        "atan" => Call1(f64::atan),
+        "sinh" => Call1(f64::sinh),
+        "cosh" => Call1(f64::cosh),
+        "tanh" => Call1(f64::tanh),
+        "asinh" => Call1(f64::asinh),
+        "acosh" => Call1(f64::acosh),
+        "atanh" => Call1(f64::atanh),
+        "exp" => Call1(f64::exp),
+        "expm1" => Call1(f64::exp_m1),
+        "log" => Call1(f64::ln),
+        "log1p" => Call1(f64::ln_1p),
+        "log2" => Call1(f64::log2),
+        "log10" => Call1(f64::log10),
+        "fround" => Call1(|x| x as f32 as f64),
+        "clz32" => Call1(|x| (i32w(x) as u32).leading_zeros() as f64),
+        "pow" => Call2(js_pow),
+        "atan2" => Call2(f64::atan2),
+        "imul" => Call2(|x, y| i32w(x).wrapping_mul(i32w(y)) as f64),
         "max" => Max,
         "min" => Min,
         "hypot" => Hypot,
-        "random" => Ran,
+        "random" => Rand,
         _ => return None,
     })
 }
 /// べき乗。1の無限乗だけJavaScriptは数じゃない
-pub fn beki(x: f64, y: f64) -> f64 {
+pub fn js_pow(x: f64, y: f64) -> f64 {
     if y == 2.0 {
         x * x
     } else if y.is_nan() || y.is_infinite() && x.abs() == 1.0 {
@@ -468,118 +468,118 @@ pub fn beki(x: f64, y: f64) -> f64 {
         x.powf(y)
     }
 }
-struct Han {
-    na: HashMap<String, Rc<Basho>>,
-    mada: Vec<Rc<Sasu>>,
+struct Scope {
+    name: HashMap<String, Rc<Slot>>,
+    pending: Vec<Rc<VarRef>>,
 } // 1つの { } の中で作った名前と、置き場所がまだ決まっていない名前
-struct Naka {
-    han: Vec<Han>,
-    okiba: usize,
+struct Inner {
+    within: Vec<Scope>,
+    alloc_reg: usize,
 } // 読んでいる途中の関数
 pub struct P {
     t: Vec<(T, usize)>,
     i: usize,
-    f: Vec<Naka>,
-    ruiseki: Vec<u64>,
-} // ruiseki = 言葉の番号を前から足していったもの
+    f: Vec<Inner>,
+    prefix: Vec<u64>,
+} // prefix = 言葉の番号を前から足していったもの
 impl P {
     pub fn new(src: &str) -> R<P> {
-        let t = kiru(src)?;
+        let t = tokenize(src)?;
         let mut r = vec![0u64];
         for x in &t {
-            r.push(r[r.len() - 1].wrapping_mul(KAKE).wrapping_add(x.0.bangou()))
+            r.push(r[r.len() - 1].wrapping_mul(GOLDEN).wrapping_add(x.0.number()))
         }
-        Ok(P { t, i: 0, f: vec![Naka { han: vec![Han { na: HashMap::new(), mada: vec![] }], okiba: 0 }], ruiseki: r })
+        Ok(P { t, i: 0, f: vec![Inner { within: vec![Scope { name: HashMap::new(), pending: vec![] }], alloc_reg: 0 }], prefix: r })
     }
-    fn kagi(&self, a: usize) -> u64 {
-        self.ruiseki[self.i].wrapping_sub(self.ruiseki[a].wrapping_mul(KAKE.wrapping_pow((self.i - a) as u32)))
+    fn hash_key(&self, a: usize) -> u64 {
+        self.prefix[self.i].wrapping_sub(self.prefix[a].wrapping_mul(GOLDEN.wrapping_pow((self.i - a) as u32)))
     }
     /// 最後まで読む。function で書いた関数は前に出す
-    pub fn zenbu(&mut self) -> R<Vec<Bun>> {
+    pub fn program(&mut self) -> R<Vec<Stmt>> {
         let (mut v, mut f) = (vec![], vec![]);
-        while self.t[self.i].0 != T::Owari {
-            let fun = self.fun_bun();
-            let b = self.bun()?;
+        while self.t[self.i].0 != T::End {
+            let fun = self.is_fn_stmt();
+            let b = self.stmt()?;
             if fun {
                 f.push(b)
-            } else if !matches!(b, Bun::Nashi) {
+            } else if !matches!(b, Stmt::NoneX) {
                 v.push(b)
             }
         }
         f.extend(v);
         Ok(f)
     }
-    fn fun_bun(&self) -> bool {
-        self.na_is("function") || self.na_is("async") && matches!(&self.t[self.i + 1].0, T::Na(x) if x == "function")
+    fn is_fn_stmt(&self) -> bool {
+        self.is_name("function") || self.is_name("async") && matches!(&self.t[self.i + 1].0, T::Name(x) if x == "function")
     }
     /// bytebeat では Math. を書かなくていい
     pub fn bytebeat(src: &str) -> R<String> {
         let mut o = String::new();
-        for (t, _) in kiru(src)? {
+        for (t, _) in tokenize(src)? {
             o += &match t {
-                T::Num(x) => crate::ugoku::kazu_moji(x),
-                T::Str(s, _) => crate::atai::moji(&s),
-                T::Na(n) if n == "int" => "Math.floor".into(),
-                T::Na(n) if suu(&n).is_some() || ["PI", "E", "SQRT2", "LN2"].contains(&n.as_str()) => format!("Math.{n}"),
-                T::Na(n) => n,
-                T::Ki(k) => k.into(),
+                T::Num(x) => crate::interp::num_text(x),
+                T::Str(s, _) => crate::params::text(&s),
+                T::Name(n) if n == "int" => "Math.floor".into(),
+                T::Name(n) if number_of(&n).is_some() || ["PI", "E", "SQRT2", "LN2"].contains(&n.as_str()) => format!("Math.{n}"),
+                T::Name(n) => n,
+                T::Punct(k) => k.into(),
                 T::Re(a, b) => format!("/{a}/{b}"),
-                T::Owari => String::new(),
+                T::End => String::new(),
             };
             o.push(' ')
         }
         Ok(o)
     }
     /// 全部読み終わったあとの、いちばん外の名前と置き場所
-    pub fn shimeru(mut self) -> (HashMap<String, Rc<Basho>>, usize) {
-        let h = self.f[0].han.pop().unwrap();
-        for r in h.mada {
-            if let Some(b) = h.na.get(&*r.na) {
-                Self::kimeru(&r, b)
+    pub fn close(mut self) -> (HashMap<String, Rc<Slot>>, usize) {
+        let h = self.f[0].within.pop().unwrap();
+        for r in h.pending {
+            if let Some(b) = h.name.get(&*r.name) {
+                Self::resolve(&r, b)
             }
         }
-        (h.na, self.f[0].okiba)
+        (h.name, self.f[0].alloc_reg)
     }
-    fn kimeru(r: &Rc<Sasu>, b: &Rc<Basho>) {
-        if r.tori {
-            b.hako.set(true)
+    fn resolve(r: &Rc<VarRef>, b: &Rc<Slot>) {
+        if r.by_ref {
+            b.object.set(true)
         }
         let _ = r.b.set(b.clone());
     }
-    fn oku(&mut self, n: &str) -> Rc<Basho> {
+    fn place(&mut self, n: &str) -> Rc<Slot> {
         let f = self.f.last_mut().unwrap();
-        let b = Rc::new(Basho { i: f.okiba, hako: Cell::new(false) });
-        f.okiba += 1;
-        f.han.last_mut().unwrap().na.insert(n.into(), b.clone());
+        let b = Rc::new(Slot { i: f.alloc_reg, object: Cell::new(false) });
+        f.alloc_reg += 1;
+        f.within.last_mut().unwrap().name.insert(n.into(), b.clone());
         b
     }
-    fn sasu(&mut self, n: &str, tori: bool) -> Rc<Sasu> {
-        let r = Rc::new(Sasu { na: n.into(), b: OnceCell::new(), tori });
-        self.f.last_mut().unwrap().han.last_mut().unwrap().mada.push(r.clone());
+    fn refer(&mut self, n: &str, by_ref: bool) -> Rc<VarRef> {
+        let r = Rc::new(VarRef { name: n.into(), b: OnceCell::new(), by_ref });
+        self.f.last_mut().unwrap().within.last_mut().unwrap().pending.push(r.clone());
         r
     }
-    fn akeru(&mut self) {
-        self.f.last_mut().unwrap().han.push(Han { na: HashMap::new(), mada: vec![] })
+    fn open_scope(&mut self) {
+        self.f.last_mut().unwrap().within.push(Scope { name: HashMap::new(), pending: vec![] })
     }
-    fn tojiru(&mut self) -> Sen {
+    fn leave(&mut self) -> Line {
         let f = self.f.last_mut().unwrap();
-        let h = f.han.pop().unwrap();
-        for r in h.mada {
-            match h.na.get(&*r.na) {
-                Some(b) => Self::kimeru(&r, b),
-                None => f.han.last_mut().unwrap().mada.push(r),
+        let h = f.within.pop().unwrap();
+        for r in h.pending {
+            match h.name.get(&*r.name) {
+                Some(b) => Self::resolve(&r, b),
+                None => f.within.last_mut().unwrap().pending.push(r),
             }
         }
-        h.na.into_values().collect()
+        h.name.into_values().collect()
     }
     fn ln(&self) -> usize {
         self.t[self.i].1
     }
     fn is(&self, k: &str) -> bool {
-        matches!(&self.t[self.i].0, T::Ki(x) if *x == k)
+        matches!(&self.t[self.i].0, T::Punct(x) if *x == k)
     }
-    fn na_is(&self, k: &str) -> bool {
-        matches!(&self.t[self.i].0, T::Na(x) if x == k)
+    fn is_name(&self, k: &str) -> bool {
+        matches!(&self.t[self.i].0, T::Name(x) if x == k)
     }
     fn eat(&mut self, k: &str) -> bool {
         let b = self.is(k);
@@ -588,8 +588,8 @@ impl P {
         }
         b
     }
-    fn na_eat(&mut self, k: &str) -> bool {
-        let b = self.na_is(k);
+    fn eat_name(&mut self, k: &str) -> bool {
+        let b = self.is_name(k);
         if b {
             self.i += 1
         }
@@ -599,384 +599,387 @@ impl P {
         Err(format!("line {}: {s}", self.ln()))
     }
     /// いまの言葉を、エラーに出す形で
-    fn ima_moji(&self) -> String {
+    fn token_text(&self) -> String {
         match &self.t[self.i].0 {
-            T::Ki(x) => x.to_string(),
-            T::Na(x) => x.clone(),
+            T::Punct(x) => x.to_string(),
+            T::Name(x) => x.clone(),
             T::Num(x) => x.to_string(),
             T::Str(x, _) => format!("\"{}\"", x.chars().take(12).collect::<String>()),
             T::Re(x, _) => format!("/{x}/"),
-            T::Owari => "end of file".into(),
+            T::End => "end of file".into(),
         }
     }
-    fn iru(&mut self, k: &str) -> R<()> {
+    fn expect(&mut self, k: &str) -> R<()> {
         if self.eat(k) {
             Ok(())
         } else {
-            let q = self.ima_moji();
+            let q = self.token_text();
             self.e(&format!("expected {k} but found {q}"))
         }
     }
-    fn na(&mut self) -> R<String> {
-        if let T::Na(x) = self.t[self.i].0.clone() {
+    fn name(&mut self) -> R<String> {
+        if let T::Name(x) = self.t[self.i].0.clone() {
             self.i += 1;
             Ok(x)
         } else {
             self.e("expected a name")
         }
     }
-    fn kata(&mut self) -> R<Kata> {
+    fn pat_kind(&mut self) -> R<PatternX> {
         if self.eat("[") {
-            let (mut v, mut nokori) = (vec![], None);
+            let (mut v, mut rest_of) = (vec![], None);
             while !self.eat("]") {
                 if self.eat(",") {
                     v.push(None);
                     continue;
                 }
                 if self.eat("...") {
-                    let n = self.na()?;
-                    nokori = Some(self.oku(&n))
+                    let n = self.name()?;
+                    rest_of = Some(self.place(&n))
                 } else {
-                    let k = self.kata()?;
-                    v.push(Some(self.kihon(k)?))
+                    let k = self.pat_kind()?;
+                    v.push(Some(self.with_default(k)?))
                 }
                 if !self.is("]") {
-                    self.iru(",")?
+                    self.expect(",")?
                 }
             }
-            Ok(Kata::List(v, nokori))
+            Ok(PatternX::List(v, rest_of))
         } else if self.eat("{") {
-            let (mut v, mut nokori) = (vec![], None);
+            let (mut v, mut rest_of) = (vec![], None);
             while !self.eat("}") {
                 if self.eat("...") {
-                    let n = self.na()?;
-                    nokori = Some(self.oku(&n))
+                    let n = self.name()?;
+                    rest_of = Some(self.place(&n))
                 } else {
-                    let n = self.na()?;
-                    let k = if self.eat(":") { self.kata()? } else { Kata::Na(self.oku(&n)) };
-                    v.push((n.into(), self.kihon(k)?))
+                    let n = self.name()?;
+                    let k = if self.eat(":") { self.pat_kind()? } else { PatternX::Name(self.place(&n)) };
+                    v.push((n.into(), self.with_default(k)?))
                 }
                 if !self.is("}") {
-                    self.iru(",")?
+                    self.expect(",")?
                 }
             }
-            Ok(Kata::Obj(v, nokori))
+            Ok(PatternX::Obj(v, rest_of))
         } else {
-            let n = self.na()?;
-            Ok(Kata::Na(self.oku(&n)))
+            let n = self.name()?;
+            Ok(PatternX::Name(self.place(&n)))
         }
     }
-    fn kihon(&mut self, k: Kata) -> R<Kata> {
-        if self.eat("=") { Ok(Kata::Kihon(k.into(), self.shiki()?)) } else { Ok(k) }
+    fn with_default(&mut self, k: PatternX) -> R<PatternX> {
+        if self.eat("=") { Ok(PatternX::DefaultTo(k.into(), self.expr_of()?)) } else { Ok(k) }
     }
-    fn sengen(&mut self) -> R<Bun> {
+    fn declare(&mut self) -> R<Stmt> {
         let mut v = vec![];
         loop {
-            let k = self.kata()?;
-            if !self.is("=") && !matches!(k, Kata::Na(_)) {
-                self.iru("=")?
+            let k = self.pat_kind()?;
+            if !self.is("=") && !matches!(k, PatternX::Name(_)) {
+                self.expect("=")?
             }
-            v.push((k, if self.eat("=") { Some(self.shiki()?) } else { None }));
+            v.push((k, if self.eat("=") { Some(self.expr_of()?) } else { None }));
             if !self.eat(",") {
                 break;
             }
         }
-        Ok(Bun::Sengen(v))
+        Ok(Stmt::Declare(v))
     }
-    pub fn bun(&mut self) -> R<Bun> {
+    pub fn stmt(&mut self) -> R<Stmt> {
         let ln = self.ln();
         if self.eat(";") {
-            return Ok(Bun::Nashi);
+            return Ok(Stmt::NoneX);
         }
         if self.is("{") {
             return self.block();
         }
-        let b = if self.na_is("const") || self.na_is("let") {
+        let b = if self.is_name("const") || self.is_name("let") {
             self.i += 1;
-            self.sengen()?
-        } else if let (T::Na(n), T::Ki(":")) = (self.t[self.i].0.clone(), &self.t[self.i + 1].0) {
+            self.declare()?
+        } else if let (T::Name(n), T::Punct(":")) = (self.t[self.i].0.clone(), &self.t[self.i + 1].0) {
             self.i += 2;
-            Bun::Fuda(n, self.shiki()?)
-        } else if self.na_eat("return") {
-            Bun::Return(if self.is(";") || self.is("}") || self.ln() != ln { None } else { Some(self.retsu()?) })
-        } else if self.na_eat("break") {
-            Bun::Yameru
-        } else if self.na_eat("continue") {
-            Bun::Tsugi
-        } else if self.na_eat("throw") {
-            Bun::Nageru(self.shiki()?)
-        } else if self.na_eat("if") {
-            self.iru("(")?;
-            let c = self.retsu()?;
-            self.iru(")")?;
-            let a = self.bun()?;
-            while self.is(";") && matches!(&self.t[self.i + 1].0, T::Na(x) if x == "else") {
+            Stmt::Tags(n, self.expr_of()?)
+        } else if self.eat_name("return") {
+            Stmt::Return(if self.is(";") || self.is("}") || self.ln() != ln { None } else { Some(self.sequence()?) })
+        } else if self.eat_name("break") {
+            Stmt::Break
+        } else if self.eat_name("continue") {
+            Stmt::Next1
+        } else if self.eat_name("throw") {
+            Stmt::Throw(self.expr_of()?)
+        } else if self.eat_name("if") {
+            self.expect("(")?;
+            let c = self.sequence()?;
+            self.expect(")")?;
+            let a = self.stmt()?;
+            while self.is(";") && matches!(&self.t[self.i + 1].0, T::Name(x) if x == "else") {
                 self.i += 1
             }
-            let b = if self.na_eat("else") { self.bun()? } else { Bun::Nashi };
-            Bun::Moshi(c, a.into(), b.into())
-        } else if self.na_eat("while") {
-            self.iru("(")?;
-            let c = self.retsu()?;
-            self.iru(")")?;
-            Bun::For(Kurikaeshi { ln, hajime: None, jouken: Some(c), tsugi: None, mi: self.bun()?, sen: vec![], dame: Cell::new(0) }.into())
-        } else if self.na_eat("do") {
-            let b = self.bun()?;
+            let b = if self.eat_name("else") { self.stmt()? } else { Stmt::NoneX };
+            Stmt::If(c, a.into(), b.into())
+        } else if self.eat_name("while") {
+            self.expect("(")?;
+            let c = self.sequence()?;
+            self.expect(")")?;
+            Stmt::For(
+                Loop { ln, reset: None, cond: Some(c), step_expr: None, as_pat: self.stmt()?, curve_of: vec![], rejects: Cell::new(0) }
+                    .into(),
+            )
+        } else if self.eat_name("do") {
+            let b = self.stmt()?;
             while self.eat(";") {}
-            if !self.na_eat("while") {
+            if !self.eat_name("while") {
                 return self.e("do must be followed by while");
             }
-            self.iru("(")?;
-            let c = self.retsu()?;
-            self.iru(")")?;
-            Bun::Do(b.into(), c)
-        } else if self.na_eat("for") {
-            self.iru("(")?;
-            self.akeru();
-            let kon = self.i;
-            if self.na_is("const") || self.na_is("let") {
+            self.expect("(")?;
+            let c = self.sequence()?;
+            self.expect(")")?;
+            Stmt::Degree(b.into(), c)
+        } else if self.eat_name("for") {
+            self.expect("(")?;
+            self.open_scope();
+            let here = self.i;
+            if self.is_name("const") || self.is_name("let") {
                 self.i += 1;
-                let k = self.kata()?;
-                let of = self.na_is("of");
-                if of || self.na_is("in") {
+                let k = self.pat_kind()?;
+                let of = self.is_name("of");
+                if of || self.is_name("in") {
                     self.i += 1;
-                    let s = self.retsu()?;
-                    self.iru(")")?;
-                    let b = self.bun()?;
-                    let sen = self.tojiru();
+                    let s = self.sequence()?;
+                    self.expect(")")?;
+                    let b = self.stmt()?;
+                    let curve_of = self.leave();
                     while self.eat(";") {}
-                    return Ok(Bun::Of((k, s, b, sen).into(), !of));
+                    return Ok(Stmt::Of((k, s, b, curve_of).into(), !of));
                 }
-                self.i = kon
+                self.i = here
             }
-            let hajime = if self.is(";") {
+            let reset = if self.is(";") {
                 None
-            } else if self.na_is("const") || self.na_is("let") {
+            } else if self.is_name("const") || self.is_name("let") {
                 self.i += 1;
-                Some(self.sengen()?)
+                Some(self.declare()?)
             } else {
-                Some(Bun::Shiki(self.retsu()?))
+                Some(Stmt::ExprNode(self.sequence()?))
             };
-            self.iru(";")?;
-            let jouken = if self.is(";") { None } else { Some(self.retsu()?) };
-            self.iru(";")?;
-            let tsugi = if self.is(")") { None } else { Some(self.retsu()?) };
-            self.iru(")")?;
-            let mi = self.bun()?;
-            let sen = self.tojiru();
-            Bun::For(Kurikaeshi { ln, hajime, jouken, tsugi, mi, sen, dame: Cell::new(0) }.into())
-        } else if self.na_eat("try") {
+            self.expect(";")?;
+            let cond = if self.is(";") { None } else { Some(self.sequence()?) };
+            self.expect(";")?;
+            let step_expr = if self.is(")") { None } else { Some(self.sequence()?) };
+            self.expect(")")?;
+            let as_pat = self.stmt()?;
+            let curve_of = self.leave();
+            Stmt::For(Loop { ln, reset, cond, step_expr, as_pat, curve_of, rejects: Cell::new(0) }.into())
+        } else if self.eat_name("try") {
             let b = self.block()?;
-            let c = if self.na_eat("catch") {
-                self.akeru();
+            let c = if self.eat_name("catch") {
+                self.open_scope();
                 let k = if self.eat("(") {
-                    let k = self.kata()?;
-                    self.iru(")")?;
+                    let k = self.pat_kind()?;
+                    self.expect(")")?;
                     Some(k)
                 } else {
                     None
                 };
                 let b = self.block()?;
-                Some((k, b, self.tojiru()).into())
+                Some((k, b, self.leave()).into())
             } else {
                 None
             };
-            let f = if self.na_eat("finally") { Some(self.block()?.into()) } else { None };
-            Bun::Tamesu(b.into(), c, f)
-        } else if self.fun_bun() {
-            self.na_eat("async");
+            let f = if self.eat_name("finally") { Some(self.block()?.into()) } else { None };
+            Stmt::Try(b.into(), c, f)
+        } else if self.is_fn_stmt() {
+            self.eat_name("async");
             self.i += 1;
-            let n = self.na()?;
-            let b = self.oku(&n);
-            let k = self.fun_kakko(false)?;
-            Bun::Sengen(vec![(Kata::Na(b), Some(Shiki { ln, k }))])
-        } else if let T::Na(x) = &self.t[self.i].0
+            let n = self.name()?;
+            let b = self.place(&n);
+            let k = self.fn_paren(false)?;
+            Stmt::Declare(vec![(PatternX::Name(b), Some(ExprNode { ln, k }))])
+        } else if let T::Name(x) = &self.t[self.i].0
             && ["var", "class", "switch", "import", "export"].contains(&x.as_str())
-            && !matches!(self.t[self.i + 1].0, T::Ki("(" | "." | ","))
+            && !matches!(self.t[self.i + 1].0, T::Punct("(" | "." | ","))
         {
             return self.e(&format!("{x} is not supported (use const, let and =>)"));
         } else {
-            Bun::Shiki(self.retsu()?)
+            Stmt::ExprNode(self.sequence()?)
         };
         while self.eat(";") {}
         Ok(b)
     }
     /// 中かっこの中。function で書いた関数は、書いてある場所より前からでも呼べる
-    fn nakami(&mut self) -> R<Vec<Bun>> {
-        self.iru("{")?;
+    fn body(&mut self) -> R<Vec<Stmt>> {
+        self.expect("{")?;
         let (mut v, mut f) = (vec![], vec![]);
         while !self.eat("}") {
-            let fun = self.fun_bun();
-            let b = self.bun()?;
+            let fun = self.is_fn_stmt();
+            let b = self.stmt()?;
             if fun {
                 f.push(b)
-            } else if !matches!(b, Bun::Nashi) {
+            } else if !matches!(b, Stmt::NoneX) {
                 v.push(b)
             }
         }
         f.extend(v);
         Ok(f)
     }
-    fn block(&mut self) -> R<Bun> {
-        self.akeru();
-        let v = self.nakami()?;
-        let s = self.tojiru();
+    fn block(&mut self) -> R<Stmt> {
+        self.open_scope();
+        let v = self.body()?;
+        let s = self.leave();
         while self.eat(";") {}
-        Ok(Bun::Hako(v, s))
+        Ok(Stmt::Box1(v, s))
     }
-    fn yaji(&self) -> bool {
+    fn is_arrow(&self) -> bool {
         // ( から始まるのが関数か、ただの括弧か
         let mut d = 0;
         let mut j = self.i;
         loop {
             match &self.t[j].0 {
-                T::Ki("(" | "[" | "{") => d += 1,
-                T::Ki(")" | "]" | "}") => {
+                T::Punct("(" | "[" | "{") => d += 1,
+                T::Punct(")" | "]" | "}") => {
                     d -= 1;
                     if d == 0 {
-                        return self.t[j + 1].0 == T::Ki("=>");
+                        return self.t[j + 1].0 == T::Punct("=>");
                     }
                 }
-                T::Owari => return false,
+                T::End => return false,
                 _ => {}
             }
             j += 1
         }
     }
     /// (a, b = 1, ...c) から後ろ。ya = => がいる書き方
-    fn fun_kakko(&mut self, ya: bool) -> R<K> {
+    fn fn_paren(&mut self, arrow: bool) -> R<K> {
         let a = self.i;
-        self.f.push(Naka { han: vec![Han { na: HashMap::new(), mada: vec![] }], okiba: 0 });
+        self.f.push(Inner { within: vec![Scope { name: HashMap::new(), pending: vec![] }], alloc_reg: 0 });
         let mut h = vec![];
         if self.eat("(") {
             while !self.eat(")") {
                 if self.eat("...") {
-                    let n = self.na()?;
-                    h.push((Kata::Nokori(self.oku(&n)), None));
+                    let n = self.name()?;
+                    h.push((PatternX::RestOf(self.place(&n)), None));
                     continue;
                 }
-                let k = self.kata()?;
-                let d = if self.eat("=") { Some(self.shiki()?) } else { None };
+                let k = self.pat_kind()?;
+                let d = if self.eat("=") { Some(self.expr_of()?) } else { None };
                 h.push((k, d));
                 if !self.is(")") {
-                    self.iru(",")?
+                    self.expect(",")?
                 }
             }
         } else {
-            h.push((self.kata()?, None))
+            h.push((self.pat_kind()?, None))
         }
-        if ya {
-            self.iru("=>")?
+        if arrow {
+            self.expect("=>")?
         }
-        let mi = if self.is("{") { Mi::Bun(self.nakami()?) } else { Mi::Shiki(self.shiki()?) };
+        let as_pat = if self.is("{") { MiniX::Stmt(self.body()?) } else { MiniX::ExprNode(self.expr_of()?) };
         let mut f = self.f.pop().unwrap();
-        let han = f.han.pop().unwrap();
-        let mut soto: Vec<(Rc<str>, Rc<Basho>)> = vec![];
-        for r in han.mada {
-            if let Some(b) = han.na.get(&*r.na) {
-                Self::kimeru(&r, b);
+        let within = f.within.pop().unwrap();
+        let mut outer: Vec<(Rc<str>, Rc<Slot>)> = vec![];
+        for r in within.pending {
+            if let Some(b) = within.name.get(&*r.name) {
+                Self::resolve(&r, b);
                 continue;
             }
-            let b = match soto.iter().find(|x| x.0 == r.na) {
+            let b = match outer.iter().find(|x| x.0 == r.name) {
                 Some(x) => x.1.clone(),
                 None => {
-                    let b = Rc::new(Basho { i: f.okiba, hako: Cell::new(true) });
-                    f.okiba += 1;
-                    soto.push((r.na.clone(), b.clone()));
+                    let b = Rc::new(Slot { i: f.alloc_reg, object: Cell::new(true) });
+                    f.alloc_reg += 1;
+                    outer.push((r.name.clone(), b.clone()));
                     b
                 }
             };
-            Self::kimeru(&r, &b)
+            Self::resolve(&r, &b)
         }
-        let tori = soto.into_iter().map(|(n, b)| (self.sasu(&n, true), b.i)).collect();
+        let by_ref = outer.into_iter().map(|(n, b)| (self.refer(&n, true), b.i)).collect();
         let t = &self.t[a..self.i];
-        let omoi = t.iter().any(|x| match &x.0 {
-            T::Na(n) => {
+        let is_heavy = t.iter().any(|x| match &x.0 {
+            T::Name(n) => {
                 matches!(n.as_str(), "for" | "while" | "OfflineAudioContext") || n.ends_with("Array") && n != "Array" && n != "isArray"
             }
             _ => false,
         });
-        Ok(K::Fun(Rc::new(Def {
-            hiki: h,
-            mi,
-            okiba: f.okiba,
-            hako: han.na.into_values().collect(),
-            tori,
-            kagi: self.kagi(a),
-            omoi,
-            karui: Cell::new(0),
+        Ok(K::Func(Rc::new(Def {
+            params: h,
+            as_pat,
+            alloc_reg: f.alloc_reg,
+            object: within.name.into_values().collect(),
+            by_ref,
+            hash_key: self.hash_key(a),
+            is_heavy,
+            is_light: Cell::new(0),
         })))
     }
     /// , でつないだ式。答えは最後のもの
-    pub fn retsu(&mut self) -> R<Shiki> {
-        let mut a = self.shiki()?;
+    pub fn sequence(&mut self) -> R<ExprNode> {
+        let mut a = self.expr_of()?;
         while self.is(",") {
             let ln = self.ln();
             self.i += 1;
-            let b = self.shiki()?;
-            a = Shiki { ln, k: K::Jun(a.into(), b.into()) }
+            let b = self.expr_of()?;
+            a = ExprNode { ln, k: K::Seq(a.into(), b.into()) }
         }
         Ok(a)
     }
-    pub fn shiki(&mut self) -> R<Shiki> {
-        if self.na_is("async") && matches!(self.t[self.i + 1].0, T::Na(_) | T::Ki("(")) {
+    pub fn expr_of(&mut self) -> R<ExprNode> {
+        if self.is_name("async") && matches!(self.t[self.i + 1].0, T::Name(_) | T::Punct("(")) {
             self.i += 1
         }
         let ln = self.ln();
-        if self.na_eat("function") {
+        if self.eat_name("function") {
             if !self.is("(") {
                 return self.e("expected ( after function");
             }
-            let k = self.fun_kakko(false)?;
-            return Ok(Shiki { ln, k });
+            let k = self.fn_paren(false)?;
+            return Ok(ExprNode { ln, k });
         }
-        if matches!(self.t[self.i].0, T::Na(_)) && self.t[self.i + 1].0 == T::Ki("=>") || self.is("(") && self.yaji() {
-            let k = self.fun_kakko(true)?;
-            return Ok(Shiki { ln, k });
+        if matches!(self.t[self.i].0, T::Name(_)) && self.t[self.i + 1].0 == T::Punct("=>") || self.is("(") && self.is_arrow() {
+            let k = self.fn_paren(true)?;
+            return Ok(ExprNode { ln, k });
         }
-        let c = self.niko(0)?;
+        let c = self.binary(0)?;
         if self.eat("?") {
-            let a = self.shiki()?;
-            self.iru(":")?;
-            let b = self.shiki()?;
-            return Ok(Shiki { ln, k: K::Sanko(c.into(), a.into(), b.into()) });
+            let a = self.expr_of()?;
+            self.expect(":")?;
+            let b = self.expr_of()?;
+            return Ok(ExprNode { ln, k: K::Ternary(c.into(), a.into(), b.into()) });
         }
-        if let T::Ki(k) = self.t[self.i].0
+        if let T::Punct(k) = self.t[self.i].0
             && let Some(op) = ["=", "+=", "-=", "*=", "/=", "%=", "**=", "<<=", ">>=", ">>>=", "&=", "|=", "^=", "&&=", "||=", "??="]
                 .iter()
                 .find(|x| **x == k)
         {
             let ln = self.ln();
-            if !matches!(c.k, K::Na(_) | K::Ten(..) | K::Kagi(..)) && !(k == "=" && matches!(c.k, K::List(_))) {
+            if !matches!(c.k, K::Name(_) | K::Member(..) | K::Key(..)) && !(k == "=" && matches!(c.k, K::List(_))) {
                 return self.e(&format!("the left side of {k} cannot be assigned to"));
             }
             self.i += 1;
-            let x = self.shiki()?;
-            return Ok(Shiki { ln, k: K::Kaku(&op[..op.len() - 1], c.into(), x.into()) });
+            let x = self.expr_of()?;
+            return Ok(ExprNode { ln, k: K::DrawCurve(&op[..op.len() - 1], c.into(), x.into()) });
         }
         Ok(c)
     }
-    fn niko(&mut self, min: u8) -> R<Shiki> {
+    fn binary(&mut self, min: u8) -> R<ExprNode> {
         let ln = self.ln();
         let mut a = if let Some(k) = ["-", "!", "+", "~"].into_iter().find(|k| self.is(k)) {
             self.i += 1;
-            let x = self.niko(12)?;
-            Shiki { ln, k: if let (K::Num(n), "-") = (&x.k, k) { K::Num(-n) } else { K::Hiku(k, x.into()) } }
-        } else if let Some(k) = ["typeof", "delete", "void"].into_iter().find(|k| self.na_is(k)) {
+            let x = self.binary(12)?;
+            ExprNode { ln, k: if let (K::Num(n), "-") = (&x.k, k) { K::Num(-n) } else { K::SubF(k, x.into()) } }
+        } else if let Some(k) = ["typeof", "delete", "void"].into_iter().find(|k| self.is_name(k)) {
             self.i += 1;
-            Shiki { ln, k: K::Hiku(k, self.niko(12)?.into()) }
+            ExprNode { ln, k: K::SubF(k, self.binary(12)?.into()) }
         } else if self.is("++") || self.is("--") {
             let d = if self.is("++") { 1.0 } else { -1.0 };
             self.i += 1;
-            Shiki { ln, k: K::Zou(d, true, self.niko(12)?.into()) }
+            ExprNode { ln, k: K::IncDec(d, true, self.binary(12)?.into()) }
         } else {
-            self.ato()?
+            self.postfix()?
         };
         loop {
             let k = match &self.t[self.i].0 {
-                T::Ki(k) => *k,
-                T::Na(n) if n == "instanceof" => "instanceof",
-                T::Na(n) if n == "in" => "in",
+                T::Punct(k) => *k,
+                T::Name(n) if n == "instanceof" => "instanceof",
+                T::Name(n) if n == "in" => "in",
                 _ => break,
             };
             let p = match k {
@@ -998,44 +1001,44 @@ impl P {
             }
             let ln = self.ln();
             self.i += 1;
-            let b = self.niko(if k == "**" { p - 1 } else { p })?;
-            a = Shiki { ln, k: K::Niko(k, a.into(), b.into()) }
+            let b = self.binary(if k == "**" { p - 1 } else { p })?;
+            a = ExprNode { ln, k: K::Binary(k, a.into(), b.into()) }
         }
         Ok(a)
     }
-    fn narabi(&mut self, t: &str) -> R<Narabi> {
+    fn args_list(&mut self, t: &str) -> R<Args> {
         let mut v = vec![];
         while !self.eat(t) {
             let s = self.eat("...");
-            v.push((s, self.shiki()?));
+            v.push((s, self.expr_of()?));
             if !self.is(t) {
-                self.iru(",")?
+                self.expect(",")?
             }
         }
         Ok(v)
     }
-    fn ato(&mut self) -> R<Shiki> {
+    fn postfix(&mut self) -> R<ExprNode> {
         let ln = self.ln();
         let t = self.t[self.i].0.clone();
         self.i += 1;
-        let mut nazo = false;
+        let mut optional = false;
         let k = match t {
             T::Num(x) => K::Num(x),
             T::Str(s, false) => K::Str(s.into()),
             T::Str(s, true) => K::Mini(Rc::new(V::Pat(mini(&s).map_err(|e| format!("line {ln}: {e}"))?))),
             T::Re(a, b) => K::Re(a.into(), b.into()),
-            T::Na(n) if n == "await" => return self.niko(12),
-            T::Na(n) if n == "new" => {
+            T::Name(n) if n == "await" => return self.binary(12),
+            T::Name(n) if n == "new" => {
                 let l = self.ln();
-                let n = self.na()?;
-                let mut f = Shiki { ln: l, k: K::Na(self.sasu(&n, false)) };
+                let n = self.name()?;
+                let mut f = ExprNode { ln: l, k: K::Name(self.refer(&n, false)) };
                 while self.eat(".") {
-                    f = Shiki { ln: l, k: K::Ten(f.into(), self.na()?.into(), false) }
+                    f = ExprNode { ln: l, k: K::Member(f.into(), self.name()?.into(), false) }
                 }
-                K::New(f.into(), if self.eat("(") { self.narabi(")")? } else { vec![] })
+                K::New(f.into(), if self.eat("(") { self.args_list(")")? } else { vec![] })
             }
-            T::Na(n) if n == "Math" && self.is(".") => {
-                let T::Na(m) = self.t[self.i + 1].0.clone() else { return self.e("expected a name after Math.") };
+            T::Name(n) if n == "Math" && self.is(".") => {
+                let T::Name(m) = self.t[self.i + 1].0.clone() else { return self.e("expected a name after Math.") };
                 use std::f64::consts::*;
                 let c = match m.as_str() {
                     "PI" => Some(PI),
@@ -1051,137 +1054,137 @@ impl P {
                 if let Some(c) = c {
                     self.i += 2;
                     K::Num(c)
-                } else if self.t[self.i + 2].0 == T::Ki("(")
-                    && let Some(f) = suu(&m)
+                } else if self.t[self.i + 2].0 == T::Punct("(")
+                    && let Some(f) = number_of(&m)
                 {
                     self.i += 3;
-                    K::Math(f, self.narabi(")")?)
+                    K::Math(f, self.args_list(")")?)
                 } else {
-                    K::Na(self.sasu(&n, false))
+                    K::Name(self.refer(&n, false))
                 }
             }
-            T::Na(n) => match n.as_str() {
-                "true" => K::Tei(J::Bool(true)),
-                "false" => K::Tei(J::Bool(false)),
-                "null" => K::Tei(J::Null),
-                "undefined" => K::Tei(J::Nai),
+            T::Name(n) => match n.as_str() {
+                "true" => K::Constant(J::Bool(true)),
+                "false" => K::Constant(J::Bool(false)),
+                "null" => K::Constant(J::Null),
+                "undefined" => K::Constant(J::Undef),
                 "this" | "super" | "yield" => {
                     self.i -= 1;
                     return self.e(&format!("{n} is not supported"));
                 }
-                _ => K::Na(self.sasu(&n, false)),
+                _ => K::Name(self.refer(&n, false)),
             },
-            T::Ki("(") => {
-                let s = self.retsu()?;
-                self.iru(")")?;
+            T::Punct("(") => {
+                let s = self.sequence()?;
+                self.expect(")")?;
                 s.k
             }
-            T::Ki("[") => {
+            T::Punct("[") => {
                 let mut v = vec![];
                 while !self.eat("]") {
                     if self.is(",") {
                         self.i += 1;
-                        v.push((false, Shiki { ln, k: K::Tei(J::Nai) }));
+                        v.push((false, ExprNode { ln, k: K::Constant(J::Undef) }));
                         continue;
                     }
                     let s = self.eat("...");
-                    v.push((s, self.shiki()?));
+                    v.push((s, self.expr_of()?));
                     if !self.is("]") {
-                        self.iru(",")?
+                        self.expect(",")?
                     }
                 }
                 K::List(v)
             }
-            T::Ki("{") => {
+            T::Punct("{") => {
                 let mut v = vec![];
                 while !self.eat("}") {
                     let l = self.ln();
                     if self.eat("...") {
-                        v.push((None, self.shiki()?))
+                        v.push((None, self.expr_of()?))
                     } else {
-                        if self.na_is("async") && matches!(self.t[self.i + 1].0, T::Na(_)) {
+                        if self.is_name("async") && matches!(self.t[self.i + 1].0, T::Name(_)) {
                             self.i += 1
                         }
-                        let (n, onaji) = match self.t[self.i].0.clone() {
-                            T::Na(n) => {
+                        let (n, same_as) = match self.t[self.i].0.clone() {
+                            T::Name(n) => {
                                 self.i += 1;
-                                (Shiki { ln: l, k: K::Str(n.as_str().into()) }, Some(n))
+                                (ExprNode { ln: l, k: K::Str(n.as_str().into()) }, Some(n))
                             }
                             T::Str(n, _) => {
                                 self.i += 1;
-                                (Shiki { ln: l, k: K::Str(n.into()) }, None)
+                                (ExprNode { ln: l, k: K::Str(n.into()) }, None)
                             }
                             T::Num(n) => {
                                 self.i += 1;
-                                (Shiki { ln: l, k: K::Str(crate::ugoku::kazu_moji(n).into()) }, None)
+                                (ExprNode { ln: l, k: K::Str(crate::interp::num_text(n).into()) }, None)
                             }
-                            T::Ki("[") => {
+                            T::Punct("[") => {
                                 self.i += 1;
-                                let s = self.shiki()?;
-                                self.iru("]")?;
+                                let s = self.expr_of()?;
+                                self.expect("]")?;
                                 (s, None)
                             }
                             _ => return self.e("expected a property name"),
                         };
                         let x = if self.eat(":") {
-                            self.shiki()?
+                            self.expr_of()?
                         } else if self.is("(") {
-                            Shiki { ln: l, k: self.fun_kakko(false)? }
-                        } else if let Some(n) = onaji {
-                            Shiki { ln: l, k: K::Na(self.sasu(&n, false)) }
+                            ExprNode { ln: l, k: self.fn_paren(false)? }
+                        } else if let Some(n) = same_as {
+                            ExprNode { ln: l, k: K::Name(self.refer(&n, false)) }
                         } else {
                             return self.e("expected :");
                         };
                         v.push((Some(n), x))
                     }
                     if !self.is("}") {
-                        self.iru(",")?
+                        self.expect(",")?
                     }
                 }
                 K::Obj(v)
             }
             _ => {
                 self.i -= 1;
-                let q = self.ima_moji();
+                let q = self.token_text();
                 return self.e(&format!("unexpected {q}"));
             }
         };
-        let mut a = Shiki { ln, k };
+        let mut a = ExprNode { ln, k };
         loop {
             let ln = self.ln();
             if self.eat("(") {
-                a = Shiki { ln, k: K::Yobu(a.into(), self.narabi(")")?, false) }
+                a = ExprNode { ln, k: K::Call(a.into(), self.args_list(")")?, false) }
             } else if self.eat("?.") {
-                nazo = true;
-                a = Shiki {
+                optional = true;
+                a = ExprNode {
                     ln,
                     k: if self.eat("(") {
-                        K::Yobu(a.into(), self.narabi(")")?, true)
+                        K::Call(a.into(), self.args_list(")")?, true)
                     } else if self.eat("[") {
-                        let b = self.retsu()?;
-                        self.iru("]")?;
-                        K::Kagi(a.into(), b.into(), true)
+                        let b = self.sequence()?;
+                        self.expect("]")?;
+                        K::Key(a.into(), b.into(), true)
                     } else {
-                        K::Ten(a.into(), self.na()?.into(), true)
+                        K::Member(a.into(), self.name()?.into(), true)
                     },
                 }
             } else if self.eat(".") {
-                a = Shiki { ln, k: K::Ten(a.into(), self.na()?.into(), false) }
+                a = ExprNode { ln, k: K::Member(a.into(), self.name()?.into(), false) }
             } else if self.eat("[") {
-                let b = self.retsu()?;
-                self.iru("]")?;
-                a = Shiki { ln, k: K::Kagi(a.into(), b.into(), false) }
+                let b = self.sequence()?;
+                self.expect("]")?;
+                a = ExprNode { ln, k: K::Key(a.into(), b.into(), false) }
             } else {
                 break;
             }
         }
-        if nazo {
-            a = Shiki { ln, k: K::Kusari(a.into()) }
+        if optional {
+            a = ExprNode { ln, k: K::Chain(a.into()) }
         }
         if (self.is("++") || self.is("--")) && self.ln() == self.t[self.i - 1].1 {
             let d = if self.is("++") { 1.0 } else { -1.0 };
             self.i += 1;
-            a = Shiki { ln, k: K::Zou(d, false, a.into()) }
+            a = ExprNode { ln, k: K::IncDec(d, false, a.into()) }
         }
         Ok(a)
     }
@@ -1190,6 +1193,6 @@ impl P {
 pub fn i32w(x: f64) -> i32 {
     if x.is_finite() { x.trunc().rem_euclid(4294967296.0) as u32 as i32 } else { 0 }
 }
-pub fn bu(v: &V) -> R<Bu> {
-    v.num().filter(|x| x.is_finite()).map(Bu::kara).ok_or(format!("expected a number but got {}", v.moji()))
+pub fn frac(v: &V) -> R<Frac> {
+    v.num().filter(|x| x.is_finite()).map(Frac::from_val).ok_or(format!("expected a number but got {}", v.text()))
 }

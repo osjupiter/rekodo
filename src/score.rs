@@ -1,0 +1,112 @@
+//! 譜面のスクリプト → 音の一覧
+use crate::{
+    functions::{self, call_num},
+    js::{V, run_script},
+    params::*,
+    pattern::{Frac, note_num, take_failure},
+};
+/// 一覧 (頭の小節, 長さ, 値), 小節数, 1秒に何小節か
+pub type Song = (Vec<(f64, f64, Params)>, usize, f64);
+/// 音の名前 (soundAlias, aliasBank のつけた別名を本名に)
+fn name(b: Option<&str>, s: &str) -> String {
+    let mut s = b.map_or(s.into(), |b| format!("{b}_{s}")).to_lowercase();
+    for _ in 0..4 {
+        let Some(q) = functions::ALIASES.with_borrow(|v| {
+            v.iter().rev().find_map(|(k, m)| {
+                if k.ends_with('_') { s.strip_prefix(k.as_str()).map(|r| format!("{m}{r}")) } else { (s == *k).then(|| m.clone()) }
+            })
+        }) else {
+            break;
+        };
+        s = q
+    }
+    s
+}
+/// 曲の長さは --nagasa、const length、arrange の合計の順に見る。どれもなければ16小節
+pub fn script(src: &str, length: Option<f64>) -> Result<Song, String> {
+    crate::interp::reset();
+    let (v, e) = run_script(src)?;
+    let p = functions::close(v)?.ok_or("nothing to play. Put a pattern on the last line or after $:")?;
+    let to_num = match e.lookup("nagasa").or_else(|| e.lookup("bars")) {
+        Some(V::Num(x)) => Some(x),
+        Some(V::Pat(p)) => p.query(Frac(0, 1), Frac(1, 1)).first().and_then(|h| h.v.num()),
+        _ => None,
+    };
+    let finish_at = length.or(to_num).or(functions::LENGTH.get()).unwrap_or(16.0).ceil().max(1.0) as usize;
+    let cps = functions::CPS.get();
+    let gain_curve = functions::GAIN_CURVE.take();
+    let mut o = vec![];
+    for c in 0..finish_at {
+        crate::webaudio::NOW.set(c as f64 / cps);
+        let h = p.query(Frac(c as i128, 1), Frac(c as i128 + 1, 1));
+        if let Some(e) = take_failure() {
+            return Err(format!("bar {}: {e}", c + 1));
+        }
+        for h in h {
+            if !h.start_index() {
+                continue;
+            }
+            let w = h.whole.unwrap();
+            let V::Obj(b) = &h.v else {
+                return Err(format!("bar {:.2}: {} is not a sound (use note or s)", w.0.f() + 1.0, h.v.text()));
+            };
+            let mut v = collect_params(b);
+            for (k, x) in functions::DEFAULTS.with_borrow(collect_params) {
+                v.entry(k).or_insert(x);
+            }
+            if let Some(ParamVal::Str(x)) = v.get("note").cloned() {
+                let q = crate::js::parse_num(&x).or_else(|| note_num(&x)).ok_or(format!("cannot read the note name {x}"))?;
+                v.insert("note".into(), ParamVal::Num(q));
+            }
+            let bank = v.remove("bank").map(|b| b.str());
+            let origin = s(&v, "s").ok_or_else(|| format!("bar {:.2}: this note has no s", w.0.f() + 1.0));
+            let origin = match origin {
+                Ok(m) => m,
+                Err(_) => "triangle".into(),
+            };
+            v.insert("s".into(), ParamVal::Str(name(bank.as_deref(), &origin)));
+            if n(&v, "gain").is_some_and(|g| g.abs() < 1e-4) && !v.contains_key("duckorbit") {
+                continue;
+            } // 鳴らなくても、ほかを引っこませる役はある
+            let span_len = n(&v, "duration").unwrap_or((w.1 - w.0).f()) * n(&v, "clip").unwrap_or(1.0);
+            v.remove("duration");
+            if let Some(f) = &gain_curve {
+                for (k, d) in [
+                    ("gain", 0.8),
+                    ("postgain", 1.0),
+                    ("velocity", 1.0),
+                    ("shapevol", 1.0),
+                    ("distortvol", 1.0),
+                    ("tremolodepth", 1.0),
+                    ("busgain", 1.0),
+                    ("delay", 0.0),
+                ] {
+                    let y = call_num(f, n(&v, k).unwrap_or(d))?;
+                    v.insert(k.into(), ParamVal::Num(y));
+                }
+                if let Some(d) = n(&v, "dry") {
+                    let y = call_num(f, d)?;
+                    v.insert("dry".into(), ParamVal::Num(y));
+                }
+                if let Some(ParamVal::List(x)) = v.get_mut("FX") {
+                    for x in x {
+                        if let ParamVal::Obj(x) = x {
+                            for (k, d) in [("gain", 0.8), ("velocity", 1.0), ("shapevol", 1.0), ("distortvol", 1.0), ("tremolodepth", 1.0)]
+                            {
+                                let y = ParamVal::Num(call_num(f, x.iter().find(|x| x.0 == k).and_then(|x| x.1.num()).unwrap_or(d))?);
+                                x.retain(|x| x.0 != k);
+                                x.push((k.into(), y))
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(e) = crate::modulate::cannot_modulate(&v) {
+                return Err(format!("bar {:.2}: {e}", w.0.f() + 1.0));
+            }
+            o.push((w.0.f(), span_len, v));
+        }
+    }
+    o.sort_by(|a, b| a.0.total_cmp(&b.0));
+    Ok((o, finish_at, cps))
+}

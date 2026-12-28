@@ -1,0 +1,48 @@
+:root { color-scheme: light dark;
+  --ground: light-dark(#f0b429, #121214); --ink: light-dark(#1b1408, #f3f3f4); --paper: light-dark(#fffaf0, #1a1a1d); --line: light-dark(#1b140833, #ffffff29);
+  --accent: light-dark(#1b1408, #f0b429); --on-accent: light-dark(#f0b429, #121214); --red: light-dark(#c8321c, #ff6a4d); --on-red: light-dark(#fff, #121214); --knob: light-dark(#c8321c, #f0b429);
+  --comment: light-dark(#6f6350, #a0a0aa); --string: light-dark(#a02a12, #f0b429); --number: light-dark(#1d5f86, #8fbcff); --word: light-dark(#7a3f8f, #ff8f78); --rim: light-dark(transparent, #f0b429);
+  --code: 'M PLUS 1 Code', ui-monospace, monospace }
+:root[data-theme=light] { color-scheme: light } :root[data-theme=dark] { color-scheme: dark }
+* { box-sizing: border-box; min-width: 0 }
+[hidden] { display: none !important }
+:focus-visible { outline: 3px solid var(--red); outline-offset: 2px }
+body { margin: 0; min-height: 100dvh; display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) minmax(0, 1fr); background: var(--ground); color: var(--ink); font: 500 16px/1.55 'Zen Kaku Gothic New', system-ui, sans-serif; overflow-x: clip }
+header { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; padding: 14px 20px }
+h1 { margin: 0 auto 0 0; line-height: 0 } h1 img { height: 40px; width: auto }
+button, select { font: inherit; font-weight: 700; min-height: 44px; padding: 0 18px; border: 0; border-radius: 4px; background: var(--accent); color: var(--on-accent); cursor: pointer }
+button:disabled { opacity: .45; cursor: default }
+select { max-width: 100%; background: transparent; color: var(--ink); box-shadow: inset 0 0 0 2px var(--accent) } select option { background: var(--paper); color: var(--ink) }
+#play { min-width: 96px; background: var(--red); color: var(--on-red) }
+.menu { position: relative } #export::after { content: '▾'; margin-left: 8px }
+#formats { position: absolute; z-index: 2; right: 0; top: calc(100% + 6px); width: max-content; max-width: calc(100vw - 32px); padding: 6px; border-radius: 6px; background: var(--paper); box-shadow: 0 0 0 1px var(--line), 0 8px 24px #0005 }
+#formats button { display: block; width: 100%; padding: 8px 14px; background: none; color: var(--ink); text-align: start; line-height: 1.35 } #formats button:hover { background: var(--line) } #formats small { display: block; font-weight: 500; font-size: 14px }
+
+.score { display: grid; grid-template-rows: minmax(0, 1fr) auto auto auto; background: var(--paper) }
+.editor { position: relative; min-height: 300px; overflow: hidden }
+.editor pre, .editor textarea { position: absolute; margin: 0; border: 0; padding: 18px 20px; font: 400 16px/1.6 var(--code); font-variant-ligatures: none; letter-spacing: 0; tab-size: 2; white-space: pre }
+.editor pre { top: 0; left: 0; min-width: 100%; color: var(--ink); pointer-events: none; will-change: transform }
+.editor textarea { inset: 0; width: 100%; height: 100%; resize: none; overflow: auto; background: none; color: transparent; caret-color: var(--ink) } .editor textarea:focus-visible { outline-offset: -3px }
+.editor textarea::selection { background: light-dark(#f0b42966, #f0b42940); color: transparent }
+.editor.dropping::after { content: 'Drop audio to add it to the score'; position: absolute; inset: 8px; display: grid; place-items: center; border: 3px dashed var(--red); border-radius: 6px; background: var(--paper); font-weight: 700 }
+pre :is(em, b, q, strong, u, i) { font: inherit; text-decoration: none } pre q::before, pre q::after { content: none }
+pre em { color: var(--comment) } pre q { color: var(--string) } pre strong { color: var(--word) } pre u { color: var(--number) } pre i { color: color-mix(in srgb, var(--string) 72%, var(--paper)) }
+pre b { color: var(--ink); background: var(--line); border-radius: 4px }
+.add { display: flex; gap: 12px; align-items: center; padding: 6px 20px; border-top: 1px solid var(--line); font-size: 15px } .add button { min-height: 36px; padding: 0 12px; background: none; color: var(--ink); box-shadow: inset 0 0 0 1px var(--line) }
+#controls { display: grid; gap: 2px 16px; padding: 10px 20px; border-top: 1px solid var(--line); max-height: 36vh; overflow-y: auto } #controls:empty { display: none }
+#controls label { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr) 4.2em; gap: 12px; align-items: center; min-height: 36px; font-size: 15px; line-height: 1.3 } #controls output { font: 400 15px var(--code); text-align: end }
+input[type=range] { width: 100%; height: 32px; margin: 0; accent-color: var(--knob) }
+#message { margin: 0; padding: 12px 20px; border-top: 1px solid var(--line); min-height: 49px; overflow-wrap: anywhere } #message.error { color: var(--red); font-weight: 700 }
+
+.player { display: grid; place-items: center; align-content: center; gap: 12px; padding: 10px 20px 24px }
+canvas { width: min(100%, calc(100dvh - 330px), 760px); min-width: min(100%, 280px); aspect-ratio: 1; border-radius: 50%; touch-action: manipulation; cursor: pointer }
+#busy { min-height: 24px; width: min(100%, 560px); text-align: center; font-weight: 700; font-variant-numeric: tabular-nums; opacity: 0; transition: opacity .2s } #busy.on { opacity: 1 }
+#where { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 4px 12px; align-items: center; width: min(100%, 560px); font: 400 15px/1.3 var(--code); font-variant-numeric: tabular-nums } #now { min-width: 13.5em }
+#seek { -webkit-appearance: none; appearance: none; display: block; height: 44px; background: none; cursor: grab; touch-action: none } #seek:active { cursor: grabbing } #seek:disabled { cursor: default; opacity: .45 }
+#seek::-webkit-slider-runnable-track { height: 8px; border-radius: 4px; background: var(--ready, var(--line)) } #seek::-moz-range-track { height: 8px; border-radius: 4px; background: var(--ready, var(--line)) }
+#seek::-webkit-slider-thumb { -webkit-appearance: none; width: 20px; height: 20px; margin-top: -6px; border: 0; border-radius: 50%; background: var(--red) } #seek::-moz-range-thumb { width: 20px; height: 20px; border: 0; border-radius: 50%; background: var(--red) }
+#tip { position: fixed; z-index: 1; transform: translate(-50%, -100%); padding: 4px 10px; border-radius: 4px; background: var(--ink); color: var(--ground); font: 400 14px/1.4 var(--code); white-space: nowrap; pointer-events: none }
+#names { display: flex; flex-wrap: wrap; gap: 4px 14px; justify-content: center; margin: 0; padding: 0; list-style: none; font-size: 14px } #names i { display: inline-block; width: 12px; height: 12px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; box-shadow: 0 0 0 2px #17120a }
+#source { margin: 0; font-size: 14px } #source a { color: inherit; text-underline-offset: 3px }
+@media (max-width: 760px) { body { grid-template: auto auto auto / minmax(0, 1fr) } h1 { flex-basis: 100% } h1 img { height: 32px } .player { order: 1 } .score { order: 2 } .editor { min-height: 60dvh } canvas { width: min(100%, 52dvh) } #where { grid-template-columns: 1fr auto } #where > div { grid-row: 2; grid-column: 1 / -1 } #formats { right: auto; left: 0 } }
+@media (prefers-reduced-motion: reduce) { #busy { transition: none } }

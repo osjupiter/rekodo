@@ -21,11 +21,11 @@ What rekodo changed, in December 2026: the parts below were rewritten in Rust fo
 
 | rekodo | Strudel source |
 | --- | --- |
-| `src/pat.rs`, `src/shingou.rs`, `src/kansuu.rs`, `src/tsumami.rs` | `packages/core` |
+| `src/pattern.rs`, `src/signal.rs`, `src/functions.rs`, `src/controls.rs` | `packages/core` |
 | `src/mini.rs` | `packages/mini` |
-| `src/onkai.rs`, `src/onkai.txt` | `packages/tonal` |
-| `src/koe.rs`, `src/moto.rs`, `src/oto.rs`, `src/ugoki.rs`, `src/narabe.rs` | `packages/superdough` |
-| `gm.mjs`, `asobiba/gm.mjs` | `packages/soundfonts/gm.mjs`, copied, with a comment added at the top |
+| `src/scales.rs`, `src/scales.txt` | `packages/tonal` |
+| `src/voice.rs`, `src/source.rs`, `src/dsp.rs`, `src/modulate.rs`, `src/mixer.rs` | `packages/superdough` |
+| `gm.mjs`, `playground/gm.mjs` | `packages/soundfonts/gm.mjs`, copied, with a comment added at the top |
 
 ## Work that Strudel builds on
 
@@ -63,4 +63,4 @@ SOFTWARE.
 
 ## browser_wasi_shim
 
-`asobiba/wasi/` is [browser_wasi_shim](https://github.com/bjorn3/browser_wasi_shim), used under the MIT license in [asobiba/wasi/LICENSE-MIT](asobiba/wasi/LICENSE-MIT).
+`playground/wasi/` is [browser_wasi_shim](https://github.com/bjorn3/browser_wasi_shim), used under the MIT license in [playground/wasi/LICENSE-MIT](playground/wasi/LICENSE-MIT).

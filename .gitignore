@@ -1,6 +1,7 @@
 /target
 /cache
 /sozai
+/sounds
 node_modules
 __pycache__
 /*.wav

@@ -1,0 +1,789 @@
+// Based on Strudel, rewritten in Rust by the rekodo project in December 2026. AGPL-3.0-or-later, see NOTICE.md
+// Copyright (C) 2022 Strudel contributors - see <https://codeberg.org/uzu/strudel/src/branch/main/packages/superdough/superdough.mjs>
+// Copyright (C) 2025 Strudel contributors - see <https://codeberg.org/uzu/strudel/src/branch/main/packages/superdough/superdoughoutput.mjs>
+//! 音の一覧(1行1音)をそのまま鳴らす。Strudelの答えと比べる用
+use crate::{
+    dsp::*,
+    modulate::{BLOCK_PHASE, CLOCK, reliance, reset_reliance},
+    par_map,
+    params::{ParamVal, Params, n, read_in, s, to_line as hash_key},
+    voice::*,
+};
+use std::io::{Read, Write};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicUsize, Ordering::Relaxed},
+    },
+};
+/// 頭の小節, 長さ, つまみ
+pub type Event = (f64, f64, Params);
+fn out_key(v: &Params) -> String {
+    s(v, "orbit").unwrap_or("1".into())
+}
+fn exists(v: &Params, k: &str) -> bool {
+    n(v, k).is_some_and(|x| x > 0.0)
+}
+fn has_echo(v: &Params) -> bool {
+    exists(v, "delay") && n(v, "delaytime").is_none_or(|x| x > 0.0) && n(v, "delayfeedback").is_none_or(|x| x > 0.0)
+}
+/// その音が中身を使う bus の番号 (s("bus:n") と bmod)
+fn bus_list(v: &Params) -> Vec<String> {
+    let mut o = vec![];
+    if s(v, "s").is_some_and(|s| s == "bus") {
+        o.push(s(v, "n").unwrap_or("0".into()))
+    }
+    let mut inspect = |x: Option<&ParamVal>| {
+        if let Some(ParamVal::Obj(l)) = x {
+            for (_, x) in l {
+                o.push(x.get("bus").map_or("0".into(), |b| b.str()))
+            }
+        }
+    };
+    inspect(v.get("bmod"));
+    if let Some(ParamVal::List(f)) = v.get("FX") {
+        for f in f {
+            inspect(f.get("bmod"))
+        }
+    }
+    o
+}
+const REVERB_KEYS: [(&str, f64); 6] =
+    [("roomsize", 2.0), ("roomfade", 0.1), ("roomlp", 15000.0), ("roomdim", 1000.0), ("irspeed", 1.0), ("irbegin", 0.0)];
+/// 出口(orbit)ひとつの、こだま・響き・djf・duck の移り変わり。時刻は秒
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct Flow {
+    echoes: Vec<(f64, f64, f64)>,
+    reverbs: Vec<(f64, Params)>,
+    djf: Vec<(f64, f64)>,
+    duck: Ducks,
+    ch: Option<Vec<i64>>,
+}
+impl Flow {
+    /// 曲ぜんぶの音を頭から見て、出口ごとに決める。設定は、次に変える音が来るまで続く
+    fn inspect(h: &[Event], cps: f64) -> BTreeMap<String, Flow> {
+        let mut o: BTreeMap<String, Flow> = BTreeMap::new();
+        for (t, _, v) in h {
+            let t = t / cps;
+            let q = o.entry(out_key(v)).or_insert_with(|| Flow {
+                ch: v.get("channels").map(|x| {
+                    if let ParamVal::List(l) = x {
+                        l.iter().map(|x| x.num().unwrap_or(1.0) as i64 - 1).collect()
+                    } else {
+                        vec![x.num().unwrap_or(1.0) as i64 - 1]
+                    }
+                }),
+                ..Default::default()
+            });
+            if has_echo(v) {
+                let (d, f) = (
+                    n(v, "delaytime").unwrap_or(n(v, "delaysync").unwrap_or(0.1875) / cps).min(1.0),
+                    n(v, "delayfeedback").unwrap_or(0.5).clamp(0.0, 0.98),
+                );
+                if q.echoes.last().is_none_or(|x| (x.1, x.2) != (d, f)) {
+                    q.echoes.push((t, d, f))
+                }
+            }
+            if exists(v, "room") {
+                let now_val = q.reverbs.last().map(|x| &x.1);
+                if now_val.is_none_or(|m| {
+                    REVERB_KEYS.iter().any(|(k, _)| n(v, k).is_some_and(|x| n(m, k) != Some(x))) || v.get("ir") != m.get("ir")
+                }) {
+                    let mut m = Params::new();
+                    for (k, d) in REVERB_KEYS {
+                        m.insert(k.into(), ParamVal::Num(n(v, k).unwrap_or(d)));
+                    }
+                    if let Some(x) = v.get("ir") {
+                        m.insert("ir".into(), x.clone());
+                    }
+                    q.reverbs.push((t, m))
+                }
+            }
+            if let Some(d) = n(v, "djf")
+                && q.djf.last().is_none_or(|x| x.1 != d)
+            {
+                q.djf.push((t, d))
+            }
+        }
+        for (k, e) in duck_plan(h, cps) {
+            if let Some(q) = o.get_mut(&k) {
+                q.duck = e
+            }
+        }
+        o
+    }
+    /// 途中で変わらないなら、設定を音に書きこめばほかの出口といっしょに差分がとれる
+    fn is_uniform(&self) -> bool {
+        self.echoes.len() < 2 && self.reverbs.len() < 2 && self.djf.is_empty() && self.duck.is_empty() && self.ch.is_none()
+    }
+    /// 出口の最後: djf, duck, 行き先
+    fn finalize(&self, q: &mut Stereo) {
+        if !self.djf.is_empty() {
+            for c in [&mut q.l, &mut q.r] {
+                let (mut a, mut b, mut j) = (0f64, 0f64, 0);
+                for k in (0..c.len()).step_by(128) {
+                    while j + 1 < self.djf.len() && self.djf[j + 1].0 * SR as f64 <= k as f64 {
+                        j += 1
+                    }
+                    let v = self.djf[j].1.clamp(0.0, 1.0);
+                    let (hi, w) = if v > 0.51 {
+                        (true, (v - 0.5) * 2.0)
+                    } else if v < 0.49 {
+                        (false, v * 2.0)
+                    } else {
+                        continue;
+                    };
+                    let f = (2.0 * ((w * 11.0).powi(4).clamp(0.0, SR as f64 / 2.0 - 1.0) * std::f64::consts::PI / SR as f64).sin())
+                        .clamp(0.0, 1.14);
+                    let g = 1.0 - 0.5f64.powf(1.8) * f;
+                    let e = (k + 128).min(c.len());
+                    for x in &mut c[k..e] {
+                        let y = *x as f64;
+                        a = g * a - f * b + f * y;
+                        b = g * b + f * a;
+                        *x = if hi { y - b } else { b } as f32
+                    }
+                }
+            }
+        }
+        if !self.duck.is_empty() {
+            let g = duck_curve(&self.duck, q.l.len());
+            for c in [&mut q.l, &mut q.r] {
+                for (a, g) in c.iter_mut().zip(&g) {
+                    *a *= g
+                }
+            }
+        }
+        if let Some(ch) = &self.ch {
+            let mut o = Stereo::new(q.l.len());
+            for (i, c) in ch.iter().enumerate() {
+                let origin = if i % 2 == 0 { &q.l } else { &q.r };
+                let target = if c.rem_euclid(2) == 0 { &mut o.l } else { &mut o.r };
+                for (a, b) in target.iter_mut().zip(origin) {
+                    *a += b
+                }
+            }
+            *q = o
+        }
+    }
+}
+type Rendered = Arc<(Stereo, [Option<Vec<f32>>; 2])>;
+type Slot = (i64, usize, usize); // 頭のずれ、区切りの何番目か、区切りで動く部品が始まる所
+/// 長さとつまみが同じ音は、1回だけ作って使い回す。時刻そのものに頼る音だけは、毎回作る
+struct Dupes(HashMap<String, Peers>);
+#[derive(Default)]
+struct Peers {
+    rest_of: AtomicUsize,
+    reliance: OnceLock<u8>,
+    sound: Mutex<HashMap<Slot, Arc<OnceLock<Option<Rendered>>>>>,
+}
+impl Dupes {
+    fn hash_key(d: f64, v: &Params) -> String {
+        hash_key(&(0.0, d, v.clone()))
+    }
+    fn new(h: &[Event]) -> Self {
+        let mut o = HashMap::<String, Peers>::new();
+        for (_, d, v) in h {
+            *o.entry(Self::hash_key(*d, v)).or_default().rest_of.get_mut() += 1
+        }
+        o.retain(|_, x| *x.rest_of.get_mut() > 1);
+        Dupes(o)
+    }
+    fn play_name(&self, sz: &Samples, b: f64, d: f64, v: &Params, cps: f64) -> Option<(usize, Rendered)> {
+        let i0 = start_index(v, b / cps);
+        let construct = || {
+            reset_reliance();
+            play_name(sz, v, b / cps, d / cps, b, cps).map(|(_, x, place)| Arc::new((x, place)))
+        };
+        let Some(q) = self.0.get(&Self::hash_key(d, v)) else { return construct().map(|x| (i0, x)) };
+        let mut first_err = None;
+        let reliance = *q.reliance.get_or_init(|| {
+            first_err = Some(construct());
+            reliance()
+        });
+        let o = if reliance & CLOCK != 0 {
+            first_err.unwrap_or_else(construct)
+        } else {
+            let (sub, inner, reset) = placement(v, b / cps);
+            let k = if reliance & BLOCK_PHASE != 0 { (sub, inner, reset) } else { (sub, 0, 0) };
+            let x = q.sound.lock().unwrap().entry(k).or_default().clone();
+            x.get_or_init(|| first_err.unwrap_or_else(construct)).clone()
+        };
+        if q.rest_of.fetch_sub(1, Relaxed) == 1 {
+            q.sound.lock().unwrap().clear()
+        }
+        o.map(|x| (i0, x))
+    }
+}
+pub fn render_all(sz: &Samples, h: &[Event], cps: f64, origin: usize, m: usize, flow: Option<&Flow>) -> Stereo {
+    let hash_key = |v: &Params| {
+        let mut k = out_key(v);
+        if flow.is_none() {
+            if has_echo(v) {
+                k += &format!("|{:?} {:?}", n(v, "delaytime"), n(v, "delayfeedback"))
+            }
+            if exists(v, "room") {
+                k += &format!("|{:?} {:?}", REVERB_KEYS.map(|x| n(v, x.0)), s(v, "ir"))
+            }
+        }
+        k
+    };
+    let mut ob: BTreeMap<String, BTreeMap<i64, Vec<&Event>>> = BTreeMap::new();
+    for x in h {
+        ob.entry(hash_key(&x.2)).or_default().entry(x.0.floor() as i64).or_default().push(x)
+    }
+    let todo: Vec<(usize, i64, &Vec<&Event>)> = ob.values().enumerate().flat_map(|(i, b)| b.iter().map(move |(k, v)| (i, *k, v))).collect();
+    let absent = Mutex::new(BTreeMap::<String, usize>::new());
+    let ks: Vec<(&String, &Params)> = ob
+        .iter()
+        .map(|(k, b)| {
+            (k, b.values().flatten().map(|x| &x.2).find(|v| exists(v, "room") || has_echo(v)).unwrap_or(&b.values().next().unwrap()[0].2))
+        })
+        .collect();
+    // 響きの設定と雑音の種が同じ出口は、まぜてから1回だけ響かせる (たたみ込みは足し算と順番を入れかえられる)
+    let mut rooms: BTreeMap<String, (Vec<(f64, Params)>, u32, Mutex<Stereo>)> = BTreeMap::new();
+    let find_index: Vec<String> = ks
+        .iter()
+        .map(|(k, v)| {
+            let dg = k.split('|').next().unwrap();
+            let seed_of = 7 + dg.len() as u32 * 131 + dg.as_bytes().first().copied().unwrap_or(49) as u32;
+            let e: Vec<(f64, Params)> = match flow {
+                Some(q) => q.reverbs.clone(),
+                None => vec![(
+                    0.0,
+                    v.iter()
+                        .filter(|x| x.0 == "ir" || REVERB_KEYS.iter().any(|h| h.0 == x.0))
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect(),
+                )],
+            };
+            let name = format!("{seed_of} {e:?}");
+            rooms.entry(name.clone()).or_insert((e, seed_of, Mutex::new(Stereo::new(0))));
+            name
+        })
+        .collect();
+    // 足すだけのものは、出口ごとに持たず1本にまとめる (曲の長さぶんの波は大きい)
+    let outer = Mutex::new(Stereo::new(0));
+    let echoes: Vec<Mutex<Stereo>> = ks.iter().map(|_| Mutex::new(Stereo::new(0))).collect();
+    let append_to = |o: &mut Stereo, a: usize, x: &Stereo, k: f32| {
+        let l = x.l.len().min(m.saturating_sub(a));
+        if o.l.len() < a + l {
+            o.l.resize(a + l, 0.0);
+            o.r.resize(a + l, 0.0)
+        }
+        for i in 0..l {
+            o.l[a + i] += x.l[i] * k;
+            o.r[a + i] += x.r[i] * k
+        }
+    };
+    let same_as = Dupes::new(h);
+    let single = |bar: &i64, xs: &[&Event]| {
+        let az = (((*bar as f64 / cps - 0.06) * SR as f64).max(0.0) as usize).max(origin);
+        let mut o = [0; 3].map(Stereo::new);
+        for (b, d, v) in xs.iter() {
+            if n(v, "_level").is_none_or(|x| x > 0.0) {
+                crate::host::add_progress(1)
+            }
+            let Some((i0, sound)) = same_as.play_name(sz, *b, *d, v, cps) else {
+                *absent.lock().unwrap().entry(s(v, "s").unwrap_or_default()).or_default() += 1;
+                continue;
+            };
+            let (x, place) = &*sound;
+            if i0 < az {
+                continue;
+            }
+            let a = i0 - az;
+            if a + az - origin >= m {
+                continue;
+            }
+            let dry = n(v, "dry").unwrap_or(1.0) as f32;
+            if dry != 0.0 {
+                append_to(&mut o[0], a, x, dry)
+            }
+            for (j, (k, exists, y)) in [("delay", has_echo(v), &place[0]), ("room", exists(v, "room"), &place[1])].into_iter().enumerate() {
+                if !exists {
+                    continue;
+                }
+                let w = n(v, k).unwrap() as f32;
+                if let Some(y) = y {
+                    let mut x = Stereo { l: x.l.clone(), r: x.r.clone() };
+                    for c in [&mut x.l, &mut x.r] {
+                        for (x, y) in c.iter_mut().zip(y) {
+                            *x *= w + y
+                        }
+                    }
+                    append_to(&mut o[j + 1], a, &x, 1.0)
+                } else {
+                    append_to(&mut o[j + 1], a, x, w)
+                }
+            }
+        }
+        (az - origin, o)
+    };
+    par_map(&todo, |_, (oi, bar, xs)| {
+        let (a, o) = single(bar, xs);
+        for (g, o) in [&outer, &echoes[*oi], &rooms[&find_index[*oi]].2].into_iter().zip(&o) {
+            if !o.l.is_empty() {
+                let mut g = g.lock().unwrap();
+                if g.l.capacity() == 0 {
+                    // 少しずつ伸ばすと、伸ばすたびに倍の場所がいる。使う長さは分かっているので、先に取る
+                    g.l.reserve_exact(m);
+                    g.r.reserve_exact(m)
+                }
+                append_to(&mut g, a, o, 1.0)
+            }
+        }
+    });
+    let reset = origin as f64 / SR as f64;
+    // 設定が変わらない区間ごとに
+    let rooms: Vec<(Vec<(f64, Params)>, u32, Stereo)> =
+        rooms.into_values().map(|(e, t, g)| (e, t, g.into_inner().unwrap())).filter(|x| !x.2.l.is_empty()).collect();
+    let echoes: Vec<Stereo> = echoes.into_iter().map(|g| g.into_inner().unwrap()).collect();
+    let mut todo: Vec<(&Stereo, usize, usize, usize, &Params, u32)> = vec![];
+    for (e, seed_of, g) in &rooms {
+        for (j, (t, v)) in e.iter().enumerate() {
+            let a = if j == 0 { 0 } else { ((t - reset).max(0.0) * SR as f64) as usize };
+            let b = e.get(j + 1).map_or(m, |x| ((x.0 - reset).max(0.0) * SR as f64) as usize).min(m);
+            if a < b {
+                todo.extend([0, 1].map(|c| (g, c, a, b, v, *seed_of)))
+            }
+        }
+    }
+    let ir_cache = Mutex::new(HashMap::<String, Arc<OnceLock<[Vec<f32>; 2]>>>::new());
+    // できた端から外へ足す。ためておくと、そのぶん場所がいる
+    let add_outer = |c: usize, a: usize, y: &[f32]| {
+        let mut o = outer.lock().unwrap();
+        let o = if c == 0 { &mut o.l } else { &mut o.r };
+        if o.len() < m {
+            o.resize(m, 0.0)
+        }
+        for (x, y) in o[a..].iter_mut().zip(y) {
+            *x += y
+        }
+    };
+    par_map(&todo, |_, (g, c, a, b, v, seed_of)| {
+        let x = if *c == 0 { &g.l } else { &g.r };
+        let x = &x[(*a).min(x.len())..(*b).min(x.len())];
+        if x.iter().all(|x| *x == 0.0) {
+            return;
+        }
+        let ir = ir_cache.lock().unwrap().entry(format!("{v:?}{seed_of}")).or_default().clone();
+        let ir = &ir.get_or_init(|| reverb_ir(sz, v, *seed_of))[*c];
+        let mut o = zero((x.len() + ir.len()).min(b - a));
+        convolve(x, ir, &mut o);
+        add_outer(*c, *a, &o)
+    });
+    drop(todo);
+    drop(rooms);
+    let echo_buses: Vec<usize> = (0..ks.len()).filter(|i| !echoes[*i].l.is_empty()).collect();
+    par_map(&echo_buses, |_, i| {
+        let (v, g) = (ks[*i].1, &echoes[*i]);
+        let e: Vec<(f64, f64, f64)> = match flow {
+            Some(q) => q.echoes.clone(),
+            None => vec![(0.0, n(v, "delaytime").unwrap_or(0.375), n(v, "delayfeedback").unwrap_or(0.5))],
+        };
+        let bi = e.iter().map(|x| x.1.max(0.003) * (1.0 + 1e-5f64.ln() / x.2.max(1e-3).ln())).fold(0.0, f64::max);
+        let l = (g.l.len() + (bi * SR as f64) as usize + SR / 10).min(m);
+        for (c, x) in [&g.l, &g.r].into_iter().enumerate() {
+            let (mut u, mut o, mut j) = (vec![0f32; l + 1], vec![0f32; l], 0);
+            for i in 0..l {
+                while j + 1 < e.len() && (e[j + 1].0 - reset) * SR as f64 <= i as f64 {
+                    j += 1
+                }
+                let p = i as f64 - (e[j].1 * SR as f64).max(128.0);
+                if p >= 0.0 {
+                    let q = p as usize;
+                    let f = (p - q as f64) as f32;
+                    o[i] = u[q] + (u[q + 1] - u[q]) * f
+                }
+                u[i] = x.get(i).unwrap_or(&0.0) + e[j].2 as f32 * o[i]
+            }
+            add_outer(c, 0, &o)
+        }
+    });
+    let mut out = outer.into_inner().unwrap();
+    out.l.resize(m, 0.0);
+    out.r.resize(m, 0.0);
+    let q = absent.into_inner().unwrap();
+    if !q.is_empty() {
+        eprintln!("sounds that could not be played: {q:?}")
+    }
+    out
+}
+fn expect(d: &[Event]) -> std::collections::BTreeSet<String> {
+    let mut o = std::collections::BTreeSet::new();
+    for (_, _, v) in d {
+        o.insert(s(v, "_sound").or(s(v, "s")).unwrap_or_default());
+        o.extend(s(v, "ir"));
+        if let Some(ParamVal::List(f)) = v.get("FX") {
+            o.extend(f.iter().filter_map(|f| f.get("ir").map(|x| x.str())))
+        }
+    }
+    o
+}
+/// 先に作る小節の範囲。いま鳴っている所の少し先を、残りより先に新しくする。曲の終わりをこえたら頭に戻る
+#[derive(Clone, Copy)]
+pub struct Dest {
+    pub start_index: f64,
+    pub length: f64,
+    pub program: f64,
+}
+/// あと回しにした音の数
+pub static REMAINING: AtomicUsize = AtomicUsize::new(0);
+/// これより少ない直しなら、分けずに一度に作る
+const FEW: usize = 24;
+/// 1音を作る重さの見当。重ねる波の数と、手間のかかる効果の数で決める
+fn cost(d: f64, v: &Params) -> f64 {
+    let stack_all = n(v, "unison").unwrap_or(if s(v, "s").as_deref() == Some("supersaw") { 5.0 } else { 1.0 });
+    let has_fx = ["phaserrate", "stretch", "vowel", "distort", "cutoff", "hcutoff"].iter().filter(|k| v.contains_key(**k)).count();
+    let fx = if let Some(ParamVal::List(f)) = v.get("FX") { f.len() * 2 } else { 0 };
+    (d + n(v, "release").unwrap_or(0.0)) * (stack_all + (has_fx + fx) as f64)
+}
+/// これより重い楽器は、波形を1本べつに取っておく。直すときに、消える音を作り直して引かなくてすむ
+const HEAVY: f64 = 300.0;
+/// 差分だけ鳴らす。前に作った曲(出口の手前まで)と、そのときの音の一覧を取っておいて、消えた音は引き、増えた音は足す
+/// 波形の読み書き。丸ごとの写しを作らず、少しずつ流す
+fn load_mix(path: &str, m: usize) -> Option<Stereo> {
+    let mut f = std::fs::File::open(path).ok()?;
+    if f.metadata().ok()?.len() != m as u64 * 8 {
+        return None;
+    }
+    let (mut o, mut b) = (Stereo::new(m), vec![0u8; 1 << 18]);
+    for c in [&mut o.l, &mut o.r] {
+        for c in c.chunks_mut(b.len() / 4) {
+            let b = &mut b[..c.len() * 4];
+            f.read_exact(b).ok()?;
+            for (y, x) in c.iter_mut().zip(b.as_chunks::<4>().0) {
+                *y = f32::from_le_bytes(*x)
+            }
+        }
+    }
+    Some(o)
+}
+fn save_mix(path: &str, o: &Stereo) -> std::io::Result<()> {
+    let mut f = std::fs::File::create(path)?;
+    // 先に長さを決めておく。書くたびに伸びると、ブラウザの中のファイルは毎回丸ごと写し直しになる
+    f.set_len(o.l.len() as u64 * 8)?;
+    let mut b = Vec::with_capacity(1 << 18);
+    for c in [&o.l, &o.r] {
+        for c in c.chunks(1 << 16) {
+            b.clear();
+            b.extend(c.iter().flat_map(|x| x.to_le_bytes()));
+            f.write_all(&b)?
+        }
+    }
+    Ok(())
+}
+pub fn update_mix(
+    sound_dir: &str,
+    h: &[Event],
+    cps: f64,
+    secs: f64,
+    dir: &str,
+    flow: Option<&Flow>,
+    target: Option<Dest>,
+) -> (Stereo, usize) {
+    let m = (secs * SR as f64) as usize;
+    std::fs::create_dir_all(dir).unwrap();
+    let (fo, fh) = (format!("{dir}/mix.f32"), format!("{dir}/mix.haps"));
+    let postfix: Vec<String> = h.iter().map(hash_key).collect();
+    let order = format!(
+        "{:?} {m} {:?} {cps} {:?}",
+        std::fs::metadata(format!("{sound_dir}/index.txt")).and_then(|x| x.modified()).ok(),
+        std::env::current_exe().and_then(std::fs::metadata).and_then(|x| x.modified()).ok(),
+        flow.map(|q| (&q.echoes, &q.reverbs))
+    );
+    let stretch = |o: &mut Stereo| {
+        o.l.resize(m, 0.0);
+        o.r.resize(m, 0.0)
+    };
+    let before = std::fs::read_to_string(&fh).unwrap_or_default();
+    let mut ml = before.lines();
+    let same_as = ml.next() == Some(order.as_str());
+    let mut to_num = BTreeMap::<&str, i32>::new();
+    let mut o = Stereo::new(0);
+    if same_as && let Some(x) = load_mix(&fo, m) {
+        o = x;
+        for l in ml {
+            *to_num.entry(l).or_default() -= 1
+        }
+    }
+    let mut before: Vec<&str> = if to_num.is_empty() { vec![] } else { before.lines().skip(1).collect() };
+    for l in &postfix {
+        *to_num.entry(l).or_default() += 1
+    }
+    // 引く音と足す音を合わせて曲ぜんぶより多いなら、前の波形は捨てて、新しい音だけで作り直すほうが早い
+    if !before.is_empty() && to_num.values().filter(|c| **c != 0).count() >= postfix.len() {
+        before.clear();
+        to_num.clear();
+        o = Stereo::new(0);
+        for l in &postfix {
+            *to_num.entry(l).or_default() += 1
+        }
+    }
+    // 範囲の外の直しはあと回しにして、前の音のまま残す
+    let many = to_num.values().filter(|c| **c != 0).count() > FEW;
+    let outer = |l: &str| {
+        let t: f64 = l.split('\t').next().and_then(|t| t.parse().ok()).unwrap_or(0.0);
+        many && target.is_some_and(|s| (t - s.start_index).rem_euclid(s.program) >= s.length)
+    };
+    let rest_of = to_num.iter().filter(|(l, c)| **c != 0 && outer(l)).count();
+    REMAINING.fetch_add(rest_of, Relaxed);
+    let to_render: i32 = to_num.values().filter(|c| **c > 0).sum();
+    crate::host::add_progress(postfix.len().saturating_sub(to_render as usize));
+    let now_val: Vec<&str> = if rest_of == 0 {
+        postfix.iter().map(|x| x.as_str()).collect()
+    } else {
+        before.into_iter().filter(|l| outer(l)).chain(postfix.iter().map(|x| x.as_str()).filter(|l| !outer(l))).collect()
+    };
+    let mut d = vec![];
+    for (l, c) in to_num {
+        if c != 0 && !outer(l) {
+            let Some(mut x) = read_in(l) else { continue };
+            x.2.insert("_level".into(), ParamVal::Num(n(&x.2, "_level").unwrap_or(1.0) * c as f64));
+            d.push(x)
+        }
+    }
+    if d.is_empty() {
+        stretch(&mut o);
+        return (o, 0);
+    }
+    d.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let sz = Samples::read_in(sound_dir, &expect(&d));
+    let a = ((d[0].0 / cps - 0.1) * SR as f64).max(0.0) as usize;
+    if a >= m {
+        stretch(&mut o);
+        return (o, 0);
+    }
+    let q = render_all(&sz, &d, cps, a, m - a, flow);
+    drop(sz);
+    for (o, q) in [(&mut o.l, q.l), (&mut o.r, q.r)] {
+        if o.is_empty() && a == 0 {
+            *o = q
+        } else {
+            o.resize(m, 0.0);
+            for (o, q) in o[a..].iter_mut().zip(&q) {
+                *o += q
+            }
+        }
+    }
+    save_mix(&fo, &o).unwrap();
+    std::fs::write(&fh, order + "\n" + &now_val.join("\n") + "\n").unwrap();
+    (o, d.len())
+}
+/// cut / scut: 同じ番号の録音が次に鳴ったら、前の音を止める。止まる時刻(秒)を音に書いておく
+fn tokenize(h: &mut [Event], cps: f64) {
+    let (mut cut, mut scut) = (BTreeMap::<String, usize>::new(), BTreeMap::<String, (f64, Vec<usize>)>::new());
+    for i in 0..h.len() {
+        let v = &h[i].2;
+        if !(v.contains_key("cut") || v.contains_key("scut"))
+            || crate::source::WAVEFORMS.contains(&s(v, "s").unwrap_or_default().as_str())
+            || s(v, "s").is_some_and(|s| s.starts_with("gm_"))
+            || v.contains_key("_wt")
+            || n(v, "speed") == Some(0.0)
+        {
+            continue;
+        }
+        let t0 = h[i].0 / cps;
+        let t = t0 + n(v, "nudge").unwrap_or(0.0);
+        let mut stops = vec![];
+        let (c, sc) = (s(v, "cut"), s(v, "scut"));
+        if let Some(c) = c {
+            stops.extend(cut.insert(c, i))
+        }
+        if let Some(c) = sc {
+            let g = scut.entry(c).or_insert((t0, vec![]));
+            if g.0 != t0 {
+                stops.append(&mut g.1);
+                g.0 = t0
+            }
+            g.1.push(i)
+        }
+        for j in stops {
+            let k = t - h[j].0 / cps;
+            let k = n(&h[j].2, "_cut_at").map_or(k, |x| x.min(k));
+            h[j].2.insert("_cut_at".into(), ParamVal::Num(k));
+        }
+    }
+}
+/// 曲ぜんぶ。bus(n) に送った音を先にまとめて、s("bus:n") がそれを楽器のように鳴らす。返り値は曲と、作り直した音の数
+pub fn render_song(sound_dir: &str, h: &[Event], cps: f64, secs: f64, dir: &str, within: Option<Dest>) -> Result<(Stereo, usize), String> {
+    let mut h = h.to_vec();
+    tokenize(&mut h, cps);
+    let flow = Flow::inspect(&h, cps);
+    // 行き先ごとに分ける。"" は外、ほかは bus の番号
+    let mut target: BTreeMap<String, Vec<Event>> = BTreeMap::from([(String::new(), vec![])]);
+    for (a, d, v) in &h {
+        let mut v = v.clone();
+        for k in ["duckorbit", "duckdepth", "duckonset", "duckattack", "djf", "channels", "cut", "scut", "delaysync"] {
+            v.remove(k);
+        }
+        if n(&v, "gain").is_some_and(|g| g.abs() < 1e-4) {
+            continue;
+        }
+        let (bus, bg) = (v.remove("bus"), n(&v, "busgain").unwrap_or(1.0));
+        v.remove("busgain");
+        let sends = [has_echo(&v), exists(&v, "room")];
+        let q = &flow[&out_key(&v)];
+        if !sends[0] {
+            for k in ["delay", "delaytime", "delayfeedback"] {
+                v.remove(k);
+            }
+        }
+        if !sends[1] {
+            for k in ["room", "ir"].into_iter().chain(REVERB_KEYS.map(|x| x.0)) {
+                v.remove(k);
+            }
+        }
+        if let Some(b) = bus {
+            let mut dup = v.clone();
+            for k in ["room", "ir", "delay", "delaytime", "delayfeedback", "orbit", "dry"].into_iter().chain(REVERB_KEYS.map(|x| x.0)) {
+                dup.remove(k);
+            }
+            dup.insert("_level".into(), ParamVal::Num(bg));
+            target.entry(b.str()).or_default().push((*a, *d, dup))
+        }
+        if n(&v, "dry") == Some(0.0) && sends == [false; 2] {
+            continue;
+        }
+        if sends[0]
+            && let Some(x) = q.echoes.first()
+        {
+            v.insert("delaytime".into(), ParamVal::Num(x.1));
+            v.insert("delayfeedback".into(), ParamVal::Num(x.2));
+        }
+        if sends[1]
+            && let Some(x) = q.reverbs.first()
+        {
+            v.remove("ir");
+            v.extend(x.1.clone())
+        }
+        target.get_mut("").unwrap().push((*a, *d, v))
+    }
+    let m = (secs * SR as f64) as usize;
+    let mut sz = Samples(Default::default(), Default::default());
+    let mut to_num = 0;
+    crate::host::start_progress(target.values().map(|x| x.len()).sum());
+    let mut rest_of: Vec<String> = target.keys().rev().cloned().collect();
+    loop {
+        let Some(i) = rest_of.iter().position(|k| {
+            (!k.is_empty() || rest_of.len() == 1) && target[k].iter().flat_map(|x| bus_list(&x.2)).all(|b| !rest_of.contains(&b))
+        }) else {
+            return Err("a bus feeds back into itself".into());
+        };
+        let k = rest_of.remove(i);
+        // 途中で設定が変わる出口と、djf や duck がかかる出口は、べつに取っておいて最後の仕上げを毎回かける
+        let mut cost_by_name = BTreeMap::<String, f64>::new();
+        for (_, d, v) in &target[&k] {
+            *cost_by_name.entry(s(v, "s").unwrap_or_default()).or_default() += cost(d / cps, v)
+        }
+        let mut extra: BTreeMap<(Option<String>, Option<String>), [Vec<Event>; 2]> = BTreeMap::new();
+        for x in &target[&k] {
+            let d = out_key(&x.2);
+            let d = if k.is_empty() && !flow[&d].is_uniform() { Some(d) } else { None };
+            let is_heavy = s(&x.2, "s").filter(|s| cost_by_name[s] > HEAVY);
+            extra.entry((d, is_heavy)).or_default()[!bus_list(&x.2).is_empty() as usize].push(x.clone())
+        }
+        let mut o = Stereo::new(m);
+        for ((d, is_heavy), [f, b]) in extra {
+            let q = d.as_ref().map(|d| &flow[d]);
+            let dir = match &d {
+                Some(d) => format!("{dir}/out{}", d.replace('/', "_")),
+                None if k.is_empty() => dir.to_string(),
+                _ => format!("{dir}/bus{}", k.replace('/', "_")),
+            };
+            let dir = is_heavy.map_or(dir.clone(), |s| format!("{dir}/heavy_{}", s.replace('/', "_")));
+            let (mut x, c) = update_mix(sound_dir, &f, cps, secs, &dir, q, within);
+            to_num += c;
+            if !b.is_empty() {
+                let mut y = Samples::read_in(sound_dir, &expect(&b));
+                y.1 = std::mem::take(&mut sz.1);
+                let z = render_all(&y, &b, cps, 0, m, q);
+                sz.1 = y.1;
+                for (a, b) in x.l.iter_mut().zip(z.l).chain(x.r.iter_mut().zip(z.r)) {
+                    *a += b
+                }
+            }
+            if let Some(q) = q {
+                q.finalize(&mut x)
+            }
+            if o.l.iter().all(|x| *x == 0.0) && o.r.iter().all(|x| *x == 0.0) {
+                o = x
+            } else {
+                for (a, b) in o.l.iter_mut().zip(x.l).chain(o.r.iter_mut().zip(x.r)) {
+                    *a += b
+                }
+            }
+        }
+        if k.is_empty() {
+            return Ok((o, to_num));
+        }
+        sz.1.insert(k, o);
+    }
+}
+/// 楽器ひとつだけ。bus へ送る音も、送る前のそのままの音で出す
+pub fn stem(sound_dir: &str, h: &[Event], cps: f64, secs: f64, dir: &str) -> Result<(Stereo, usize), String> {
+    let h: Vec<Event> = h
+        .iter()
+        .map(|x| {
+            let mut x = x.clone();
+            for k in ["dry", "bus", "busgain"] {
+                x.2.remove(k);
+            }
+            x
+        })
+        .collect();
+    render_song(sound_dir, &h, cps, secs, dir, None)
+}
+/// duck: ほかの出口を引っこませる予約 (時刻, 始まるまで, 戻るまで, 深さ)。その出口でまだ何も鳴っていないうちの予約は、Strudelと同じく効かない
+type Ducks = Vec<(f64, f64, f64, f64)>;
+fn duck_plan(h: &[Event], cps: f64) -> BTreeMap<String, Ducks> {
+    let mut o: BTreeMap<String, Ducks> = BTreeMap::new();
+    let mut exists = std::collections::BTreeSet::new();
+    let sequence = |v: &Params, k: &str, d: f64| match v.get(k) {
+        Some(ParamVal::List(l)) => l.iter().map(|x| x.num().unwrap_or(d)).collect(),
+        Some(x) => vec![x.num().unwrap_or(d)],
+        None => vec![d],
+    };
+    for (t, _, v) in h {
+        exists.insert(out_key(v));
+        let Some(d) = v.get("duckorbit") else { continue };
+        let target = if let ParamVal::List(l) = d { l.iter().map(|x| x.str()).collect() } else { vec![d.str()] };
+        let (on, at, amount) = (sequence(v, "duckonset", 0.0), sequence(v, "duckattack", 0.1), sequence(v, "duckdepth", 1.0));
+        for (i, s) in target.into_iter().enumerate() {
+            if exists.contains(&s) {
+                let g = |l: &Vec<f64>| *l.get(i).unwrap_or(&l[0]);
+                o.entry(s).or_default().push((t / cps, g(&on), g(&at).max(0.002), g(&amount)))
+            }
+        }
+    }
+    o
+}
+/// 予約どおりに下がって戻る音量の線。戻る途中で次が来たら、そこからまた下がる
+fn duck_curve(e: &Ducks, m: usize) -> Vec<f32> {
+    let mut o = vec![1f32; m];
+    let mut now_val = 1f64;
+    let write_out = |o: &mut Vec<f32>, t0: f64, t1: f64, a: f64, b: f64, finish_at: f64| {
+        let (p, q) = ((t0 * SR as f64).ceil().max(0.0) as usize, (t1.min(finish_at) * SR as f64).ceil().max(0.0) as usize);
+        let k = (b / a).ln() / (t1 - t0).max(1e-9);
+        for i in p..q.min(m) {
+            o[i] = (a * (k * (i as f64 / SR as f64 - t0)).exp()) as f32
+        }
+        let t = finish_at.min(t1);
+        a * (k * (t - t0).max(0.0)).exp()
+    };
+    for (i, (t, on, at, amount)) in e.iter().enumerate() {
+        let t0 = (t - 0.01).max(0.0);
+        let finish_at = e.get(i + 1).map_or(f64::INFINITY, |x| (x.0 - 0.01).max(0.0));
+        let floor_to = (1.0 - amount.sqrt()).max(0.01).min(now_val);
+        let v = write_out(&mut o, t0, t + on, now_val, floor_to, finish_at);
+        now_val = if finish_at <= t + on {
+            v
+        } else {
+            let v = write_out(&mut o, t + on, t + on + at, floor_to, 1.0, finish_at);
+            if finish_at < t + on + at { v } else { 1.0 }
+        }
+    }
+    o
+}
