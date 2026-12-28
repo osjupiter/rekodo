@@ -281,7 +281,7 @@ fn run_main() {
         }
     }
     let secs = nbar as f64 / cps + 2.0;
-    let file_name = dst.rsplit('/').next().unwrap();
+    let file_name = dst.rsplit(std::path::is_separator).next().unwrap();
     let mix_dir = format!("cache/{file_name}");
     // For a few bars, get only the sounds that they need
     let new_plan = || mixer::Plan::new(fonts::sound_dir(), &l, cps, secs, &mix_dir).unwrap_or_else(die);
