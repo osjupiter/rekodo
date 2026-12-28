@@ -1,29 +1,42 @@
 # rekodo
 
-An offline renderer for [Strudel](https://strudel.cc). It reads an ordinary Strudel score and writes a WAV file, and when you edit the score it only recomputes the notes that changed.
+rekodo renders [Strudel](https://strudel.cc) scores to WAV files. When you edit a score, it reuses the previous render and only computes the notes that changed.
 
 **[Try it in your browser](https://osjupiter.github.io/rekodo/)**: the same code compiled to WebAssembly, with nothing running on a server.
 
 ```
-$ rekodo song.js song.wav      # 32 bars, 909 notes
-909 notes rendered, 1.1 s
+$ rekodo rei/uzu.js uzu.wav      # 44 bars, 94 seconds, 3302 notes
+3302 notes rendered, 2.6 s
 
-$ rekodo song.js song.wav      # after changing the sound of one bar
-10 notes rendered, 0.2 s
+$ rekodo rei/uzu.js uzu.wav      # after changing one note of the hook
+10 notes rendered, 0.7 s
 ```
 
 (Shortened and translated. The tool's messages, the browser version's UI and the source comments are in Japanese.)
 
-## Why
+## What it is for
 
-Strudel synthesizes everything live in the browser, so a dense song can stutter, and there is no timeline to seek on. rekodo computes the whole song ahead of time:
+rekodo is meant to be a DAW you can use together with an AI. The project is a text file, the mixdown is one command, and everything in between can be read, changed and checked by either of you.
 
-- **No dropouts.** Heavy songs take longer to render, but they always play back cleanly.
-- **Edits are cheap.** The cost of a re-render depends on what you changed, not on how long the song is.
-- **Same score, both places.** There is no rekodo dialect. A score that runs here can be pasted into strudel.cc.
-- **Repeatable.** Randomness is seeded the way Strudel does it, so the same score gives the same notes every time.
+- **Export is the main feature.** The result of every run is a finished WAV file. Stems, single instruments and a plain list of notes come from the same command.
+- **Quick iterations.** Writing music with an AI means many small edits. Most of them take around a second or less to render, even in a dense song.
+- **Repeatable results.** The same score gives the same notes every time, random patterns included, so a difference you hear comes from the edit.
+- **Clear errors.** An unsupported function stops the render with its name and line number instead of being skipped.
 
-rekodo is a reimplementation in Rust, with no crate dependencies: a small JavaScript interpreter, the pattern engine and mini-notation, and the superdough synth, samplers and effects. It covers a large part of Strudel but not all of it. An unsupported function stops with its name and line number instead of being skipped.
+## Strudel and rekodo
+
+Strudel is a live coding instrument. You play it: the code changes while the music runs, and it runs in any browser with nothing to install. rekodo cannot do that and does not try to. It exists because Strudel's language is a very good way to write music down, and it takes the same scores in a different direction.
+
+| | Strudel | rekodo |
+| --- | --- | --- |
+| Made for | Performing and improvising live | Producing and exporting finished audio |
+| Sound is computed | As it plays | Before it plays |
+| Dense songs | Have to keep up with the clock | Take longer to render, then play like any audio file |
+| After an edit | You hear it right away, in time with the music | You get a new file, reusing the previous render |
+
+If you want to jam, perform or learn, use Strudel. If a song has grown too heavy to play live, or you need it as a file, rekodo may help. Songs can move both ways, because there is no rekodo dialect: a score that runs here can be pasted into strudel.cc.
+
+rekodo is a reimplementation in Rust, with no crate dependencies: a small JavaScript interpreter, the pattern engine and mini-notation, and the superdough synth, samplers and effects. It covers a large part of Strudel but not all of it.
 
 ## Install
 
@@ -65,6 +78,52 @@ The output is 48 kHz, 24-bit stereo, with two extra seconds for the tail. The le
 
 `NAME` is the sound name in lower case, including the bank: `sawtooth`, `rolandtr808_bd`.
 
+## Samples inside the score
+
+A sample can live in the score itself, as a `data:` URI. The song is then one self-contained text file that you can paste into a chat, a gist or strudel.cc, and nothing has to be downloaded to play it.
+
+```js
+samples({ gen: { a3: 'data:audio/wav;base64,UklGR...' } })
+
+note("<[a3 c4 e4 g4] [f3 a3 c4 e4]>*2").s("gen")
+  .lpf(sine.range(800, 3500).slow(4)).delay(.4).room(.4)
+```
+
+It behaves like any other sample, so you can pitch it, chop it, reverse it and put effects on it. rekodo decodes the audio once and keeps it. After that, trying another filter or reverb only renders the notes that use it, however long the pasted data is.
+
+[`rei/uzu.js`](rei/uzu.js), the song the browser version opens with, carries all of its koto, taiko and percussion recordings this way. To hear it: `rekodo rei/uzu.js uzu.wav`
+
+You don't have to work with base64 by hand. Keep audio files next to the score, refer to them by name while you work, and embed them at the end:
+
+```js
+samples({ koto: { a3: 'koto_a3.wav' } })
+```
+
+```
+rekodo song.js --strudel song_for_strudel.js
+```
+
+## Benchmarks
+
+| Song | Audio | Notes | First render |
+| --- | ---: | ---: | ---: |
+| `rei/chiisai.js`: drums, bass, melody | 17 s | 136 | 0.14 s |
+| `rei/uzu.js`: full arrangement with 18 pasted recordings, ducking, reverb | 94 s | 3302 | 2.6 s |
+
+Rendering `rei/uzu.js` again after one edit:
+
+| Edit | Notes removed + added | Time |
+| --- | ---: | ---: |
+| Nothing changed | 0 | 0.6 s |
+| One note of the hook | 10 | 0.7 s |
+| Drum volume | 1100 | 0.8 s |
+| Shamisen volume | 352 | 0.8 s |
+| Bass volume | 948 | 1.0 s |
+| Shakuhachi volume | 48 | 1.0 s |
+| Koto volume | 336 | 1.2 s |
+
+Median wall time of 5 runs, December 2026, on a cloud VM with 4 cores of an Intel Xeon at 2.30 GHz, running Linux. Samples were already downloaded and decoded, and the shamisen and shakuhachi that the score computes were already cached. "First render" starts with no previous mix. The very first run of `rei/uzu.js`, with nothing cached at all, took about 6 seconds. These are rekodo's own times, not a comparison with Strudel.
+
 ## How the cache works
 
 rekodo does not store a rendered clip for each note. It stores the **last mix** and the **list of notes that went into it**.
@@ -87,19 +146,7 @@ Some parts cannot be handled by adding and subtracting:
 
 Three smaller caches sit around this one: identical notes within a run are rendered once, downloaded and decoded samples are kept, and so are the results of slow functions in the score, such as code that builds a waveform.
 
-Times for `rei/naoshi.js` (32 bars, 74 seconds of audio, 909 notes) on 4 cores, with the samples already downloaded:
-
-| Edit | Notes removed + added | Time |
-| --- | ---: | ---: |
-| First render | 909 | 1.1 s |
-| Nothing changed | 0 | 0.1 s |
-| Sound of one bar | 10 | 0.2 s |
-| Bass distortion | 256 | 0.3 s |
-| Reverb on the claps | 112 | 0.4 s |
-| Replaced an audio file | 192 | 0.5 s |
-| Filter on 7-voice chords | 64 | 0.7 s |
-
-After all of these edits in a row, the file differed from a clean render by at most -132 dB.
+Adding and subtracting leaves a tiny rounding error. After six different edits to `rei/uzu.js` in a row, the file differed from a clean render by at most -138 dB.
 
 The cache lives in `cache/` in the current directory, with a separate mix for each output file name, so keep using the same name to benefit from it. Soundfonts go into `sozai/`. Both folders can get large, and both are safe to delete.
 
@@ -139,4 +186,4 @@ The test script runs the same scores through Strudel's own packages and rekodo, 
 
 rekodo is a derivative work of [Strudel](https://codeberg.org/uzu/strudel) and superdough, Copyright (C) 2022 Strudel contributors, which use the same license. It is an independent project, not affiliated with Strudel. [NOTICE.md](NOTICE.md) lists which files come from where, along with the other projects this code builds on.
 
-No third-party samples are included. rekodo downloads them from the same places Strudel does, and each has its own license, so check it before you publish a song.
+The recordings pasted into `rei/uzu.js` are CC0. [Their sources are listed here](rei/uzu_sozai.md). No other third-party samples are included. rekodo downloads them from the same places Strudel does, and each has its own license, so check it before you publish a song.

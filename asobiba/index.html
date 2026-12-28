@@ -114,8 +114,8 @@ $('narasu').onclick = narasu; $('tomeru').onclick = () => { tomeru(); egaku() }
 $('fumen').onkeydown = v => { if (v.key === 'Enter' && (v.ctrlKey || v.metaKey)) { v.preventDefault(); narasu() } else if (v.key === 'Tab' && !v.shiftKey) { v.preventDefault(); document.execCommand('insertText', false, '  ') } }
 // つまみ。譜面の slider(値, 最小, 最大, 刻み) を画面に出して、動かしたら譜面の値を書きかえる
 const SLIDER = /(?:(?:const|let)\s+([^\s=]+)\s*=\s*)?\bslider\(\s*(-?[\d.]+)\s*(?:,\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*(?:,\s*(-?[\d.]+)\s*)?)?\)(?:[ \t]*\/\/[ \t]*(.*))?/g
-// 譜面のそばに置く録音。'ire.wav' のように書いたもの
-const ROKU = /'([^':\n]+\.(?:wav|mp3|ogg|flac))'/g, KAWARI = { 'ire.wav': [['打った弦', 'ire.wav'], ['木', 'ire_ki.wav'], ['鐘', 'ire_kane.wav']] }
+// 譜面のそばに置く録音。'oto.wav' のように書いたもの
+const ROKU = /'([^':\n]+\.(?:wav|mp3|ogg|flac))'/g
 const oita = new Map(), kawatta = new Map(); let kata, matsu, doreka
 const yomikomu = async u => { const r = await fetch('./' + u); return r.ok ? new Uint8Array(await r.arrayBuffer()) : null }
 async function rokuon(fu) { for (const [, f] of fu.matchAll(ROKU)) if (!oita.has(f)) { const b = await yomikomu(f).catch(() => null); if (b) oita.set(f, b) } return [...oita] }
@@ -130,7 +130,7 @@ function tsumami() {
     n.oninput = () => { const y = [...e.value.matchAll(SLIDER)][i], a = y.index + y[0].indexOf('slider(') + 7 + y[0].slice(y[0].indexOf('slider(') + 7).search(/\S/), v = String(+n.value).replace(/^(-?)0\./, '$1.'), s = e.scrollTop; e.setRangeText(v, a, a + y[2].length, 'preserve'); e.scrollTop = s; o.value = v; naoshita() }
     b.append(t, n, o); return b
   }), ...f.filter(x => !x.includes('moto/')).map(f => {
-    const b = document.createElement('label'), t = document.createElement('span'), s = document.createElement('select'), l = KAWARI[f] ?? [['元の音', f]]; t.textContent = f + ' の中身'
+    const b = document.createElement('label'), t = document.createElement('span'), s = document.createElement('select'), l = [['元の音', f]]; t.textContent = f + ' の中身'
     s.append(...l.map(x => new Option(...x)), new Option('ファイルを選ぶ…', '*')); s.id = 'roku-' + f.replace(/\W/g, '-'); s.onchange = async () => { if (s.value === '*') { doreka = [f, s]; $('file').click(); s.value = '' } else sashikae(f, await yomikomu(s.value)) }
     b.append(t, s); return b
   }))
