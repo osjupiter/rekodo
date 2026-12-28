@@ -124,10 +124,12 @@ document.addEventListener('pointerdown', e => { if (!e.target.closest('.menu')) 
 // ----- The record -----
 // Each note is a groove. The sound under the needle (top right) is what you hear
 const canvas = $('record'), disc = document.createElement('canvas'), NEEDLE = -Math.PI / 4, COLOURS = ['#f0b429', '#ff6a4d', '#fffaf0', '#63c5b5', '#f59ab5', '#9ccc50', '#7fb2ff', '#d99a5b']; let R = 0
+// Theme colours, resolved for the canvas
+const colours = new Map(), colour = name => { if (!colours.has(name)) { const e = document.createElement('i'); e.style.color = `var(${name})`; document.body.append(e); colours.set(name, getComputedStyle(e).color); e.remove() } return colours.get(name) }
 const circle = (c, r, a = 0, z = TURN) => { c.beginPath(); c.arc(0, 0, Math.max(r, 0), a, z) }
 function drawRecord() {
   const c = disc.getContext('2d'); soundNames = [...new Set(notes.map(x => x.sound))]; disc.width = disc.height = R * 2; c.translate(R, R)
-  c.fillStyle = '#17120a'; circle(c, R * .985); c.fill()
+  c.fillStyle = colour('--disc'); circle(c, R * .985); c.fill()
   c.strokeStyle = '#ffffff12'; c.lineWidth = 1; for (let r = R * .36; r < R * .96; r += R * .012) { circle(c, r); c.stroke() }
   const width = R * .57 / Math.max(soundNames.length, 1), angle = t => t / Math.max(bars, 1) * TURN
   for (let i = 0; i < bars; i++) { c.strokeStyle = i % 4 ? '#ffffff10' : '#ffffff38'; const a = angle(i); c.beginPath(); c.moveTo(Math.cos(a) * R * .36, Math.sin(a) * R * .36); c.lineTo(Math.cos(a) * R * .95, Math.sin(a) * R * .95); c.stroke() }
@@ -143,9 +145,9 @@ function drawRecord() {
 }
 function draw() {
   // With reduced motion the record stays still and the needle moves
-  const c = canvas.getContext('2d'), turn = length ? shown() / length * TURN : 0, css = getComputedStyle(document.documentElement)
+  const c = canvas.getContext('2d'), turn = length ? shown() / length * TURN : 0
   c.setTransform(1, 0, 0, 1, 0, 0); c.clearRect(0, 0, R * 2, R * 2); c.translate(R, R); c.save(); c.rotate(NEEDLE - (still.matches ? 0 : turn)); c.drawImage(disc, -R, -R); c.restore()
-  c.strokeStyle = css.getPropertyValue('--rim-now') || '#0000'; c.lineWidth = Math.max(1.5, R * .008); circle(c, R * .985); c.stroke()
+  c.strokeStyle = colour('--rim'); c.lineWidth = Math.max(1.5, R * .008); circle(c, R * .985); c.stroke()
   if (working && share !== null && $('busy').classList.contains('on')) { c.strokeStyle = '#ff6a4d'; c.lineWidth = R * .03; c.lineCap = 'round'; circle(c, R * .98, -Math.PI / 2, -Math.PI / 2 + share * TURN); c.stroke(); c.lineCap = 'butt' }
   c.rotate(NEEDLE + (still.matches ? turn : 0)); c.strokeStyle = '#fffaf0'; c.lineWidth = Math.max(2, R * .008); c.beginPath(); c.moveTo(R * .35, 0); c.lineTo(R * .99, 0); c.stroke(); c.fillStyle = '#fffaf0'; c.beginPath(); c.arc(R * .35, 0, R * .015, 0, 7); c.fill()
 }
@@ -224,9 +226,8 @@ $('add').onclick = () => $('file').click(); $('file').onchange = async e => { co
 // ----- Start -----
 const halt = () => { silence(); rest = 0; showPosition(); draw() }
 $('play').onclick = () => play(); $('stop').onclick = halt
-const theme = () => { const dark = document.documentElement.dataset.theme ? document.documentElement.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches; document.documentElement.style.setProperty('--rim-now', dark ? '#f0b429' : '#0000'); drawRecord() }
-new ResizeObserver(() => { R = Math.round(canvas.clientWidth * Math.min(devicePixelRatio, 2) / 2); if (R) { canvas.width = canvas.height = R * 2; theme() } }).observe(canvas)
-matchMedia('(prefers-color-scheme: dark)').onchange = theme; document.fonts.ready.then(drawRecord)
+new ResizeObserver(() => { R = Math.round(canvas.clientWidth * Math.min(devicePixelRatio, 2) / 2); if (R) { canvas.width = canvas.height = R * 2; drawRecord() } }).observe(canvas)
+matchMedia('(prefers-color-scheme: dark)').onchange = () => { colours.clear(); drawRecord() }; document.fonts.ready.then(drawRecord)
 const songs = await fetch('./songs.json').then(r => r.json()); $('song').replaceChildren(...songs.map(x => new Option(x.name, x.file)))
 async function open() {
   const file = $('song').value; loaded = null; clearTimeout(saveTimer); remember('last', file)

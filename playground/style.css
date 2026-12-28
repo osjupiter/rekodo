@@ -1,7 +1,7 @@
 :root { color-scheme: light dark;
   --ground: light-dark(#f0b429, #121214); --ink: light-dark(#1b1408, #f3f3f4); --paper: light-dark(#fffaf0, #1a1a1d); --line: light-dark(#1b140833, #ffffff29);
   --accent: light-dark(#1b1408, #f0b429); --on-accent: light-dark(#f0b429, #121214); --red: light-dark(#c8321c, #ff6a4d); --on-red: light-dark(#fff, #121214); --knob: light-dark(#c8321c, #f0b429);
-  --comment: light-dark(#6f6350, #a0a0aa); --string: light-dark(#a02a12, #f0b429); --number: light-dark(#1d5f86, #8fbcff); --word: light-dark(#7a3f8f, #ff8f78); --rim: light-dark(transparent, #f0b429);
+  --comment: light-dark(#6f6350, #a0a0aa); --string: light-dark(#a02a12, #f0b429); --number: light-dark(#1d5f86, #8fbcff); --word: light-dark(#7a3f8f, #ff8f78); --disc: light-dark(#17120a, #0c0c0e); --rim: light-dark(transparent, #f0b429);
   --code: 'M PLUS 1 Code', ui-monospace, monospace }
 :root[data-theme=light] { color-scheme: light } :root[data-theme=dark] { color-scheme: dark }
 * { box-sizing: border-box; min-width: 0 }
