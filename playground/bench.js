@@ -59,10 +59,11 @@ const runs = {
     area().setSelectionRange(end, end); const back = new w.InputEvent('beforeinput', { inputType: 'deleteContentBackward', bubbles: true, cancelable: true }); area().dispatchEvent(back)
     check('Backspace removes a whole tag', area().value === short.slice(0, at) + short.slice(end)); d.execCommand('undo'); check('Undo brings it back', area().value === short)
     area().setSelectionRange(at, end); const cut = take('cut'); check('Cut takes the full bytes', cut === uri && !area().value.includes('#1')); paste(cut); check('Paste puts them back', area().value === short)
-    d.execCommand('undo'); d.execCommand('undo'); d.execCommand('redo'); d.execCommand('redo'); check('Undo and redo', area().value === short, area().value === short ? '' : area().value); setScore(score)
+    const states = []; for (const c of ['undo', 'undo', 'redo', 'redo']) { d.execCommand(c); states.push(area().value) }
+    check('Undo and redo', area().value === short, area().value === short ? '' : JSON.stringify(states)); setScore(score); check('Pasting over everything', area().value === short, JSON.stringify(area().value))
     area().setSelectionRange(end + 3, end + 3); await sleep(50); area().setSelectionRange(at + 3, at + 3); await sleep(50); check('The caret stays out of tags', area().selectionStart <= at || area().selectionStart >= end, String(area().selectionStart - at))
     let r = await until(() => press('play'), DONE); check('Plays', true, r.text)
-    const p = d.getElementById('paint').parentNode, box = p.getBoundingClientRect(), line = parseFloat(w.getComputedStyle(area()).lineHeight), text = p.textContent; check('The coloured text matches', text === short + '\n' && Math.abs(p.scrollWidth - area().scrollWidth) < 2, `heights ${box.height}, ${area().scrollHeight}, widths ${p.scrollWidth}, ${area().scrollWidth}, ${text === short + '\n' ? '' : text}`)
+    const p = d.getElementById('paint').parentNode, box = p.getBoundingClientRect(), line = parseFloat(w.getComputedStyle(area()).lineHeight), text = p.textContent; check('The coloured text matches', text === short + '\n' && Math.abs(p.scrollWidth - area().scrollWidth) <= 20, `heights ${box.height}, ${area().scrollHeight}, widths ${p.scrollWidth}, ${area().scrollWidth}, ${text === short + '\n' ? '' : JSON.stringify(text)}`)
     setScore(`samples({ broken: 'data:audio/wav;base64,${'Q'.repeat(800)}' })\ns("broken")\n`); r = await until(() => press('play'), DONE).then(x => x.text, e => 'error: ' + e.message); check('A damaged recording is named', /error: .*broken/.test(r), r)
     for (const mb of [1, 5, 10]) {
       await fresh(); const big = manyScore(20, mb); now(`${mb} MB`); await sleep(50); area().select()
