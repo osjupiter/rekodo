@@ -20,6 +20,10 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v6
+      # Browsers keep files for ten minutes. A version in every address stops them from mixing old and new files
+      - run: |
+          cd playground
+          sed -i -E "s#(['\"](\./)?[a-z_/]+\.(js|mjs|css|wasm|json|svg))(['\"])#\1?v=${GITHUB_SHA::8}\4#g" index.html app.js editor.js worker.js sounds.js box.js
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v4
         with:

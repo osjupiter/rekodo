@@ -230,7 +230,7 @@ matchMedia('(prefers-color-scheme: dark)').onchange = theme; document.fonts.read
 const songs = await fetch('./songs.json').then(r => r.json()); $('song').replaceChildren(...songs.map(x => new Option(x.name, x.file)))
 async function open() {
   const file = $('song').value; loaded = null; clearTimeout(saveTimer); remember('last', file)
-  const text = await recall(file) ?? await fetch('./' + file).then(r => r.text()); editor.score = text; loaded = file; notes = []; complete = false; wav = null
+  const text = await recall(file) ?? await fetch('./' + file, { cache: 'no-cache' }).then(r => r.text()); editor.score = text; loaded = file; notes = []; complete = false; wav = null
   if (!playing && !working) { length = bars = rest = 0; last = null; $('now').value = '0:00'; drawRecord() }
 }
 $('song').onchange = open; const before = await recall('last'); if (songs.some(x => x.file === before)) $('song').value = before
