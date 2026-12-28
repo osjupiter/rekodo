@@ -2,6 +2,8 @@ import { createEditor, fileSize } from './editor.js'
 import { loadSounds } from './sounds.js'
 
 const $ = id => document.getElementById(id), TURN = Math.PI * 2, wrap = (x, n) => (x % n + n) % n
+// ?theme=dark or ?theme=light overrides the system setting
+{ const t = new URLSearchParams(location.search).get('theme'); if (t === 'dark' || t === 'light') { document.documentElement.dataset.theme = t; document.querySelector('h1 source').media = t === 'dark' ? 'all' : 'not all' } }
 const still = matchMedia('(prefers-reduced-motion: reduce)')
 const say = (text, error = false) => { $('message').textContent = text; $('message').classList.toggle('error', error) }
 const count = (n, word) => `${n.toLocaleString('en')} ${word}${n === 1 ? '' : 's'}`
