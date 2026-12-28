@@ -1,0 +1,112 @@
+# Builds rekodo for every system. A version tag such as v0.1.0 also puts the files on a GitHub release.
+# To release: set the version in Cargo.toml, commit, then  git tag v0.1.0 && git push origin v0.1.0
+# To try the builds without releasing anything, run it by hand (Actions > Release > Run workflow)
+name: Release
+on:
+  push:
+    branches: [try-release-builds]
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+      - id: version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but Cargo.toml says $version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+  build:
+    needs: version
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - { target: x86_64-pc-windows-msvc, os: windows-latest }
+          - { target: aarch64-apple-darwin, os: macos-latest }
+          - { target: x86_64-apple-darwin, os: macos-26-intel }
+          # An older Ubuntu, so that the program also starts on older Linux systems. musl would run anywhere, but renders 40% slower
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }
+    defaults:
+      run:
+        shell: bash
+    env:
+      NAME: rekodo-v${{ needs.version.outputs.version }}-${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v6
+      - run: rustup toolchain install stable --profile minimal && rustup default stable && rustup target add ${{ matrix.target }}
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Pack
+        run: |
+          mkdir "$NAME"
+          cp target/${{ matrix.target }}/release/rekodo README.md LICENSE NOTICE.md "$NAME" # on Windows, cp adds the .exe
+          cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" "$NAME/LICENSE-rust-library.html"
+          cp -r examples "$NAME"
+          if [ "$RUNNER_OS" = Windows ]; then
+            7z a "$NAME.zip" "$NAME"
+          else
+            tar czf "$NAME.tar.gz" "$NAME"
+          fi
+      - name: Render an example with the packed program
+        run: |
+          mkdir "$RUNNER_TEMP/try" && cd "$RUNNER_TEMP/try"
+          if [ "$RUNNER_OS" = Windows ]; then
+            7z x "$GITHUB_WORKSPACE/$NAME.zip"
+          else
+            tar xzf "$GITHUB_WORKSPACE/$NAME.tar.gz"
+          fi
+          cd "$NAME"
+          ./rekodo examples/small.js out.wav
+          sed 's/lpf(/lpf(1+/' examples/small.js > edited.js
+          ./rekodo edited.js out.wav
+          test "$(wc -c < out.wav)" -gt 1000000
+      - name: More checks (only on this branch)
+        run: |
+          cd "$RUNNER_TEMP/try/$NAME"; ls -la; mkdir w
+          ./rekodo examples/uzu.js w/uzu.wav
+          ./rekodo examples/uzu.js w/uzu.wav
+          echo 'const bars=2; note("c4 e4 g4 c5").s("gm_piano").room(.3)' > gm.js
+          ./rekodo gm.js w/gm.wav
+          cp out.wav w/small.wav
+          if [ "$RUNNER_OS" = Windows ]; then
+            powershell -NoProfile -Command '$p = (Get-Location).Path; & "$p\\rekodo.exe" "$p\\examples\\small.js" "$p\\w\\full path.wav"; if ($LASTEXITCODE) { exit 1 }; .\\rekodo.exe examples\\small.js w\\back.wav --stem w\\stems; exit $LASTEXITCODE'
+            dumpbin=$(find "/c/Program Files/Microsoft Visual Studio" "/c/Program Files (x86)/Microsoft Visual Studio" -name dumpbin.exe 2>/dev/null | head -1)
+            "$dumpbin" -dependents rekodo.exe | grep -i dll
+          elif [ "$RUNNER_OS" = macOS ]; then
+            ./rekodo examples/small.js "$PWD/w/full path.wav"; otool -L rekodo; otool -l rekodo | grep -A4 -i 'minos\|VERSION_MIN'; codesign -dv rekodo
+          else
+            ./rekodo examples/small.js "$PWD/w/full path.wav"; ldd rekodo; objdump -T rekodo | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1
+          fi
+          ls -la w cache; tail -c 1000 cache/*/index* 2>/dev/null | head -c 300 || true
+      - uses: actions/upload-artifact@v7
+        with: { name: "wav-${{ matrix.target }}", path: "${{ runner.temp }}/try/*/w/*.wav" }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.NAME }}
+          path: ${{ env.NAME }}.*
+          if-no-files-found: error
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v8
+        with:
+          path: files
+          merge-multiple: true
+      - run: gh release create "$GITHUB_REF_NAME" --verify-tag --title "rekodo $GITHUB_REF_NAME" --notes-file .github/release_notes.md --generate-notes files/*
+        env:
+          GH_TOKEN: ${{ github.token }}
