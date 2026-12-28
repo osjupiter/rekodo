@@ -721,14 +721,18 @@ impl Plan {
         }
         Ok(Plan { cps, m, stages })
     }
-    /// The bars to update in each stage. If the change is somewhere else in the song, a run for the bars being played would be a run for nothing
+    /// The bars to update in each stage. If the change is somewhere else in the song, a run for the bars being played would be a run for nothing.
+    /// Unless most of the song is still to be rendered: then the bars that are ready should play first
     fn windows(&self, mut within: Option<Window>) -> Vec<Option<Window>> {
         let mut nothing_yet = true;
+        let groups = || self.stages.iter().flat_map(|x| &x.1);
+        let is_most = groups().map(|g| g.changes.list.len()).sum::<usize>() * 2 > groups().map(|g| g.changes.now.len()).sum();
         let mut o = vec![];
         for (k, groups) in &self.stages {
             if let Some(w) = within
                 && k.is_empty()
                 && nothing_yet
+                && !is_most
                 && groups.iter().all(|g| g.from_bus.is_empty() && g.changes.list.iter().all(|x| !w.contains(&x.0)))
             {
                 within = None

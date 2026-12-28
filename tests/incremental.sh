@@ -29,4 +29,8 @@ python3 -c "
 import sys;sys.path.insert(0,'tests')
 from compare_audio import *
 a,b=read('$T/incremental_a.wav'),read('$T/incremental_b.wav');d=db(abs(a-b).max()+1e-9);print('in steps: largest difference %.1f dB'%d,'pass' if d<-90 else 'FAIL')"
+# After the first bars, a change further on: they are ready, so the rest of the song must not hold them up. With the whole song there, the change is done in one go
+echo 'setcps(1)
+note("c4 e4 g4 c5 c4 e4 g4 c5").s("<sine!4 triangle!8>").gain(.3)' > $T/5.js; sed 's/triangle/sawtooth/' $T/5.js > $T/6.js; sed 's/<sine!4 triangle!8>/<sine!11 sawtooth>/' $T/5.js > $T/7.js; sed 's/<.*>/sine/' $T/5.js > $T/8.js; rm -rf cache/incremental_a.wav
+for x in "5 --range 0:4" "6 --range 0:4" "8" "7 --range 0:4"; do set -- $x; $R $T/$1.js $T/incremental_a.wav --bars 12 $2 $3 2>&1 | tail -1 | grep -o '[0-9]* rendered\(, [0-9]* left\)*'; done | tr '\n' ';' | grep -q '^32 rendered, 64 left;0 rendered, 64 left;64 rendered;16 rendered;$' && echo 'a change further on: pass' || echo 'a change further on: FAIL'
 rm -rf cache/incremental_a.wav cache/incremental_b.wav "$T"

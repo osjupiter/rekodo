@@ -116,7 +116,7 @@ function speed({ log, sounds, waited }) {
   const done = +log.match(/(\d+) rendered/)[1], [, score, samples, total] = log.match(/score ([\d.]+) s, samples ([\d.]+) s, .*total ([\d.]+) s/).map(Number)
   // The score runs its slow functions only the first time
   const work = total - Math.max(0, score + samples - .5); startUp = Math.min(startUp, work); const time = work - startUp * .8
-  usual.time += time; usual.notes += done; const k = usual.notes > 300 ? 100 : 0, perNote = (time + k * usual.time / usual.notes) / Math.max(1, done + k)
+  usual.time += time; usual.notes += done; const k = usual.notes > 300 ? 100 : 0, perNote = done + k < 20 ? .005 : (time + k * usual.time / usual.notes) / (done + k)
   if (sounds) perSound = waited / sounds
   return (notes, sounds) => startUp + sounds * perSound + notes * perNote
 }
