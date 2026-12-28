@@ -6,7 +6,7 @@ const row = (...cells) => { const r = $('out').insertRow(); for (const c of cell
 const now = text => { $('now').textContent = text }
 let w, d
 async function fresh() {
-  frame.src = './?fresh&' + Math.random(); await new Promise(ok => { frame.onload = ok }); w = frame.contentWindow; d = w.document
+  frame.src = '../../playground/?fresh&' + Math.random(); await new Promise(ok => { frame.onload = ok }); w = frame.contentWindow; d = w.document
   while (!d.getElementById('score')?.value) await sleep(20); w.focus(); d.getElementById('score').focus()
 }
 const area = () => d.getElementById('score'), message = () => d.getElementById('message').textContent
@@ -37,12 +37,13 @@ const runs = {
       const [e, f] = await until(() => slide('shamisen', .3 + k * .05), HEARD, DONE); edit.push(e); whole.push(f); await sleep(300)
       const [s] = await until(() => d.querySelector('[data-format=wav]').click(), /^Saved/); save.push(s)
     }
+    now('Uzu Funk, with the page open for 5 s first'); await fresh(); await sleep(5000); const [r] = await until(() => press('play'), HEARD, DONE)
     row('Uzu Funk, medians of 5', `Play to first sound ${sec(median(open))}`, `Play to all rendered ${sec(median(full))}`)
-    row('', `Shamisen volume: heard ${sec(median(edit))}`, `all updated ${sec(median(whole))}`); row('', `Save the WAV ${sec(median(save))}`, '')
+    row('', `Shamisen volume: heard ${sec(median(edit))}`, `all updated ${sec(median(whole))}`); row('', `Save the WAV ${sec(median(save))}`, `with the page open for 5 s first: sound after ${sec(r)}`)
   },
   // From pressing Export to the finished WAV, without playing: a fresh page first, then again after one edit
   async export() {
-    const small = await (await fetch('./small.js')).text(), songs = [
+    const small = await (await fetch('../../playground/small.js')).text(), songs = [
       ['small.js', small, k => setScore(small.replace('lpf(500)', `lpf(4${k}0)`))], ['Uzu Funk', null, k => slide('shamisen', .41 + k * .01)],
       ...[30, 60].map(n => [`${n} s recording`, longScore(n), k => slide('cutoff', 1100 + 500 * k)])]
     for (const [name, score, edit] of songs) {

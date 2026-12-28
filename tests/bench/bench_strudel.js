@@ -1,5 +1,6 @@
 // Times the WAV export of strudel.cc with the same songs as bench.html, by pressing its own Export button.
-// Paste this into strudel.cc and press update:  import('https://osjupiter.github.io/rekodo/bench_strudel.js')
+// strudel.cc has to be allowed to load it, so in the rekodo folder:  npx http-server -p 8000 --cors
+// Then paste this into strudel.cc and press update:  import('http://localhost:8000/tests/bench/bench_strudel.js')
 import { longScore } from './bench_scores.js'
 const here = new URL('.', import.meta.url), sleep = ms => new Promise(ok => setTimeout(ok, ms)), median = l => l.toSorted((a, b) => a - b)[l.length >> 1], sec = ms => `${(ms / 1000).toFixed(2)} s`
 document.getElementById('rekodo-bench')?.remove()
@@ -42,7 +43,7 @@ async function run(name, score, edit, bars, runs, polyphony = 1024) {
     say(`== ${name}, medians of ${runs}: first ${sec(median(first))}, after one edit ${sec(median(again))}`)
   } catch (e) { say(`${name} stopped: ${e.message} ${JSON.stringify(log)}`) }
 }
-const get = async f => (await fetch(new URL(f, here))).text(), set = (name, value) => (s, k) => { const o = s.replace(new RegExp(`(const ${name}\\s*= slider\\()[^,]+`), `$1${value(k)}`); if (o === s) throw Error('nothing to edit'); return o }
+const get = async f => (await fetch(new URL('../../playground/' + f, here))).text(), set = (name, value) => (s, k) => { const o = s.replace(new RegExp(`(const ${name}\\s*= slider\\()[^,]+`), `$1${value(k)}`); if (o === s) throw Error('nothing to edit'); return o }
 // The recording is loaded from an address, because megabytes of pasted text would slow down the editor
 const long = async n => { const s = longScore(n), uri = s.match(/data:[^']+/)[0]; return s.replace(uri, URL.createObjectURL(await (await fetch(uri)).blob())) }
 const tests = {
