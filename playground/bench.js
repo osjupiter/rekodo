@@ -23,6 +23,7 @@ const press = id => d.getElementById(id).click()
 const slide = (name, value) => { const n = d.querySelector(`#controls input[aria-label="${name}"]`) ?? [...d.querySelectorAll('#controls label')].find(x => x.firstChild.textContent === name).querySelector('input'); n.value = value; n.dispatchEvent(new w.Event('input')) }
 const paste = text => { const t = new w.DataTransfer(); t.setData('text/plain', text); const e = new w.ClipboardEvent('paste', { clipboardData: t, bubbles: true, cancelable: true }); if (area().dispatchEvent(e)) d.execCommand('insertText', false, text) }
 const take = type => { const t = new w.DataTransfer(); const e = new w.ClipboardEvent(type, { clipboardData: t, bubbles: true, cancelable: true }), native = area().dispatchEvent(e); return native ? area().value.slice(area().selectionStart, area().selectionEnd) : t.getData('text/plain') }
+const key = (key, shiftKey = false) => area().dispatchEvent(new w.KeyboardEvent('keydown', { key, shiftKey, ctrlKey: true, bubbles: true, cancelable: true }))
 const setScore = text => { area().focus(); area().select(); paste(text) }
 const frameTime = async act => { const t = performance.now(); act(); const call = performance.now() - t; await new Promise(ok => w.requestAnimationFrame(() => w.setTimeout(ok))); return [call, performance.now() - t] }
 
@@ -57,9 +58,9 @@ const runs = {
     area().select(); check('Copy gives the full score', take('copy') === score)
     const short = area().value, at = short.indexOf('⟦'), end = short.indexOf('⟧') + 1
     area().setSelectionRange(end, end); const back = new w.InputEvent('beforeinput', { inputType: 'deleteContentBackward', bubbles: true, cancelable: true }); area().dispatchEvent(back)
-    check('Backspace removes a whole tag', area().value === short.slice(0, at) + short.slice(end)); d.execCommand('undo'); check('Undo brings it back', area().value === short)
+    check('Backspace removes a whole tag', area().value === short.slice(0, at) + short.slice(end)); key('z'); check('Undo brings it back', area().value === short)
     area().setSelectionRange(at, end); const cut = take('cut'); check('Cut takes the full bytes', cut === uri && !area().value.includes('#1')); paste(cut); check('Paste puts them back', area().value === short)
-    const states = []; for (const c of ['undo', 'undo', 'redo', 'redo']) { d.execCommand(c); states.push(area().value.slice(0, 60)) }
+    const states = []; for (const c of ['z', 'z', 'z', 'Z', 'Z', 'Z']) { key(c, c === 'Z'); states.push(area().value.slice(0, 60)) }
     check('Undo and redo', area().value === short, area().value === short ? '' : JSON.stringify(states)); setScore(score); check('Pasting over everything', area().value === short, JSON.stringify(area().value))
     area().setSelectionRange(end + 3, end + 3); await sleep(50); area().setSelectionRange(at + 3, at + 3); await sleep(50); check('The caret stays out of tags', area().selectionStart <= at || area().selectionStart >= end, String(area().selectionStart - at))
     let r = await until(() => press('play'), DONE); check('Plays', true, r.text)
@@ -67,10 +68,10 @@ const runs = {
     setScore(`samples({ broken: 'data:audio/wav;base64,${'Q'.repeat(800)}' })\ns("broken")\n`); r = await until(() => press('play'), DONE).then(x => x.text, e => 'error: ' + e.message); check('A damaged recording is named', /error: .*broken/.test(r), r)
     for (const mb of [1, 5, 10]) {
       await fresh(); const big = manyScore(20, mb); now(`${mb} MB`); await sleep(50); area().select()
-      const [call, shown] = await frameTime(() => paste(big)), key = [], scroll = []; area().setSelectionRange(area().value.length, area().value.length); d.execCommand('insertText', false, '// ')
-      for (let k = 0; k < 40; k++) key.push(await frameTime(() => d.execCommand('insertText', false, 'x'))); for (let k = 0; k < 40; k++) scroll.push(await frameTime(() => { area().scrollTop = k * 10 }))
+      const [call, shown] = await frameTime(() => paste(big)), keys = [], scroll = []; area().setSelectionRange(area().value.length, area().value.length); d.execCommand('insertText', false, '// ')
+      for (let k = 0; k < 40; k++) keys.push(await frameTime(() => d.execCommand('insertText', false, 'x'))); for (let k = 0; k < 40; k++) scroll.push(await frameTime(() => { area().scrollTop = k * 10 }))
       area().select(); const t = performance.now(), same = take('copy').startsWith(big.trimEnd()), copy = performance.now() - t; const [x, y] = await until(() => press('play'), HEARD, DONE)
-      row(`${(big.length / 1e6).toFixed(1)} MB, 20 recordings`, `paste ${ms(call)} (on screen ${ms(shown)}), key press ${ms(median(key.map(x => x[0])))} (slowest ${ms(Math.max(...key.map(x => x[0])))}), scroll ${ms(median(scroll.map(x => x[0])))}, copy ${ms(copy)} ${same ? '' : 'FAIL'}`, `first sound ${sec(x)}, all ${sec(y)}`)
+      row(`${(big.length / 1e6).toFixed(1)} MB, 20 recordings`, `paste ${ms(call)} (on screen ${ms(shown)}), key press ${ms(median(keys.map(x => x[0])))} (slowest ${ms(Math.max(...keys.map(x => x[0])))}), scroll ${ms(median(scroll.map(x => x[0])))}, copy ${ms(copy)} ${same ? '' : 'FAIL'}`, `first sound ${sec(x)}, all ${sec(y)}`)
       const other = wavUri(44100, 1, (i, t) => Math.sin(t * 2000) * Math.exp(-t * 4)); area().focus(); const a = area().value.indexOf('⟦'), z = area().value.indexOf('⟧') + 1; area().setSelectionRange(a, z); paste(other); r = await until(() => press('play'), DONE); row(`${mb} MB, one recording replaced`, r.text, sec(r[0]))
     }
   },

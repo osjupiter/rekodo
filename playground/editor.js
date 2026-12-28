@@ -32,17 +32,23 @@ export function createEditor(area, layer, onChange) {
   const draw = () => { queued = false; layer.innerHTML = paint(area.value); scroll() }
   const scroll = () => { layer.style.transform = `translate(${-area.scrollLeft}px,${-area.scrollTop}px)` }
   const changed = () => { if (!queued) { queued = true; requestAnimationFrame(draw) } onChange() }
-  // Typed or pasted text goes through here so that undo keeps working
-  const insert = text => {
-    area.focus(); const old = area.value, a = area.selectionStart, z = area.selectionEnd, wanted = old.slice(0, a) + text + old.slice(z), run = (command, x) => document.execCommand(command, false, x) && area.value === wanted
-    // Chrome's insertText loses a line when text with several lines is redone, so those go in as escaped HTML
-    if (text.includes('\n') && run('insertHTML', escape(text)) || area.value === old && run('insertText', text)) return
-    if (area.value !== wanted) { area.value = old; area.setRangeText(text, a, z, 'end'); changed() }
+  // Undo history. The browser's own does not survive text that is set from a script
+  let past = [], future = [], current = { text: '', at: [0, 0] }, last = [0, 0], lastKind = '', lastTime = 0
+  const record = kind => {
+    if (area.value === current.text) return
+    const now = Date.now(); if (!/^(insertText|slider)$/.test(kind) || kind !== lastKind || now - lastTime > 800) { past.push({ text: current.text, at: last }); if (past.length > 300) past.shift() }
+    lastKind = kind; lastTime = now; future = []; last = [area.selectionStart, area.selectionEnd]; current = { text: area.value, at: last }
   }
+  const reveal = () => { const h = parseFloat(getComputedStyle(area).lineHeight), y = area.value.slice(0, area.selectionEnd).split('\n').length * h; if (y < area.scrollTop + h || y > area.scrollTop + area.clientHeight) area.scrollTop = Math.max(0, y - area.clientHeight / 2) }
+  const step = (from, to) => {
+    if (!from.length) return
+    const top = area.scrollTop; to.push({ text: current.text, at: [area.selectionStart, area.selectionEnd] }); current = from.pop(); lastKind = ''; area.value = current.text; area.setSelectionRange(...current.at); last = current.at; area.scrollTop = top; reveal(); changed()
+  }
+  const put = (text, a, z, kind) => { area.focus(); area.setRangeText(text, a, z, 'end'); record(kind); reveal(); changed() }
+  const insert = text => put(text, area.selectionStart, area.selectionEnd, 'insert')
   /** The tag that contains or touches a position: [start, end] */
   const tagAt = (at, inside) => { for (const m of area.value.matchAll(TAG)) { const a = m.index, z = a + m[0].length; if (inside ? a < at && at < z : a <= at && at <= z) return [a, z] } }
   // A tag behaves like one character: the caret cannot stop inside it
-  let last = [0, 0]
   const snap = () => {
     if (document.activeElement !== area) return
     let { selectionStart: a, selectionEnd: z } = area; const s = tagAt(a, true), t = tagAt(z, true)
@@ -54,30 +60,39 @@ export function createEditor(area, layer, onChange) {
     last = [a, z]
   }
   document.addEventListener('selectionchange', snap); area.addEventListener('selectionchange', snap)
+  area.addEventListener('keydown', e => {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey) return
+    const key = e.key.toLowerCase(), redo = key === 'y' || key === 'z' && e.shiftKey; if (key === 'z' || key === 'y') { e.preventDefault(); redo ? step(future, past) : step(past, future) }
+  })
   area.addEventListener('beforeinput', e => {
+    if (e.inputType === 'historyUndo') { e.preventDefault(); return step(past, future) }
+    if (e.inputType === 'historyRedo') { e.preventDefault(); return step(future, past) }
     const back = e.inputType === 'deleteContentBackward', at = area.selectionStart
     if (at !== area.selectionEnd || !back && e.inputType !== 'deleteContentForward') return
     const t = tagAt(at); if (!t || at !== t[back ? 1 : 0]) return
-    e.preventDefault(); area.setSelectionRange(...t); document.execCommand('delete')
+    e.preventDefault(); put('', ...t, 'delete')
   })
   area.addEventListener('paste', e => { const text = e.clipboardData.getData('text/plain').replace(/\r\n?/g, '\n'), short = collapse(text); if (short !== text) { e.preventDefault(); insert(short) } })
   const copy = e => {
     const { selectionStart: a, selectionEnd: z } = area, text = area.value.slice(a, z), full = expand(text); if (full === text) return
-    e.preventDefault(); e.clipboardData.setData('text/plain', full); if (e.type === 'cut') document.execCommand('delete')
+    e.preventDefault(); e.clipboardData.setData('text/plain', full); if (e.type === 'cut') put('', a, z, 'delete')
   }
   area.addEventListener('copy', copy); area.addEventListener('cut', copy)
   area.addEventListener('input', e => {
     if (e.inputType === 'insertFromDrop') { const short = collapse(area.value); if (short !== area.value) area.value = short }
+    if (!e.isComposing) record(e.inputType)
     changed()
   })
+  area.addEventListener('compositionend', () => record('compose'))
   area.addEventListener('scroll', scroll, { passive: true }); new ResizeObserver(scroll).observe(area)
   return {
     /** What is on screen, with tags */
     get text() { return area.value },
     /** The complete score, with every byte */
     get score() { return expand(area.value) },
-    set score(text) { bytes.clear(); ids.clear(); area.value = collapse(text); area.scrollTop = area.scrollLeft = 0; draw(); onChange() },
-    replace(a, z, text) { const top = area.scrollTop; area.setRangeText(text, a, z, 'preserve'); area.scrollTop = top; changed() },
+    set score(text) { bytes.clear(); ids.clear(); area.value = collapse(text); area.setSelectionRange(0, 0); past = []; future = []; last = [0, 0]; current = { text: area.value, at: last }; area.scrollTop = area.scrollLeft = 0; draw(); onChange() },
+    insert,
+    replace(a, z, text) { const top = area.scrollTop; area.setRangeText(text, a, z, 'preserve'); area.scrollTop = top; record('slider'); changed() },
     /** Adds an audio file. If the score already mentions it by name, the bytes go there */
     addAudio(fileName, uri) {
       const tag = collapse(uri), quoted = `'${fileName}'`, at = area.value.indexOf(quoted)

@@ -207,7 +207,7 @@ function drawControls() {
 // ----- Editor -----
 const editor = createEditor($('score'), $('paint'), () => { drawControls(); clearTimeout(saveTimer); if (loaded) saveTimer = setTimeout(() => remember(loaded, editor.score), 400) })
 let loaded = null
-$('score').onkeydown = e => { const cmd = e.ctrlKey || e.metaKey; if (e.key === 'Enter' && cmd) { e.preventDefault(); play() } else if (e.key === 'Tab' && !e.shiftKey && !cmd && !e.altKey) { e.preventDefault(); document.execCommand('insertText', false, '  ') } }
+$('score').onkeydown = e => { const cmd = e.ctrlKey || e.metaKey; if (e.key === 'Enter' && cmd) { e.preventDefault(); play() } else if (e.key === 'Tab' && !e.shiftKey && !cmd && !e.altKey) { e.preventDefault(); editor.insert('  ') } }
 document.addEventListener('keydown', e => { if (e.key === '.' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); halt() } })
 async function addFiles(files) {
   for (const f of files) {
