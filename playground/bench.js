@@ -44,7 +44,7 @@ const runs = {
   async export() {
     const small = await (await fetch('./small.js')).text(), songs = [
       ['small.js', small, k => setScore(small.replace('lpf(500)', `lpf(4${k}0)`))], ['Uzu Funk', null, k => slide('shamisen', .41 + k * .01)],
-      ...[30, 60].map(n => [`${n} s recording`, longScore(n), k => slide('cutoff', 1000 + 500 * k)])]
+      ...[30, 60].map(n => [`${n} s recording`, longScore(n), k => slide('cutoff', 1100 + 500 * k)])]
     for (const [name, score, edit] of songs) {
       const first = [], again = []; for (let k = 0; k < 5; k++) {
         now(`${name}, export ${k + 1} of 5`); await fresh(); if (score) setScore(score); await sleep(300); const wav = () => until(() => d.querySelector('[data-format=wav]').click(), /^Saved/)

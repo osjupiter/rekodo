@@ -47,7 +47,7 @@ const get = async f => (await fetch(new URL(f, here))).text(), set = (name, valu
 const long = async n => { const s = longScore(n), uri = s.match(/data:[^']+/)[0]; return s.replace(uri, URL.createObjectURL(await (await fetch(uri)).blob())) }
 const tests = {
   'small.js': async () => run('small.js', await get('small.js'), (s, k) => s.replace('lpf(500)', `lpf(4${k}0)`), 8, 5),
-  'Long recordings': async () => { for (const n of [30, 60]) await run(`${n} s recording`, await long(n), set('cutoff', k => 1000 + 500 * k), n / 2, 5) },
+  'Long recordings': async () => { for (const n of [30, 60]) await run(`${n} s recording`, await long(n), set('cutoff', k => 1100 + 500 * k), n / 2, 5) },
   'Uzu Funk': async () => run('Uzu Funk', await get('uzu.js'), set('shamiVol', k => .41 + k * .01), 44, 3),
   'Uzu Funk, polyphony 128': async () => run('Uzu Funk, polyphony 128', await get('uzu.js'), set('shamiVol', k => .41 + k * .01), 44, 1, 128),
 }
