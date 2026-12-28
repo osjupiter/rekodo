@@ -46,9 +46,9 @@ export async function loadSounds(wanted, onStep) {
     if (x.kind === 'fetch') files.push([x.path, await download(x.source, x.rate)])
     if (x.kind === 'decode') files.push([x.path, await decoded(x)])
     if (x.kind === 'font') { if (fonts.has(x.path)) throw new Error(`Cannot read the instrument ${x.path}`); files.push(...await font(x.path)); fonts.add(x.path) }
-    onStep(++done, total)
+    done++
   }
-  onStep(0, total); await Promise.all(Array.from({ length: 8 }, async () => { for (let x; x = queue.shift();) await one(x) }))
+  await Promise.all(Array.from({ length: 8 }, async () => { for (let x; x = queue.shift();) { onStep(Math.min(done + 1, total), total, x.label ?? (x.kind === 'font' ? x.path : '')); await one(x) } }))
   if (wanted.some(x => x.kind === 'font')) files.push(['sounds/index.txt', new TextEncoder().encode(index.join('\n') + '\n')])
   return files
 }

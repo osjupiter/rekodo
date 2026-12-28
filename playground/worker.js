@@ -1,17 +1,22 @@
 // Runs rekodo.wasm off the main thread and returns the audio and the list of notes
 import { Box } from './box.js'
 
-let box; const waiting = new Map(); let count = 0
-const ready = WebAssembly.compileStreaming(fetch('./rekodo.wasm')).catch(async () => WebAssembly.compile(await (await fetch('./rekodo.wasm')).arrayBuffer())).then(m => {
+let box, current; const waiting = new Map(); let count = 0
+const address = './rekodo.wasm'
+const ready = WebAssembly.compileStreaming(fetch(address)).catch(async () => {
+  const r = await fetch(address); if (!r.ok) throw new Error(`Could not load the renderer (${r.status}). Reload the page to try again`)
+  return WebAssembly.compile(await r.arrayBuffer())
+}).then(m => {
   box = new Box(m)
-  box.onProgress = (...progress) => postMessage({ progress })
+  box.onProgress = (...progress) => postMessage({ progress, id: current })
+  postMessage({ ready: true })
 })
 // Only the page can decode audio files, so ask it and wait
 const load = (wanted, read) => new Promise((ok, fail) => {
   const ask = ++count; waiting.set(ask, { ok, fail })
-  postMessage({ ask, wanted: wanted.map(([kind, path, source, rate, label]) => ({ kind, path, source, rate, label, data: kind === 'decode' && !/^https?:/.test(source) ? read(source) : null })) })
+  postMessage({ ask, id: current, wanted: wanted.map(([kind, path, source, rate, label]) => ({ kind, path, source, rate, label, data: kind === 'decode' && !/^https?:/.test(source) ? read(source) : null })) })
 })
-const run = async args => { const r = await box.run(args, load); if (r.code) throw new Error(r.log); return r.log }
+const run = async args => { const r = await box.run(args, load); if (r.code) throw new Error(r.log); return r }
 
 // 24-bit stereo WAV (44 bytes of header) to one array of floats per channel. Exact, so the page can turn it back into the same WAV
 function channels(wav) {
@@ -20,14 +25,18 @@ function channels(wav) {
   return [l, r]
 }
 async function render({ args }) {
-  const log = await run(['song.js', 'out.wav', ...args])
-  return { channels: channels(box.take('out.wav')), notes: box.readText('cache/notes'), log }
+  const { log, sounds, waited } = await run(['song.js', 'out.wav', ...args])
+  return { channels: channels(box.take('out.wav')), notes: box.readText('cache/notes'), log, sounds, waited }
 }
-onmessage = async ({ data: d }) => {
-  if (d.report) return postMessage({ id: d.id, files: [...box.files].map(([path, b]) => [path, b.byteLength, b.buffer.byteLength]) })
+// One render at a time
+ready.catch(() => {}); let last = Promise.resolve()
+onmessage = ({ data: d }) => {
   if (d.ask) { const w = waiting.get(d.ask); waiting.delete(d.ask); return d.error ? w.fail(new Error(d.error)) : w.ok(d.files) }
-  try {
-    await ready; box.write('song.js', d.score)
-    const r = await render(d); postMessage({ id: d.id, ...r }, r.channels.map(x => x.buffer))
-  } catch (e) { postMessage({ id: d.id, error: e.message ?? String(e) }) }
+  last = last.then(async () => {
+    if (d.report) return postMessage({ id: d.id, files: [...(box?.files ?? [])].map(([path, b]) => [path, b.byteLength, b.buffer.byteLength]) })
+    try {
+      current = d.id; await ready; box.write('song.js', d.score)
+      const r = await render(d); postMessage({ id: d.id, ...r }, r.channels.map(x => x.buffer))
+    } catch (e) { postMessage({ id: d.id, error: e.message ?? String(e) }) }
+  })
 }

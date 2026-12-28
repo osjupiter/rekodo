@@ -35,6 +35,41 @@ pub fn want_all(u: &[String]) {
     wait_if_wanted()
 }
 
+thread_local!(static COUNTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+/// Tells the page which sound of the score is being computed, and out of how many
+pub fn report(done: usize, total: usize, name: &str) {
+    COUNTED.set(done < total);
+    if WASM && done < total {
+        eprintln!("\x01{done} {total} {name}")
+    }
+}
+/// A slow function starts while the score is read. Nobody knows how many there will be, so this tells the page only how many there were, now and then
+pub fn report_call() {
+    thread_local!(static LAST: std::cell::Cell<(usize, Option<std::time::Instant>)> = const { std::cell::Cell::new((0, None)) });
+    if WASM && !COUNTED.get() {
+        let (n, last) = LAST.get();
+        let is_time = last.is_none_or(|t| t.elapsed().as_millis() >= 100);
+        LAST.set((n + 1, if is_time { Some(std::time::Instant::now()) } else { last }));
+        if is_time {
+            eprintln!("\x01{} 0 ", n + 1)
+        }
+    }
+}
+/// The score has to start over and compute all its sounds right away (see lazy.rs)
+pub fn start_over(song: u64) -> ! {
+    if WASM {
+        std::fs::create_dir_all("cache").unwrap();
+        std::fs::write("cache/eager", format!("{song:016x}")).unwrap();
+        wait()
+    }
+    let r = std::env::current_exe()
+        .and_then(|x| std::process::Command::new(x).args(std::env::args_os().skip(1)).env("REKODO_EAGER", "1").status());
+    std::process::exit(r.ok().and_then(|x| x.code()).unwrap_or(1))
+}
+pub fn is_eager(song: u64) -> bool {
+    std::env::var_os("REKODO_EAGER").is_some() || WASM && std::fs::read_to_string("cache/eager").is_ok_and(|x| x == format!("{song:016x}"))
+}
+
 /// How many of the changed notes are finished, out of how many in the whole song. Only the browser version shows this
 static PROGRESS: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
 pub fn start_progress() {

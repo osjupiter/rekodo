@@ -11,6 +11,9 @@ pub fn on_hand() -> BTreeSet<String> {
     let t = fs::read_to_string(format!("{}/index.txt", sound_dir())).unwrap_or_default();
     t.lines().filter_map(|l| l.split(' ').next()).filter(|x| !x.is_empty()).map(|x| x.to_lowercase()).collect()
 }
+pub fn is_here(needed: &BTreeSet<String>) -> bool {
+    needed.is_subset(&on_hand())
+}
 /// Downloads the ones that are not here yet
 pub fn ensure(needed: &BTreeSet<String>) -> Result<(), String> {
     let missing = || -> Vec<String> { needed.difference(&on_hand()).cloned().collect() };

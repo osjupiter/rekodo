@@ -34,6 +34,14 @@ impl Clip {
         self.hash_key = hash_key(self.hash_key, format!("|{frame}").as_bytes());
         self
     }
+    pub fn is_missing(&self) -> bool {
+        fs::metadata(clip_path(self.hash_key)).is_err()
+    }
+    /// The number of a sound that the score has not computed yet (see lazy.rs)
+    pub fn not_computed(&self) -> Option<u64> {
+        let k = u64::from_str_radix(self.p.strip_prefix("blob:")?, 16).ok()?;
+        (self.is_missing() && fs::metadata(fetch_path(k)).is_err()).then_some(k)
+    }
 }
 /// Downloads a file. Once downloaded it stays in cache/downloads
 pub fn want_url(u: &str) {
@@ -106,7 +114,14 @@ pub fn add_blob(b: &[u8]) -> Result<String, String> {
     fs::create_dir_all("cache/downloads").unwrap();
     let t = temp_path(&q);
     fs::write(&t, b).and_then(|_| fs::rename(t, q)).map_err(|e| e.to_string())?;
+    NEW_BLOB.set(Some(k));
     Ok(format!("blob:{k:016x}"))
+}
+thread_local!(pub static NEW_BLOB: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) }); // the last one that was not here before
+/// Gives a file made by add_blob another name. Keeps the old one too if it was here before
+pub fn rename_blob(from: u64, to: u64) -> Result<(), String> {
+    let (a, b) = (fetch_path(from), fetch_path(to));
+    if NEW_BLOB.take() == Some(from) { fs::rename(a, b) } else { fs::copy(a, b).map(|_| ()) }.map_err(|e| e.to_string())
 }
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 pub fn b64(s: &[u8]) -> Option<Vec<u8>> {

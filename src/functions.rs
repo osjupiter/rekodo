@@ -1549,6 +1549,14 @@ const FIRST_MAPS: [&str; 8] = [
     "felixroos/dough-samples/main/Dirt-Samples",
     "felixroos/dough-samples/main/EmuSP12",
 ];
+const ALIAS_LIST: &str = "todepond/samples/main/tidal-drum-machines-alias";
+fn sound_lists() -> Vec<String> {
+    FIRST_MAPS.iter().chain([&ALIAS_LIST]).map(|x| format!("https://raw.githubusercontent.com/{x}.json")).collect()
+}
+/// Have the lists that find_sounds looks in been downloaded?
+pub fn has_sound_lists() -> bool {
+    sound_lists().iter().all(|u| assets::is_cached(u))
+}
 /// The name that was looked up and its real name (as when RolandTR909 is written TR909)
 pub fn find_sounds(expect: &std::collections::BTreeSet<String>) -> R<HashMap<String, String>> {
     let gh = "https://raw.githubusercontent.com/";
@@ -1557,13 +1565,11 @@ pub fn find_sounds(expect: &std::collections::BTreeSet<String>) -> R<HashMap<Str
         return Ok(o);
     }
     if crate::host::WASM {
-        let mut u: Vec<String> = FIRST_MAPS.iter().map(|x| format!("{gh}{x}.json")).collect();
-        u.push(format!("{gh}todepond/samples/main/tidal-drum-machines-alias.json"));
-        crate::host::want_all(&u);
+        crate::host::want_all(&sound_lists());
     }
     let mut extra = vec![];
     if expect.iter().any(|x| x.contains('_'))
-        && let Ok(t) = assets::fetch_url(&format!("{gh}todepond/samples/main/tidal-drum-machines-alias.json"))
+        && let Ok(t) = assets::fetch_url(&format!("{gh}{ALIAS_LIST}.json"))
         && let Ok(V::Obj(m)) = json(&String::from_utf8_lossy(&t))
     {
         for (k, b) in m.iter() {

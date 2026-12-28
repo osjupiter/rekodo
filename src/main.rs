@@ -29,7 +29,7 @@ mod voice;
 mod vorbis;
 mod webaudio;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     sync::{
         Mutex,
@@ -151,7 +151,24 @@ fn run_main() {
         pos.get(1).map_or("out.wav", |x| x),
     );
     let t = fs::read_to_string(src).unwrap_or_else(|e| die(format!("{src}: {e}")));
-    let (mut l, nbar, cps) = score::script(&t, opt("--bars").and_then(|x| x.parse().ok())).unwrap_or_else(|e| die(format!("{src}: {e}")));
+    let bars = opt("--bars").and_then(|x| x.parse().ok());
+    let song = assets::hash_key(0xcbf29ce484222325, format!("{bars:?} {t}").as_bytes());
+    let is_eager = host::is_eager(song);
+    if is_eager {
+        interp::lazy::turn_off()
+    }
+    let run_script = || score::script(&t, bars).unwrap_or_else(|e| die(format!("{src}: {e}")));
+    // The browser version runs several times for one score, so it keeps the list of notes
+    let kept_as = song ^ is_eager as u64;
+    let kept = if host::WASM { score::load(kept_as) } else { None };
+    let has_run = kept.is_none();
+    let (mut l, nbar, cps) = kept.unwrap_or_else(|| {
+        let x = run_script();
+        if host::WASM {
+            score::save(kept_as, &x)
+        }
+        x
+    });
     flush_denormals();
     if let Some(d) = opt("--strudel") {
         fs::write(&d, strudel(&t, &functions::SAMPLE_LIB.with_borrow(|r| r.file.clone())).unwrap_or_else(die)).unwrap();
@@ -181,21 +198,33 @@ fn run_main() {
     };
     let on_hand = fonts::on_hand();
     let variant = |v: &params::Params| (n(v, "n").unwrap_or(0.0) + 0.5).floor();
-    let mut search: BTreeSet<String> = l
-        .iter()
-        .filter_map(|(_, _, v)| source_name(v).filter(|s| !s.starts_with("gm_") && !(variant(v) == 0.0 && on_hand.contains(s))))
-        .chain(l.iter().flat_map(|x| s(&x.2, "ir")).map(|x| x.to_lowercase()))
-        .collect();
-    functions::SAMPLE_LIB.with_borrow(|r| {
-        for x in &r.sound {
-            search.remove(&x.0);
-        }
+    // --range 8:4 updates only the notes that start in the four bars from bar 8. Running again without it renders just the rest
+    let window = opt("--range").and_then(|x| {
+        let (a, b) = x.split_once(':')?;
+        Some(mixer::Window { start: a.parse().ok()?, length: b.parse().ok()?, total: nbar as f64 })
     });
-    let real_names = functions::find_sounds(&search).unwrap_or_else(die);
+    // Looking up names takes nine downloads. The browser version leaves that for later if the bars to render can do without
+    let hurry = window.filter(|_| host::WASM && !functions::has_sound_lists());
+    let names_to_find = |hurry: Option<mixer::Window>| {
+        let mut o: BTreeSet<String> = l
+            .iter()
+            .filter(|x| hurry.is_none_or(|w| w.has(x.0)))
+            .filter_map(|(_, _, v)| source_name(v).filter(|s| !s.starts_with("gm_") && !(variant(v) == 0.0 && on_hand.contains(s))))
+            .chain(l.iter().flat_map(|x| s(&x.2, "ir")).map(|x| x.to_lowercase()))
+            .collect();
+        functions::SAMPLE_LIB.with_borrow(|r| {
+            for x in &r.sound {
+                o.remove(&x.0);
+            }
+        });
+        o
+    };
+    let all_names = names_to_find(None);
+    let real_names = functions::find_sounds(&names_to_find(hurry)).unwrap_or_else(die);
     let t1 = t0.elapsed();
     let library = functions::SAMPLE_LIB.take();
     let lib = &library;
-    let (mut needed, mut used) = (BTreeSet::new(), BTreeSet::new());
+    let (mut needed, mut used) = (BTreeSet::new(), BTreeMap::new()); // soundfonts by name, and recordings by the name in the notes
     let mut ir = |v: &mut Vec<(String, ParamVal)>| {
         if let Some(x) = v.iter().find(|x| x.0 == "ir").map(|x| x.1.str()) {
             let i = v.iter().find(|x| x.0 == "i").and_then(|x| x.1.num()).unwrap_or(1.0);
@@ -206,8 +235,9 @@ fn run_main() {
                 die::<()>(format!("ir: {x} is not in samples"))
             }
             let j = k[i.max(0.0) as usize % k.len()];
-            used.insert(j);
-            v.iter_mut().find(|x| x.0 == "ir").unwrap().1 = ParamVal::Str(format!("#{:016x}@{}", lib.sound[j].2.hash_key, lib.sound[j].1));
+            let q = format!("#{:016x}@{}", lib.sound[j].2.hash_key, lib.sound[j].1);
+            used.insert(q.clone(), j);
+            v.iter_mut().find(|x| x.0 == "ir").unwrap().1 = ParamVal::Str(q);
             v.retain(|x| x.0 != "i")
         }
     };
@@ -240,52 +270,84 @@ fn run_main() {
         if let Some(t) = k.iter().map(|i| lib.sound[*i].1).min_by(|a, b| (a - m).abs().total_cmp(&(b - m).abs())) {
             let k: Vec<usize> = k.into_iter().filter(|i| lib.sound[*i].1 == t).collect();
             let i = k[b.rem_euclid(k.len() as f64) as usize];
-            v.insert("_sound".into(), ParamVal::Str(format!("#{:016x}@{t}", lib.sound[i].2.hash_key)));
+            let q = format!("#{:016x}@{t}", lib.sound[i].2.hash_key);
+            v.insert("_sound".into(), ParamVal::Str(q.clone()));
             if lib.sound[i].2.frame > 0 {
                 v.insert("_wt".into(), ParamVal::Num(lib.sound[i].2.frame as f64));
             }
-            used.insert(i);
+            used.insert(q, i);
         } else {
             needed.insert(s);
         }
     }
-    fonts::ensure(&needed).unwrap_or_else(die);
-    let used: Vec<usize> = used.into_iter().collect();
-    for r in par_map(&used, |_, i| assets::prepare(&lib.sound[*i].2, &lib.sound[*i].0)) {
+    let secs = nbar as f64 / cps + 2.0;
+    let file_name = dst.rsplit('/').next().unwrap();
+    let mix_dir = format!("cache/{file_name}");
+    // For a few bars, get only the sounds that they need
+    let new_plan = || mixer::Plan::new(fonts::sound_dir(), &l, cps, secs, &mix_dir).unwrap_or_else(die);
+    let mut plan = None;
+    let mut to_come = 0;
+    if window.is_some() && opt("--stem").is_none() {
+        // what this run needs is here by the time it renders, so these are the ones that the rest of the song needs
+        let recordings: BTreeSet<&usize> = used.values().collect();
+        to_come = needed.difference(&fonts::on_hand()).count() + recordings.iter().filter(|i| lib.sound[***i].2.is_missing()).count();
+        let p = new_plan();
+        let now = p.needed(window);
+        plan = Some(p);
+        needed.retain(|x| now.contains(x));
+        used.retain(|x, _| now.contains(x));
+        if hurry.is_some() && all_names.iter().any(|x| now.contains(x) && !real_names.contains_key(x)) {
+            functions::find_sounds(&all_names).unwrap_or_else(die);
+        }
+    }
+    // a new soundfont makes the old mixes out of date
+    if !fonts::is_here(&needed) {
+        fonts::ensure(&needed).unwrap_or_else(die);
+        plan = None
+    }
+    let used: Vec<(String, assets::Clip)> =
+        used.values().collect::<BTreeSet<_>>().into_iter().map(|i| (lib.sound[*i].0.clone(), lib.sound[*i].2.clone())).collect();
+    let to_compute: Vec<(&str, u64)> = used.iter().filter_map(|(name, x)| Some((name.as_str(), x.not_computed()?))).collect();
+    if !to_compute.is_empty() && !has_run {
+        run_script();
+    }
+    for (i, (name, k)) in to_compute.iter().enumerate() {
+        host::report(i, to_compute.len(), name);
+        if let Err(e) = interp::lazy::compute(*k) {
+            if is_eager {
+                die(e)
+            }
+            host::start_over(song)
+        }
+    }
+    host::report(0, 0, "");
+    for r in par_map(&used, |_, (name, x)| assets::prepare(x, name)) {
         r.unwrap_or_else(die)
     }
     host::wait_if_wanted();
     let t2 = t0.elapsed();
-    let secs = nbar as f64 / cps + 2.0;
-    // --range 8:4 updates only the notes that start in the four bars from bar 8. Running again without it renders just the rest
-    let window = opt("--range").and_then(|x| {
-        let (a, b) = x.split_once(':')?;
-        Some(mixer::Window { start: a.parse().ok()?, length: b.parse().ok()?, total: nbar as f64 })
-    });
-    let file_name = dst.rsplit('/').next().unwrap();
     if let Some(d) = opt("--stem") {
         fs::create_dir_all(&d).unwrap();
         for g in l.iter().map(|x| name(&x.2)).collect::<BTreeSet<_>>() {
             let h: Vec<_> = l.iter().filter(|x| name(&x.2) == g).cloned().collect();
-            let (o, _) = mixer::stem(fonts::sound_dir(), &h, cps, secs, &format!("cache/stem_{g}")).unwrap_or_else(die);
+            let o = mixer::stem(fonts::sound_dir(), &h, cps, secs, &format!("cache/stem_{g}")).unwrap_or_else(die);
             wav(&format!("{d}/{g}.wav"), &o, 0, o.len())
         }
         if dst == "-" {
             return eprintln!("wrote the stems to {d}");
         }
     }
-    let (o, changed) = mixer::render_song(fonts::sound_dir(), &l, cps, secs, &format!("cache/{file_name}"), window)
-        .and_then(|(o, k)| Ok((webaudio::run_master(o)?, k)))
-        .unwrap_or_else(die);
+    let (o, changed, left) = plan.unwrap_or_else(new_plan).render(fonts::sound_dir(), window);
+    let o = webaudio::run_master(o).unwrap_or_else(die);
     let t3 = t0.elapsed();
     wav(dst, &o, 0, o.len());
     let f = |a: std::time::Duration, b: std::time::Duration| (b - a).as_secs_f32();
-    let left = mixer::REMAINING.load(Relaxed);
     eprintln!(
-        "{nbar} bars, {} notes, {} rendered{}  (score {:.2} s, samples {:.2} s, audio {:.2} s, total {:.2} s)",
+        "{nbar} bars, {} notes, {} rendered{}{}  (score {:.2} s, samples {:.2} s, audio {:.2} s, total {:.2} s)",
         l.len(),
         changed.min(l.len()),
         if left > 0 { format!(", {left} left") } else { String::new() },
+        if to_come > 0 { format!(", {to_come} sounds to come") } else { String::new() },
         t1.as_secs_f32(),
         f(t1, t2),
         f(t2, t3),

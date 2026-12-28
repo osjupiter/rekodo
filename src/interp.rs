@@ -549,7 +549,10 @@ fn call_fun(f: &Rc<Func>, a: &[J]) -> R<J> {
 }
 fn call_inner(f: &Rc<Func>, a: &[J]) -> R<J> {
     if f.d.is_heavy {
-        return memo::cached_call(f, a, || exec_fun(f, a));
+        return memo::cached_call(f, a, || {
+            crate::host::report_call();
+            exec_fun(f, a)
+        });
     }
     exec_fun(f, a)
 }
@@ -791,7 +794,7 @@ pub fn stmt(b: &Stmt, e: &mut Vec<J>) -> R<Flow> {
             }
         }
         Stmt::Try(b, c, f) => {
-            let r = match (stmt(b, e), c) {
+            let r = match (if c.is_some() { lazy::right_away(|| stmt(b, e)) } else { stmt(b, e) }, c) {
                 (Err(x), Some(c)) => {
                     let v = catch(x)?;
                     fresh_scope(&c.2, e);
@@ -1053,11 +1056,16 @@ pub fn eval(s: &ExprNode, e: &mut Vec<J>) -> R<J> {
                     if *optional && g.absent() {
                         return Err(OPT_CHAIN.into());
                     }
+                    if let J::Func(g) = &g
+                        && let Some(x) = at_line(ln, lazy::call(g, a, e))?
+                    {
+                        return Ok(x);
+                    }
                     let a = eval_args(a, e)?;
                     return at_line(ln, call(&g, &a));
                 }
             };
-            let x = match eval(x, e) {
+            let x = match if &*n == "catch" { lazy::right_away(|| eval(x, e)) } else { eval(x, e) } {
                 Err(m) if &*n == "catch" => {
                     let v = catch(m)?;
                     let a = eval_args(a, e)?;
@@ -2609,6 +2617,8 @@ fn sort_js(v: &mut Vec<J>, before: &mut dyn FnMut(&J, &J) -> bool) {
     *v = o
 }
 // ---------- keeping computed results ----------
+#[path = "lazy.rs"]
+pub mod lazy;
 #[path = "memo.rs"]
 mod memo;
 // ---------- entry points ----------

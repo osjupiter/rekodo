@@ -24,6 +24,8 @@ jobs:
       - run: |
           cd playground
           sed -i -E "s#(['\"]\./[a-z_/]+\.(js|mjs|css|wasm|json|svg))(['\"])#\1?v=${GITHUB_SHA::8}\3#g" index.html bench.html bench.js app.js editor.js worker.js sounds.js box.js runner.js
+          # The renderer is by far the largest file, so its address only changes when the file does
+          sed -i -E "s#rekodo\.wasm\?v=[0-9a-f]+#rekodo.wasm?v=$(sha256sum rekodo.wasm | cut -c1-8)#" worker.js
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v4
         with:

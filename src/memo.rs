@@ -2,7 +2,7 @@
 use super::*;
 type H = std::collections::hash_map::DefaultHasher;
 /// Mixes a value into the key. None if it holds something opaque such as a pattern (not cached)
-fn hash_into(x: &J, h: &mut H, seen: &mut Vec<usize>) -> Option<()> {
+pub fn hash_into(x: &J, h: &mut H, seen: &mut Vec<usize>) -> Option<()> {
     let p = ptr(x);
     if p != 0 {
         if let Some(i) = seen.iter().position(|y| *y == p) {

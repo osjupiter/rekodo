@@ -2,7 +2,7 @@
 //! compiles the loop to short instructions on numbered registers, and runs them. If anything in the loop cannot be compiled, it does nothing and interp.rs runs the loop as usual. The answer is the same either way
 use crate::{
     interp::{
-        Func, Inner, J, Kind, TypedArray, arith, arr, call, construct, get_key, get_prop, iterate, load_ta, method, modulo, outer,
+        Func, Inner, J, Kind, TypedArray, arith, arr, call, construct, get_key, get_prop, iterate, lazy, load_ta, method, modulo, outer,
         rng_next, set_key, store_ta,
     },
     js::*,
@@ -832,6 +832,7 @@ impl Compiler<'_> {
                     return Ok(At::J(d));
                 }
                 match self.expr(f)? {
+                    At::K(J::Func(f)) if lazy::gives_address(&f, 0) => return Err(()), // interp.rs may put this off
                     At::K(J::Func(f)) => {
                         let mut v = vec![];
                         for (s, x) in a {

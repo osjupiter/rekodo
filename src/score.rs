@@ -110,3 +110,42 @@ pub fn script(src: &str, length: Option<f64>) -> Result<Song, String> {
     o.sort_by(|a, b| a.0.total_cmp(&b.0));
     Ok((o, bars, cps))
 }
+/// Keeps a song in cache/song, with the recordings its names stand for
+pub fn save(key: u64, x: &Song) {
+    // what the script did to the output of the whole song cannot be written down
+    if crate::webaudio::has_master() {
+        return;
+    }
+    let mut t = format!("{key:016x}\t{}\t{}\n", x.1, x.2.to_bits());
+    functions::SAMPLE_LIB.with_borrow(|r| {
+        for (name, pitch, c) in &r.sound {
+            t += &format!("sound\t{name}\t{pitch}\t{:016x}\t{}\t{}\n", c.hash_key, c.frame, c.p)
+        }
+    });
+    for x in &x.0 {
+        t += &to_line(x);
+        t.push('\n')
+    }
+    if x.0.iter().all(|x| from_line(&to_line(x)).as_ref() == Some(x)) {
+        let _ = std::fs::create_dir_all("cache").and_then(|_| std::fs::write("cache/song", t));
+    }
+}
+pub fn load(key: u64) -> Option<Song> {
+    let t = std::fs::read_to_string("cache/song").ok()?;
+    let mut lines = t.lines().peekable();
+    let mut head = lines.next()?.split('\t');
+    if head.next()? != format!("{key:016x}") {
+        return None;
+    }
+    let (bars, cps) = (head.next()?.parse().ok()?, f64::from_bits(head.next()?.parse().ok()?));
+    let mut sounds = vec![];
+    while let Some(l) = lines.next_if(|l| l.starts_with("sound\t")) {
+        let mut w = l.splitn(6, '\t').skip(1);
+        let (name, pitch) = (w.next()?.to_string(), w.next()?.parse().ok()?);
+        let hash_key = u64::from_str_radix(w.next()?, 16).ok()?;
+        sounds.push((name, pitch, crate::assets::Clip { hash_key, frame: w.next()?.parse().ok()?, p: w.next()?.into() }))
+    }
+    let notes = lines.map(from_line).collect::<Option<_>>()?;
+    functions::SAMPLE_LIB.with_borrow_mut(|r| r.sound = sounds);
+    Some((notes, bars, cps))
+}

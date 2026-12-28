@@ -353,6 +353,7 @@ pub struct Def {
     pub hash_key: u64,
     pub is_heavy: bool,
     pub is_light: Cell<u8>,
+    pub stays_inside: Cell<Option<bool>>, // for lazy.rs
 }
 pub type Line = Vec<Rc<Slot>>;
 pub struct Loop {
@@ -908,6 +909,7 @@ impl P {
             hash_key: self.hash_key(a),
             is_heavy,
             is_light: Cell::new(0),
+            stays_inside: Cell::new(None),
         })))
     }
     /// Expressions joined with a comma. The answer is the last one

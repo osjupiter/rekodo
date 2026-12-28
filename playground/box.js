@@ -37,14 +37,15 @@ export class Box {
     let room = UNUSED; const old = [...this.files].filter(([path]) => path.startsWith('cache/') && this.used.get(path) < since).sort((a, b) => this.used.get(b[0]) - this.used.get(a[0]))
     for (const [path, data] of old) if ((room -= data.byteLength) < 0) this.take(path)
   }
-  /** Runs until it finishes, calling load() for the files it asks for along the way */
+  /** Runs until it finishes, calling load() for the files it asks for along the way. Also returns how many sounds it asked for, and the seconds until all of them were here */
   async run(args, load) {
-    const since = this.runs + 1
+    const since = this.runs + 1, began = performance.now(); let sounds = 0, waited = 0
     for (let k = 0; k < 40; k++) {
       const r = await this.runOnce(args)
-      if (r.code !== RETRY_CODE) { if (!r.code) this.tidy(since); return r }
+      if (r.code !== RETRY_CODE) { if (!r.code) this.tidy(since); return { ...r, sounds, waited } }
       const wanted = this.readText('cache/wanted').trim().split('\n').map(x => x.split('\t'))
       for (const [path, data] of await load(wanted, p => this.read(p))) this.write(path, data)
+      sounds += wanted.filter(x => x[0] && x[0] !== 'fetch').length; waited = (performance.now() - began) / 1000
     }
     return { code: 1, log: 'Some sounds could not be loaded' }
   }

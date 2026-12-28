@@ -103,6 +103,10 @@ fn master() -> (J, Rc<Context>, Rc<Node>) {
 pub fn controller() -> J {
     master().0
 }
+/// Did the score touch the output of the whole song?
+pub fn has_master() -> bool {
+    MASTER.with_borrow(|x| x.is_some())
+}
 pub fn reset() {
     MASTER.set(None);
     NOW.set(0.0)

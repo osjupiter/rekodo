@@ -11,7 +11,7 @@ use crate::{
 };
 use std::io::{Read, Write};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicUsize, Ordering::Relaxed},
@@ -409,8 +409,8 @@ pub fn render_all(sz: &Samples, h: &[Event], cps: f64, start0: usize, m: usize, 
     }
     out
 }
-fn needed_sounds(d: &[Event]) -> std::collections::BTreeSet<String> {
-    let mut o = std::collections::BTreeSet::new();
+fn needed_sounds(d: &[Event]) -> BTreeSet<String> {
+    let mut o = BTreeSet::new();
     for (_, _, v) in d {
         o.insert(s(v, "_sound").or(s(v, "s")).unwrap_or_default());
         o.extend(s(v, "ir"));
@@ -427,8 +427,6 @@ pub struct Window {
     pub length: f64,
     pub total: f64,
 }
-/// Number of notes left for later
-pub static REMAINING: AtomicUsize = AtomicUsize::new(0);
 /// Changes smaller than this are rendered in one go
 const FEW: usize = 24;
 /// A rough cost of rendering one note, from the number of stacked waves and expensive effects
@@ -483,126 +481,104 @@ fn mix_header(sound_dir: &str, m: usize, cps: f64, flow: Option<&Flow>) -> Strin
 }
 impl Window {
     fn contains(&self, line: &str) -> bool {
-        let t: f64 = line.split('\t').next().and_then(|t| t.parse().ok()).unwrap_or(0.0);
+        self.has(line.split('\t').next().and_then(|t| t.parse().ok()).unwrap_or(0.0))
+    }
+    /// Is this time (in bars) in the window?
+    pub fn has(&self, t: f64) -> bool {
         (t - self.start).rem_euclid(self.total) < self.length
     }
 }
-/// How many notes differ from the mix in this folder: in the bars to update first, and in the whole song
-fn count_changes(
-    sound_dir: &str,
-    h: &[Event],
-    cps: f64,
-    m: usize,
-    dir: &str,
-    flow: Option<&Flow>,
-    within: Option<Window>,
-) -> [usize; 2] {
-    let before = std::fs::read_to_string(format!("{dir}/mix.haps")).unwrap_or_default();
-    let mut ml = before.lines();
-    let same = ml.next() == Some(mix_header(sound_dir, m, cps, flow).as_str());
-    let mut counts = BTreeMap::<&str, i32>::new();
-    for l in ml.filter(|_| same) {
-        *counts.entry(l).or_default() -= 1
-    }
-    let now: Vec<String> = h.iter().map(hash_key).collect();
-    for l in &now {
-        *counts.entry(l).or_default() += 1
-    }
-    let inside = |l: &str| within.is_none_or(|w| w.contains(l));
-    let changed: Vec<&str> = counts.iter().filter(|(_, c)| **c != 0).map(|(l, _)| *l).collect();
-    // the same rule as in update_mix: after a large change everything is rendered again
-    if changed.len() >= now.len() {
-        return [now.iter().filter(|l| inside(l)).count(), now.len()];
-    }
-    [changed.iter().filter(|l| inside(l)).count(), changed.len()]
+/// How the notes differ from the mix in one folder
+struct Changes {
+    dir: String,
+    header: String,
+    /// The notes of the old mix, or nothing if everything has to be rendered again
+    before: Vec<String>,
+    now: Vec<String>,
+    /// Each note that is not the same, and how many times to add it (or subtract it, below 0)
+    list: Vec<(String, i32)>,
 }
-/// Renders only the difference. Keeps the previous mix (before the end of the orbit) and its list of notes, subtracts the notes that are gone and adds the new ones
-pub fn update_mix(
-    sound_dir: &str,
-    h: &[Event],
-    cps: f64,
-    secs: f64,
-    dir: &str,
-    flow: Option<&Flow>,
-    target: Option<Window>,
-) -> (Stereo, usize) {
-    let m = (secs * SR as f64) as usize;
-    std::fs::create_dir_all(dir).unwrap();
-    let (fo, fh) = (format!("{dir}/mix.f32"), format!("{dir}/mix.haps"));
-    let postfix: Vec<String> = h.iter().map(hash_key).collect();
-    let header = mix_header(sound_dir, m, cps, flow);
-    let stretch = |o: &mut Stereo| {
-        o.l.resize(m, 0.0);
-        o.r.resize(m, 0.0)
-    };
-    let before = std::fs::read_to_string(&fh).unwrap_or_default();
-    let mut ml = before.lines();
-    let dupes = ml.next() == Some(header.as_str());
-    let mut counts = BTreeMap::<&str, i32>::new();
-    let mut o = Stereo::new(0);
-    if dupes && let Some(x) = load_mix(&fo, m) {
-        o = x;
-        for l in ml {
-            *counts.entry(l).or_default() -= 1
+impl Changes {
+    fn find(sound_dir: &str, h: &[Event], cps: f64, m: usize, dir: String, flow: Option<&Flow>) -> Changes {
+        let now: Vec<String> = h.iter().map(hash_key).collect();
+        let header = mix_header(sound_dir, m, cps, flow);
+        let text = std::fs::read_to_string(format!("{dir}/mix.haps")).unwrap_or_default();
+        let mut before: Vec<&str> = text.lines().collect();
+        let is_good =
+            before.first() == Some(&header.as_str()) && std::fs::metadata(format!("{dir}/mix.f32")).is_ok_and(|x| x.len() == m as u64 * 8);
+        before = if is_good { before.split_off(1) } else { vec![] };
+        let count = |before: &[&str]| {
+            let mut counts = BTreeMap::<&str, i32>::new();
+            for l in before {
+                *counts.entry(l).or_default() -= 1
+            }
+            for l in &now {
+                *counts.entry(l).or_default() += 1
+            }
+            counts.into_iter().filter(|x| x.1 != 0).map(|(l, c)| (l.to_string(), c)).collect::<Vec<_>>()
+        };
+        let mut list = count(&before);
+        // if the notes to subtract and add outnumber the song, dropping the old mix and rendering the new notes is faster
+        if !before.is_empty() && list.len() >= now.len() {
+            before.clear();
+            list = count(&[])
         }
+        Changes { dir, header, before: before.into_iter().map(String::from).collect(), list, now }
     }
-    let mut before: Vec<&str> = if counts.is_empty() { vec![] } else { before.lines().skip(1).collect() };
-    for l in &postfix {
-        *counts.entry(l).or_default() += 1
+    /// Is this note left for later? Only if there are many changes
+    fn waits(&self, l: &str, target: Option<Window>) -> bool {
+        self.list.len() > FEW && target.is_some_and(|s| !s.contains(l))
     }
-    // if the notes to subtract and add outnumber the song, dropping the old mix and rendering the new notes is faster
-    if !before.is_empty() && counts.values().filter(|c| **c != 0).count() >= postfix.len() {
-        before.clear();
-        counts.clear();
-        o = Stereo::new(0);
-        for l in &postfix {
-            *counts.entry(l).or_default() += 1
-        }
-    }
-    // changes outside the range wait, and the old notes stay for now
-    let many = counts.values().filter(|c| **c != 0).count() > FEW;
-    let outer = |l: &str| many && target.is_some_and(|s| !s.contains(l));
-    let left = counts.iter().filter(|(l, c)| **c != 0 && outer(l)).count();
-    REMAINING.fetch_add(left, Relaxed);
-    let now: Vec<&str> = if left == 0 {
-        postfix.iter().map(|x| x.as_str()).collect()
-    } else {
-        before.into_iter().filter(|l| outer(l)).chain(postfix.iter().map(|x| x.as_str()).filter(|l| !outer(l))).collect()
-    };
-    let mut d = vec![];
-    for (l, c) in counts {
-        if c != 0 && !outer(l) {
-            let Some(mut x) = from_line(l) else { continue };
-            x.2.insert("_level".into(), ParamVal::Num(n(&x.2, "_level").unwrap_or(1.0) * c as f64));
-            d.push(x)
-        }
-    }
-    if d.is_empty() {
-        stretch(&mut o);
-        return (o, 0);
-    }
-    d.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let sz = Samples::load(sound_dir, &needed_sounds(&d));
-    let a = ((d[0].0 / cps - 0.1) * SR as f64).max(0.0) as usize;
-    if a >= m {
-        stretch(&mut o);
-        return (o, 0);
-    }
-    let q = render_all(&sz, &d, cps, a, m - a, flow);
-    drop(sz);
-    for (o, q) in [(&mut o.l, q.l), (&mut o.r, q.r)] {
-        if o.is_empty() && a == 0 {
-            *o = q
-        } else {
-            o.resize(m, 0.0);
-            for (o, q) in o[a..].iter_mut().zip(&q) {
-                *o += q
+    /// The notes to render, with their level, and how many are left for later
+    fn events(&self, target: Option<Window>) -> (Vec<Event>, usize) {
+        let mut d = vec![];
+        let mut left = 0;
+        for (l, c) in &self.list {
+            if self.waits(l, target) {
+                left += 1
+            } else if let Some(mut x) = from_line(l) {
+                x.2.insert("_level".into(), ParamVal::Num(n(&x.2, "_level").unwrap_or(1.0) * *c as f64));
+                d.push(x)
             }
         }
+        d.sort_by(|a, b| a.0.total_cmp(&b.0));
+        (d, left)
     }
-    save_mix(&fo, &o).unwrap();
-    std::fs::write(&fh, header + "\n" + &now.join("\n") + "\n").unwrap();
-    (o, d.len())
+    /// Renders only the difference. Keeps the previous mix (before the end of the orbit) and its list of notes, subtracts the notes that are gone and adds the new ones.
+    /// Returns the mix and the number of notes rendered. The mix is empty if there is no sound yet
+    fn render(&self, sound_dir: &str, cps: f64, m: usize, flow: Option<&Flow>, target: Option<Window>) -> (Stereo, usize) {
+        let (fo, fh) = (format!("{}/mix.f32", self.dir), format!("{}/mix.haps", self.dir));
+        let mut o = if self.before.is_empty() { Stereo::new(0) } else { load_mix(&fo, m).expect("the mix was here a moment ago") };
+        let (d, _) = self.events(target);
+        let a = d.first().map_or(m, |x| ((x.0 / cps - 0.1) * SR as f64).max(0.0) as usize);
+        if a >= m {
+            return (o, 0);
+        }
+        let sz = Samples::load(sound_dir, &needed_sounds(&d));
+        let q = render_all(&sz, &d, cps, a, m - a, flow);
+        drop(sz);
+        for (o, q) in [(&mut o.l, q.l), (&mut o.r, q.r)] {
+            if o.is_empty() && a == 0 {
+                *o = q
+            } else {
+                o.resize(m, 0.0);
+                for (o, q) in o[a..].iter_mut().zip(&q) {
+                    *o += q
+                }
+            }
+        }
+        std::fs::create_dir_all(&self.dir).unwrap();
+        save_mix(&fo, &o).unwrap();
+        // the old notes of the bars that wait are still in the mix
+        let mut t = self.header.clone() + "\n";
+        let old = self.before.iter().filter(|l| self.waits(l, target));
+        for l in old.chain(self.now.iter().filter(|l| !self.waits(l, target))) {
+            t += l;
+            t.push('\n')
+        }
+        std::fs::write(&fh, t).unwrap();
+        (o, d.len())
+    }
 }
 /// cut / scut: a recording stops when the next one with the same number starts. The time it stops (seconds) is written into the note
 fn apply_cuts(h: &mut [Event], cps: f64) {
@@ -639,146 +615,191 @@ fn apply_cuts(h: &mut [Event], cps: f64) {
         }
     }
 }
-/// The whole song. What is sent to bus(n) is mixed first, and s("bus:n") plays that mix like an instrument. Returns the song and the number of notes rendered
-pub fn render_song(
-    sound_dir: &str,
-    h: &[Event],
+/// Notes that share one incremental mix
+struct Group {
+    /// The settings of the orbit, if they change along the way
+    flow: Option<Flow>,
+    changes: Changes,
+    /// Notes that read from a bus. They are rendered every time
+    from_bus: Vec<Event>,
+}
+/// What there is to do for a whole song, in order. What is sent to bus(n) is mixed first, and s("bus:n") plays that mix like an instrument
+pub struct Plan {
     cps: f64,
-    secs: f64,
-    dir: &str,
-    mut within: Option<Window>,
-) -> Result<(Stereo, usize), String> {
-    let mut h = h.to_vec();
-    apply_cuts(&mut h, cps);
-    let flow = Flow::scan(&h, cps);
-    // group by destination. "" is the main output, others are bus numbers
-    let mut target: BTreeMap<String, Vec<Event>> = BTreeMap::from([(String::new(), vec![])]);
-    for (a, d, v) in &h {
-        let mut v = v.clone();
-        for k in ["duckorbit", "duckdepth", "duckonset", "duckattack", "djf", "channels", "cut", "scut", "delaysync"] {
-            v.remove(k);
-        }
-        if n(&v, "gain").is_some_and(|g| g.abs() < 1e-4) {
-            continue;
-        }
-        let (bus, bg) = (v.remove("bus"), n(&v, "busgain").unwrap_or(1.0));
-        v.remove("busgain");
-        let sends = [has_echo(&v), is_on(&v, "room")];
-        let q = &flow[&out_key(&v)];
-        if !sends[0] {
-            for k in ["delay", "delaytime", "delayfeedback"] {
+    m: usize,
+    /// The bus number, or "" for the main output, which comes last
+    stages: Vec<(String, Vec<Group>)>,
+}
+impl Plan {
+    pub fn new(sound_dir: &str, h: &[Event], cps: f64, secs: f64, dir: &str) -> Result<Plan, String> {
+        let mut h = h.to_vec();
+        apply_cuts(&mut h, cps);
+        let flow = Flow::scan(&h, cps);
+        // group by destination. "" is the main output, others are bus numbers
+        let mut target: BTreeMap<String, Vec<Event>> = BTreeMap::from([(String::new(), vec![])]);
+        for (a, d, v) in &h {
+            let mut v = v.clone();
+            for k in ["duckorbit", "duckdepth", "duckonset", "duckattack", "djf", "channels", "cut", "scut", "delaysync"] {
                 v.remove(k);
             }
-        }
-        if !sends[1] {
-            for k in ["room", "ir"].into_iter().chain(REVERB_KEYS.map(|x| x.0)) {
-                v.remove(k);
+            if n(&v, "gain").is_some_and(|g| g.abs() < 1e-4) {
+                continue;
             }
-        }
-        if let Some(b) = bus {
-            let mut dup = v.clone();
-            for k in ["room", "ir", "delay", "delaytime", "delayfeedback", "orbit", "dry"].into_iter().chain(REVERB_KEYS.map(|x| x.0)) {
-                dup.remove(k);
+            let (bus, bg) = (v.remove("bus"), n(&v, "busgain").unwrap_or(1.0));
+            v.remove("busgain");
+            let sends = [has_echo(&v), is_on(&v, "room")];
+            let q = &flow[&out_key(&v)];
+            if !sends[0] {
+                for k in ["delay", "delaytime", "delayfeedback"] {
+                    v.remove(k);
+                }
             }
-            dup.insert("_level".into(), ParamVal::Num(bg));
-            target.entry(b.str()).or_default().push((*a, *d, dup))
+            if !sends[1] {
+                for k in ["room", "ir"].into_iter().chain(REVERB_KEYS.map(|x| x.0)) {
+                    v.remove(k);
+                }
+            }
+            if let Some(b) = bus {
+                let mut dup = v.clone();
+                for k in ["room", "ir", "delay", "delaytime", "delayfeedback", "orbit", "dry"].into_iter().chain(REVERB_KEYS.map(|x| x.0)) {
+                    dup.remove(k);
+                }
+                dup.insert("_level".into(), ParamVal::Num(bg));
+                target.entry(b.str()).or_default().push((*a, *d, dup))
+            }
+            if n(&v, "dry") == Some(0.0) && sends == [false; 2] {
+                continue;
+            }
+            if sends[0]
+                && let Some(x) = q.echoes.first()
+            {
+                v.insert("delaytime".into(), ParamVal::Num(x.1));
+                v.insert("delayfeedback".into(), ParamVal::Num(x.2));
+            }
+            if sends[1]
+                && let Some(x) = q.reverbs.first()
+            {
+                v.remove("ir");
+                v.extend(x.1.clone())
+            }
+            target.get_mut("").unwrap().push((*a, *d, v))
         }
-        if n(&v, "dry") == Some(0.0) && sends == [false; 2] {
-            continue;
-        }
-        if sends[0]
-            && let Some(x) = q.echoes.first()
-        {
-            v.insert("delaytime".into(), ParamVal::Num(x.1));
-            v.insert("delayfeedback".into(), ParamVal::Num(x.2));
-        }
-        if sends[1]
-            && let Some(x) = q.reverbs.first()
-        {
-            v.remove("ir");
-            v.extend(x.1.clone())
-        }
-        target.get_mut("").unwrap().push((*a, *d, v))
-    }
-    let m = (secs * SR as f64) as usize;
-    let mut sz = Samples(Default::default(), Default::default());
-    let mut counts = 0;
-    crate::host::start_progress();
-    let mut left: Vec<String> = target.keys().rev().cloned().collect();
-    loop {
-        let Some(i) = left
-            .iter()
-            .position(|k| (!k.is_empty() || left.len() == 1) && target[k].iter().flat_map(|x| bus_list(&x.2)).all(|b| !left.contains(&b)))
-        else {
-            return Err("a bus feeds back into itself".into());
-        };
-        let k = left.remove(i);
-        // orbits whose settings change, or that have djf or duck, keep a mix of their own and get their finish on every run
-        let mut cost_by_name = BTreeMap::<String, f64>::new();
-        for (_, d, v) in &target[&k] {
-            *cost_by_name.entry(s(v, "s").unwrap_or_default()).or_default() += cost(d / cps, v)
-        }
-        let mut extra: BTreeMap<(Option<String>, Option<String>), [Vec<Event>; 2]> = BTreeMap::new();
-        for x in &target[&k] {
-            let d = out_key(&x.2);
-            let d = if k.is_empty() && !flow[&d].is_uniform() { Some(d) } else { None };
-            let is_heavy = s(&x.2, "s").filter(|s| cost_by_name[s] > HEAVY);
-            extra.entry((d, is_heavy)).or_default()[!bus_list(&x.2).is_empty() as usize].push(x.clone())
-        }
-        let mut o = Stereo::new(m);
-        let folder = |d: &Option<String>, is_heavy: &Option<String>| {
-            let dir = match d {
-                Some(d) => format!("{dir}/out{}", d.replace('/', "_")),
-                None if k.is_empty() => dir.to_string(),
-                _ => format!("{dir}/bus{}", k.replace('/', "_")),
+        let m = (secs * SR as f64) as usize;
+        let mut stages = vec![];
+        let mut left: Vec<String> = target.keys().rev().cloned().collect();
+        while !left.is_empty() {
+            let Some(i) = left.iter().position(|k| {
+                (!k.is_empty() || left.len() == 1) && target[k].iter().flat_map(|x| bus_list(&x.2)).all(|b| !left.contains(&b))
+            }) else {
+                return Err("a bus feeds back into itself".into());
             };
-            is_heavy.as_ref().map_or(dir.clone(), |s| format!("{dir}/heavy_{}", s.replace('/', "_")))
-        };
-        if crate::host::WASM || within.is_some() {
-            let mut changed = [0; 2];
-            for ((d, x), [f, b]) in &extra {
-                let n = count_changes(sound_dir, f, cps, m, &folder(d, x), d.as_ref().map(|d| &flow[d]), within);
-                changed = [changed[0] + n[0] + b.len(), changed[1] + n[1] + b.len()]
+            let k = left.remove(i);
+            // orbits whose settings change, or that have djf or duck, keep a mix of their own and get their finish on every run
+            let mut cost_by_name = BTreeMap::<String, f64>::new();
+            for (_, d, v) in &target[&k] {
+                *cost_by_name.entry(s(v, "s").unwrap_or_default()).or_default() += cost(d / cps, v)
             }
-            crate::host::add_work(changed[1]);
-            // If the change is somewhere else in the song, a run for the bars being played would be a run for nothing
-            if k.is_empty() && changed[0] == 0 && counts == 0 && REMAINING.load(Relaxed) == 0 {
+            let mut extra: BTreeMap<(Option<String>, Option<String>), [Vec<Event>; 2]> = BTreeMap::new();
+            for x in &target[&k] {
+                let d = out_key(&x.2);
+                let d = if k.is_empty() && !flow[&d].is_uniform() { Some(d) } else { None };
+                let is_heavy = s(&x.2, "s").filter(|s| cost_by_name[s] > HEAVY);
+                extra.entry((d, is_heavy)).or_default()[!bus_list(&x.2).is_empty() as usize].push(x.clone())
+            }
+            let groups = extra.into_iter().map(|((d, is_heavy), [h, from_bus])| {
+                let folder = match &d {
+                    Some(d) => format!("{dir}/out{}", d.replace('/', "_")),
+                    None if k.is_empty() => dir.to_string(),
+                    _ => format!("{dir}/bus{}", k.replace('/', "_")),
+                };
+                let folder = is_heavy.map_or(folder.clone(), |s| format!("{folder}/heavy_{}", s.replace('/', "_")));
+                let flow = d.map(|d| flow[&d].clone());
+                Group { changes: Changes::find(sound_dir, &h, cps, m, folder, flow.as_ref()), flow, from_bus }
+            });
+            let groups = groups.collect();
+            stages.push((k, groups))
+        }
+        Ok(Plan { cps, m, stages })
+    }
+    /// The bars to update in each stage. If the change is somewhere else in the song, a run for the bars being played would be a run for nothing
+    fn windows(&self, mut within: Option<Window>) -> Vec<Option<Window>> {
+        let mut nothing_yet = true;
+        let mut o = vec![];
+        for (k, groups) in &self.stages {
+            if let Some(w) = within
+                && k.is_empty()
+                && nothing_yet
+                && groups.iter().all(|g| g.from_bus.is_empty() && g.changes.list.iter().all(|x| !w.contains(&x.0)))
+            {
                 within = None
             }
+            nothing_yet &= groups.iter().all(|g| g.changes.list.is_empty());
+            o.push(within)
         }
-        for ((d, is_heavy), [f, b]) in extra {
-            let q = d.as_ref().map(|d| &flow[d]);
-            let dir = folder(&d, &is_heavy);
-            let (mut x, c) = update_mix(sound_dir, &f, cps, secs, &dir, q, within);
-            counts += c;
-            if !b.is_empty() {
-                let mut y = Samples::load(sound_dir, &needed_sounds(&b));
-                y.1 = std::mem::take(&mut sz.1);
-                let z = render_all(&y, &b, cps, 0, m, q);
-                sz.1 = y.1;
-                for (a, b) in x.l.iter_mut().zip(z.l).chain(x.r.iter_mut().zip(z.r)) {
-                    *a += b
+        o
+    }
+    /// The sounds that render() is going to use
+    pub fn needed(&self, within: Option<Window>) -> BTreeSet<String> {
+        let mut o = BTreeSet::new();
+        for ((_, groups), w) in self.stages.iter().zip(self.windows(within)) {
+            for g in groups {
+                o.extend(needed_sounds(&g.changes.events(w).0));
+                o.extend(needed_sounds(&g.from_bus))
+            }
+        }
+        o
+    }
+    /// Returns the song, the number of notes rendered and the number left for later
+    pub fn render(self, sound_dir: &str, within: Option<Window>) -> (Stereo, usize, usize) {
+        let (cps, m) = (self.cps, self.m);
+        let mut buses = HashMap::<String, Stereo>::new();
+        let (mut count, mut left) = (0, 0);
+        crate::host::start_progress();
+        crate::host::add_work(self.stages.iter().flat_map(|x| &x.1).map(|g| g.changes.list.len() + g.from_bus.len()).sum());
+        let windows = self.windows(within);
+        for ((k, groups), within) in self.stages.into_iter().zip(windows) {
+            let mut o = Stereo::new(0);
+            for Group { flow, changes, from_bus } in groups {
+                left += changes.list.iter().filter(|x| changes.waits(&x.0, within)).count();
+                let (mut x, c) = changes.render(sound_dir, cps, m, flow.as_ref(), within);
+                count += c;
+                if !from_bus.is_empty() {
+                    let mut y = Samples::load(sound_dir, &needed_sounds(&from_bus));
+                    y.1 = std::mem::take(&mut buses);
+                    let z = render_all(&y, &from_bus, cps, 0, m, flow.as_ref());
+                    buses = y.1;
+                    add_up(&mut x, z)
                 }
-            }
-            if let Some(q) = q {
-                q.finish(&mut x)
-            }
-            if o.l.iter().all(|x| *x == 0.0) && o.r.iter().all(|x| *x == 0.0) {
-                o = x
-            } else {
-                for (a, b) in o.l.iter_mut().zip(x.l).chain(o.r.iter_mut().zip(x.r)) {
-                    *a += b
+                if let Some(q) = flow
+                    && x.len() > 0
+                {
+                    q.finish(&mut x)
                 }
+                add_up(&mut o, x)
             }
+            if o.len() == 0 {
+                o = Stereo::new(m)
+            }
+            if k.is_empty() {
+                return (o, count, left);
+            }
+            buses.insert(k, o);
         }
-        if k.is_empty() {
-            return Ok((o, counts));
+        unreachable!("the main output is the last stage")
+    }
+}
+/// Adds one mix to another. An empty one is silence
+fn add_up(o: &mut Stereo, x: Stereo) {
+    if o.len() == 0 {
+        *o = x
+    } else {
+        for (a, b) in o.l.iter_mut().zip(x.l).chain(o.r.iter_mut().zip(x.r)) {
+            *a += b
         }
-        sz.1.insert(k, o);
     }
 }
 /// One sound alone. Notes that go to a bus come out as they are before the bus
-pub fn stem(sound_dir: &str, h: &[Event], cps: f64, secs: f64, dir: &str) -> Result<(Stereo, usize), String> {
+pub fn stem(sound_dir: &str, h: &[Event], cps: f64, secs: f64, dir: &str) -> Result<Stereo, String> {
     let h: Vec<Event> = h
         .iter()
         .map(|x| {
@@ -789,13 +810,13 @@ pub fn stem(sound_dir: &str, h: &[Event], cps: f64, secs: f64, dir: &str) -> Res
             x
         })
         .collect();
-    render_song(sound_dir, &h, cps, secs, dir, None)
+    Ok(Plan::new(sound_dir, &h, cps, secs, dir)?.render(sound_dir, None).0)
 }
 /// Scheduled ducking of other orbits (time, onset, attack, depth). As in Strudel, it does nothing while the target orbit has not played yet
 type Ducks = Vec<(f64, f64, f64, f64)>;
 fn duck_plan(h: &[Event], cps: f64) -> BTreeMap<String, Ducks> {
     let mut o: BTreeMap<String, Ducks> = BTreeMap::new();
-    let mut is_on = std::collections::BTreeSet::new();
+    let mut is_on = BTreeSet::new();
     let numbers = |v: &Params, k: &str, d: f64| match v.get(k) {
         Some(ParamVal::List(l)) => l.iter().map(|x| x.num().unwrap_or(d)).collect(),
         Some(x) => vec![x.num().unwrap_or(d)],

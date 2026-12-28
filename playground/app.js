@@ -15,34 +15,50 @@ const saved = async (mode, f) => { const d = await db; return d && new Promise(o
 const recall = key => saved('readonly', s => s.get(key)), remember = (key, value) => saved('readwrite', s => s.put(value, key))
 
 // ----- The render worker -----
-const worker = new Worker('./worker.js', { type: 'module' }), jobs = new Map(); let jobCount = 0
+const worker = new Worker('./worker.js', { type: 'module' }), jobs = new Map(); let jobCount = 0, watched = 0, hasRenderer = false
 worker.onerror = e => say(`This browser could not run rekodo: ${e.message ?? 'unknown error'}`, true)
 worker.onmessage = async ({ data: d }) => {
-  if (d.progress) return showProgress(d.progress)
+  if (d.ready) { hasRenderer = true; return stage('Reading the score') }
+  if (d.progress) return d.id === watched && showProgress(d.progress)
   if (d.ask) {
-    try { const files = await loadSounds(d.wanted, (n, all) => busy(`Loading sounds ${n} / ${all}`)); busy('Reading the score'); worker.postMessage({ ask: d.ask, files }) } catch (e) { worker.postMessage({ ask: d.ask, error: e.message }) }
+    try { const files = await loadSounds(d.wanted, (n, all, name) => { if (d.id === watched) stage(`Loading sounds, ${n} of ${all}`, name) }); if (d.id === watched) stage('Preparing the notes'); worker.postMessage({ ask: d.ask, files }) } catch (e) { worker.postMessage({ ask: d.ask, error: e.message }) }
     return
   }
   jobs.get(d.id)(d); jobs.delete(d.id)
 }
-const ask = message => new Promise(ok => { const id = ++jobCount; jobs.set(id, ok); worker.postMessage({ id, ...message }) })
+const ask = (message, id = ++jobCount) => new Promise(ok => { jobs.set(id, ok); worker.postMessage({ id, ...message }) })
+// The progress of this one is shown
+const askAndWatch = message => { watched = jobCount + 1; return ask(message) }
 
 // ----- "Rendering 43%" -----
-// Appears only when something takes longer than a moment, so quick edits do not flicker
-let share = null, busyTimer, busyArgs = [], busySince = 0
+// While something is going on, a light runs around the record, and the line under it says what. When sound is already playing,
+// it appears only if that takes longer than a moment, so quick edits do not flicker
+let share = null, busyTimer, busyText = '', busyDetail = '', busySince = 0, stageSince = 0
+const isBusy = () => $('busy').classList.contains('on')
 function busy(text, part = null, detail = '') {
-  busyArgs = [text, part, detail]; share = part; const e = $('busy'), full = detail ? `${text} (${detail})` : text
+  if (text !== busyText) stageSince = performance.now()
+  busyText = text; busyDetail = detail; share = part; const e = $('busy')
   if (part === null) e.removeAttribute('aria-valuenow'); else e.setAttribute('aria-valuenow', Math.round(part * 100))
-  e.setAttribute('aria-valuetext', full); if (e.classList.contains('on')) { e.textContent = full; draw() } else busyTimer ??= setTimeout(() => { busySince = performance.now(); e.classList.add('on'); busy(...busyArgs) }, 350)
+  if (isBusy()) showBusy(); else if (!playing) startBusy(); else busyTimer ??= setTimeout(startBusy, 350)
 }
+function startBusy() { clearTimeout(busyTimer); busyTimer = null; busySince = performance.now(); $('busy').classList.add('on'); showBusy() }
+function showBusy() {
+  const s = Math.floor((performance.now() - stageSince) / 1000), e = $('busy'), full = busyText + (busyDetail && ` (${busyDetail})`) + (s >= 2 ? `, ${s} s` : ''); if (e.textContent !== full) { e.textContent = full; e.setAttribute('aria-valuetext', full) }
+  draw()
+}
+setInterval(() => { if (isBusy() && working) showBusy() }, 500)
 function idle() {
   clearTimeout(busyTimer); busyTimer = null; share = null; const e = $('busy')
   setTimeout(() => { if (!busyTimer && !working) { e.classList.remove('on'); draw() } }, Math.max(0, busySince + 500 - performance.now()))
 }
+// What happens before there are notes to count. The page also prepares the first bars before anyone presses Play, and stays quiet about that
+const stage = (text, detail) => { if (working) busy(text, share, detail) }
 // A render goes in steps, and each step reports against what was left before it. All of them count toward the same total.
 // It says 99% until the whole song is done
 let total = 0, peak = 0
-function showProgress([done, left]) {
+function showProgress([done, left, name]) {
+  if (name !== undefined) return left ? stage(`Computing sounds, ${done + 1} of ${left}`, name) : stage('Computing the sounds in the score', `${done} so far`)
+  if (!working) return
   total ||= left; if (!total) return
   peak = Math.max(peak, Math.min(total, total - left + done))
   busy(`Rendering ${Math.min(99, Math.floor(peak / total * 100))}%`, Math.min(.99, peak / total), `${peak.toLocaleString('en')} of ${count(total, 'note')}`)
@@ -53,8 +69,8 @@ let ac, playing, notes = [], soundNames = [], length = 0, bars = 0, working = fa
 let waiting = false, dragged = null, jumped = false, rest = 0, last, whole, clearGlow
 // Has the sound at this second been rendered yet?
 const isReady = t => complete || wrap(t / length * bars - ready[0], bars) < ready[1]
-// If playback catches up with the render, hold it until the next part is done
-setInterval(() => { if (!playing || waiting || isReady(position() + .25)) return; waiting = true; ac.suspend(); say('Still rendering this part. It plays as soon as it is ready') }, 60)
+// If playback catches up with the render, hold it until the next part is done. If an error stopped the render, there is no next part
+setInterval(() => { if (!playing || waiting || isReady(position() + .25)) return; if (!working) return halt(); waiting = true; ac.suspend(); say('Still rendering this part. It plays as soon as it is ready') }, 60)
 const position = () => playing ? (ac.currentTime - playing.t0) % length : 0
 function silence(fade = .02) {
   if (waiting) { waiting = false; ac.resume() }
@@ -93,40 +109,56 @@ function toWav(b) {
   return o
 }
 let running = null, renders = 0, held = false, movedAt = 0, startUp = Infinity
-const usual = { time: 0, notes: 0 }
-/** A guess, in seconds, of how long the notes that are left will take: starting up, plus the time per note.
+const usual = { time: 0, notes: 0 }; let perSound = .1
+/** Learns from the last step how fast this machine is. Returns a guess, in seconds, for a step with this many notes and new sounds: starting up, plus the time for each.
     A step with few notes says little, so it is averaged with a hundred usual ones */
-function restTime(log) {
-  const [, done, left] = log.match(/(\d+) rendered(?:, (\d+) left)?/).map(Number), [, score, samples, total] = log.match(/score ([\d.]+) s, samples ([\d.]+) s, .*total ([\d.]+) s/).map(Number)
+function speed({ log, sounds, waited }) {
+  const done = +log.match(/(\d+) rendered/)[1], [, score, samples, total] = log.match(/score ([\d.]+) s, samples ([\d.]+) s, .*total ([\d.]+) s/).map(Number)
   // The score runs its slow functions only the first time
   const work = total - Math.max(0, score + samples - .5); startUp = Math.min(startUp, work); const time = work - startUp * .8
-  usual.time += time; usual.notes += done; const k = usual.notes > 300 ? 100 : 0
-  return startUp + (time + k * usual.time / usual.notes) / Math.max(1, done + k) * (left || 0)
+  usual.time += time; usual.notes += done; const k = usual.notes > 300 ? 100 : 0, perNote = (time + k * usual.time / usual.notes) / Math.max(1, done + k)
+  if (sounds) perSound = waited / sounds
+  return (notes, sounds) => startUp + sounds * perSound + notes * perNote
 }
 // While a slider is being dragged, wait for it to rest before starting the long part, which cannot be interrupted
 const calm = async () => { while (held && !again && performance.now() - movedAt < 400) await new Promise(ok => setTimeout(ok, 30)) }
+// The first bars, rendered when the page opens, so that Play has something to play. A result is used once, and only for the same score
+let early = null
+const FIRST = ['--range', '0:4']
+function prepare() {
+  early = null; const { connection, deviceMemory } = navigator; if (connection?.saveData || deviceMemory < 2) return
+  const file = loaded, go = () => { if (document.hidden) return document.addEventListener('visibilitychange', go, { once: true }); if (loaded === file && !working && !last && !early) { const score = editor.score; early = { score, id: jobCount + 1, done: ask({ score, args: FIRST }) } } }
+  setTimeout(go, 100)
+}
+async function render(score, args) {
+  const e = early; early = null
+  if (e?.score === score && String(args) === String(FIRST)) { watched = e.id; const d = await e.done; if (!d.error) return d }
+  return askAndWatch({ score, args })
+}
 /** Renders the score. Plays it while it renders, unless `silent` */
 async function play(from = 0, silent = false) {
   ac ??= new AudioContext({ sampleRate: 48000 }); if (!waiting && !silent) ac.resume()
   if (working) { again = true; return }
-  working = true; $('play').disabled = true; if (share === null) busy('Reading the score'); else busy('Rendering', 0)
+  working = true; $('play').disabled = true; if (share !== null) busy('Rendering', 0); else busy(hasRenderer ? 'Reading the score' : 'Loading the renderer')
   const began = performance.now(), text = editor.text, score = editor.score, before = notes, seconds = () => `${((performance.now() - began) / 1000).toFixed(1)} s`
   // Render the bars just ahead of what is playing, swap them in, then do the rest. A small edit is done in one go.
   // Only when the rest would not be ready in time does it go in more steps, because each step costs the same again for starting up
   let first = true, heard, failed = false; const quiet = silent && !playing; running = text; total = peak = 0
-  for (let size = quiet ? Infinity : 4; ; size *= 3) {
+  for (let size = quiet ? Infinity : 4; ;) {
     if (!first && size >= bars) size = Infinity
     const at = playing ? position() : from, bar = length && at ? Math.floor(at / length * bars) - 1 : 0, span = size + (bar ? 1 : 0); jumped = false
-    const d = await ask({ score, args: size === Infinity ? [] : ['--range', `${bar}:${span}`] }); renders++
+    const d = await render(score, size === Infinity ? [] : ['--range', `${bar}:${span}`]); renders++
     if (d.error) { say(d.error.replace(/^song\.js: /, '').replace(/^l/, 'L'), true); failed = true; break }
-    const buffer = toBuffer(d.channels), m = d.log.match(/(\d+) bars, (\d+) notes, (\d+) rendered/), old = length, p = position(), more = /\d+ left/.test(d.log)
-    bars = +m[1]; length = buffer.duration - 2; const later = t => more && wrap(t - bar, bars) >= span
-    notes = d.notes.trim().split('\n').filter(Boolean).map(line => { const [t, n, v] = line.split('\t'), o = JSON.parse(v); return { t: +t, n: +n, sound: o.s, gain: o.gain ?? 1, pitch: o.note, later: !complete && later(+t), line } })
-    if (before.length) { const left = new Map(); for (const x of before) left.set(x.line, (left.get(x.line) ?? 0) + 1); for (const x of notes) { const k = left.get(x.line) ?? 0; if (k) left.set(x.line, k - 1); else x.glow = true } }
-    complete = !more; ready = [bar, span]; drawRecord(); last = { buffer, text }
+    const buffer = toBuffer(d.channels), m = d.log.match(/(\d+) bars, (\d+) notes, (\d+) rendered/), old = length, p = position(), more = /\d+ left/.test(d.log), wasComplete = complete
+    bars = +m[1]; length = buffer.duration - 2; complete = !more; ready = [bar, span]; last = { buffer, text }
     if (quiet) rest = 0
     else if (first) { start(buffer, (playing ? old ? p : 0 : old ? from : 0) % length); heard = seconds() }
     else if (playing) carryOn(buffer)
+    // Sound first, then the picture
+    const later = t => !wasComplete && more && wrap(t - bar, bars) >= span
+    notes = d.notes.trim().split('\n').filter(Boolean).map(line => { const [t, n, v] = line.split('\t'), o = JSON.parse(v); return { t: +t, n: +n, sound: o.s, gain: o.gain ?? 1, pitch: o.note, later: later(+t), line } })
+    if (before.length) { const left = new Map(); for (const x of before) left.set(x.line, (left.get(x.line) ?? 0) + 1); for (const x of notes) { const k = left.get(x.line) ?? 0; if (k) left.set(x.line, k - 1); else x.glow = true } }
+    drawRecord()
     if (waiting && isReady(position() + .25)) { waiting = false; ac.resume() }
     if (waiting) say('Still rendering this part. It plays as soon as it is ready')
     else if (more) say(before.length ? `This part was updated in ${heard}. Rendering the rest` : `Started playing after ${heard}. Rendering the rest`)
@@ -135,8 +167,14 @@ async function play(from = 0, silent = false) {
       clearTimeout(clearGlow); clearGlow = setTimeout(() => { for (const x of notes) x.glow = false; drawRecord() }, 1600); whole = { buffer, text }; break
     }
     first = false; await calm(); if (again || jumped) break // a control or the position moved, so do that first
-    // An edit should not wait longer than about 5 seconds behind the one before it
-    if (restTime(d.log) < Math.min(before.length ? 5 : Infinity, .8 * (playing ? wrap((bar + span) * length / bars - position(), length) : Infinity))) size = Infinity
+    // Is there time for all the rest? An edit should not wait longer than about 5 seconds behind the one before it
+    const left = +d.log.match(/(\d+) left/)[1], toCome = +(d.log.match(/(\d+) sounds to come/)?.[1] ?? 0), guess = speed(d)
+    const time = Math.min(before.length ? 5 : Infinity, .8 * (playing ? wrap((bar + span) * length / bars - position(), length) : Infinity))
+    if (guess(left, toCome) < time) { size = Infinity; continue }
+    // If not, the next step takes as many bars as there is time for
+    const key = x => `${x.sound} ${x.pitch}`, isDone = x => wrap(x.t - bar, bars) < span, known = new Set(notes.filter(isDone).map(key)), next = playing ? Math.floor(position() / length * bars) - 1 : bar
+    const fits = n => { const l = notes.filter(x => !isDone(x) && wrap(x.t - next, bars) < n + 1); return guess(Math.min(left, l.length), Math.min(toCome, new Set(l.map(key).filter(k => !known.has(k))).size)) < time }
+    size *= before.length ? 3 : [4, 3, 2].find(k => fits(size * k)) ?? 2
   }
   working = false; running = null; $('play').disabled = false
   if (again || jumped && !complete) { again = false; return play(0, silent) }
@@ -193,10 +231,15 @@ function draw() {
   const c = canvas.getContext('2d'), turn = length ? shown() / length * TURN : 0
   c.setTransform(1, 0, 0, 1, 0, 0); c.clearRect(0, 0, R * 2, R * 2); c.translate(R, R); c.save(); c.rotate(NEEDLE - (still.matches ? 0 : turn)); c.drawImage(disc, -R, -R); c.restore()
   c.strokeStyle = colour('--rim'); c.lineWidth = Math.max(1.5, R * .008); circle(c, R * .985); c.stroke()
-  if (working && share !== null && $('busy').classList.contains('on')) { c.strokeStyle = '#ff6a4d'; c.lineWidth = R * .03; c.lineCap = 'round'; circle(c, R * .98, -Math.PI / 2, -Math.PI / 2 + share * TURN); c.stroke(); c.lineCap = 'butt' }
+  if (working && isBusy()) {
+    c.lineWidth = R * .03; c.lineCap = 'round'
+    if (share !== null) { c.strokeStyle = '#ff6a4d'; circle(c, R * .98, -Math.PI / 2, -Math.PI / 2 + share * TURN); c.stroke() }
+    if (!still.matches) { const a = performance.now() / 1800 % 1 * TURN; for (let i = 0; i < 8; i++) { c.strokeStyle = '#fffaf0'; c.globalAlpha = (i + 1) / 8; circle(c, R * .98, a + i * .07, a + (i + 1) * .07); c.stroke() } c.globalAlpha = 1 }
+    c.lineCap = 'butt'
+  }
   c.rotate(NEEDLE + (still.matches ? turn : 0)); c.strokeStyle = '#fffaf0'; c.lineWidth = Math.max(2, R * .008); c.beginPath(); c.moveTo(R * .35, 0); c.lineTo(R * .99, 0); c.stroke(); c.fillStyle = '#fffaf0'; c.beginPath(); c.arc(R * .35, 0, R * .015, 0, 7); c.fill()
 }
-const tick = () => { if (playing && dragged === null) { draw(); showPosition() } requestAnimationFrame(tick) }
+const tick = () => { if (playing && dragged === null) { draw(); showPosition() } else if (working && isBusy()) draw(); requestAnimationFrame(tick) }
 
 // ----- Position: drag the bar, or turn the record -----
 const shown = () => dragged ?? (playing ? position() : rest)
@@ -281,6 +324,7 @@ async function open() {
   const file = $('song').value; loaded = null; clearTimeout(saveTimer); remember('last', file)
   const text = await recall(file) ?? await fetch('./' + file, { cache: 'no-cache' }).then(r => r.text()); editor.score = text; loaded = file; notes = []; complete = false; whole = null
   if (!playing && !working) { length = bars = rest = 0; last = null; $('now').value = '0:00'; drawRecord() }
+  prepare()
 }
 $('song').onchange = open; const before = await recall('last'); if (songs.some(x => x.file === before)) $('song').value = before
 await open(); tick()
