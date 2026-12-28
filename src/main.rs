@@ -172,7 +172,7 @@ fn run_main() {
     let pos: Vec<&String> =
         av.iter().enumerate().filter(|(i, x)| !x.starts_with("--") && (*i == 0 || !av[i - 1].starts_with("--"))).map(|x| x.1).collect();
     let (src, dst) = (
-        pos.first().map_or(if fs::exists("song.js").unwrap_or(false) { "song.js" } else { "kyoku.js" }, |x| x),
+        pos.first().map_or(if !fs::exists("song.js").unwrap_or(false) && fs::exists("kyoku.js").unwrap_or(false) { "kyoku.js" } else { "song.js" }, |x| x),
         pos.get(1).map_or("out.wav", |x| x),
     );
     let t = fs::read_to_string(src).unwrap_or_else(|e| die(format!("{src}: {e}")));

@@ -45,7 +45,7 @@ function showProgress({ done, total }) {
 
 // ----- Playback -----
 let ac, playing, notes = [], soundNames = [], length = 0, bars = 0, working = false, again = false, complete = false, ready = [0, 0]
-let waiting = false, dragged = null, jumped = false, rest = 0, last, wav, clearGlow
+let waiting = false, dragged = null, jumped = false, rest = 0, last, whole, clearGlow
 // Has the sound at this second been rendered yet?
 const isReady = t => complete || wrap(t / length * bars - ready[0], bars) < ready[1]
 // If playback catches up with the render, hold it until the next part is done
@@ -54,7 +54,7 @@ const position = () => playing ? (ac.currentTime - playing.t0) % length : 0
 function silence(fade = .02) {
   if (waiting) { waiting = false; ac.resume() }
   if (!playing) return
-  const { source, gain } = playing; rest = position(); gain.gain.setTargetAtTime(0, ac.currentTime, fade / 3); source.stop(ac.currentTime + fade * 2); playing = null; $('stop').disabled = true
+  const { source, gain } = playing; rest = position(); gain.gain.setTargetAtTime(0, ac.currentTime, fade / 3); source.stop(playing.buffer.freeAt = ac.currentTime + fade * 2); playing = null; $('stop').disabled = true
 }
 const voice = buffer => { const source = ac.createBufferSource(), gain = ac.createGain(); source.buffer = buffer; source.loop = true; source.loopEnd = length; source.connect(gain).connect(ac.destination); return { source, gain, buffer } }
 function start(buffer, from) {
@@ -62,8 +62,24 @@ function start(buffer, from) {
   playing = { ...v, t0: t - from }; last = { buffer, text: last?.text }; $('stop').disabled = false
 }
 // Swap in a more complete render of the same song, to the sample
-function carryOn(buffer) { const t = ac.currentTime + .06, p = (t - playing.t0) % length, v = voice(buffer); v.source.start(t, p); playing.source.stop(t); playing = { ...v, t0: t - p } }
+function carryOn(buffer) { const t = ac.currentTime + .06, p = (t - playing.t0) % length, v = voice(buffer); v.source.start(t, p); playing.source.stop(playing.buffer.freeAt = t); playing = { ...v, t0: t - p } }
 
+// A song takes 0.4 MB per second, so buffers are used again as soon as nothing plays them, instead of leaving them to the garbage collector
+const pool = []
+function toBuffer(channels) {
+  const n = channels[0].length, busy = b => b === playing?.buffer || b === last?.buffer && !playing || b.freeAt > ac.currentTime
+  for (let i = pool.length; i--;) if (pool[i].length !== n) pool.splice(i, 1)
+  let b = pool.find(b => !busy(b)); if (!b) { b = ac.createBuffer(2, n, 48000); if (pool.length < 2) pool.push(b) }
+  channels.forEach((x, c) => { b.copyToChannel(x, c); x.buffer.transfer?.(0) }) // transfer(0) gives the memory back right away
+  return b
+}
+// The same 24-bit WAV the renderer made
+function toWav(b) {
+  const l = b.getChannelData(0), r = b.getChannelData(1), n = b.length, o = new Uint8Array(44 + n * 6), v = new DataView(o.buffer), text = (at, s) => { for (let i = 0; i < 4; i++) o[at + i] = s.charCodeAt(i) }
+  text(0, 'RIFF'); v.setUint32(4, 36 + n * 6, true); text(8, 'WAVE'); text(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 2, true); v.setUint32(24, 48000, true); v.setUint32(28, 288000, true); v.setUint16(32, 6, true); v.setUint16(34, 24, true); text(36, 'data'); v.setUint32(40, n * 6, true)
+  for (let i = 0, k = 44; i < n; i++, k += 6) { const x = l[i] * 8388608, y = r[i] * 8388608; o[k] = x; o[k + 1] = x >> 8; o[k + 2] = x >> 16; o[k + 3] = y; o[k + 4] = y >> 8; o[k + 5] = y >> 16 }
+  return o
+}
 /** Renders the score. Plays it while it renders, unless `silent` */
 async function play(from = 0, silent = false) {
   ac ??= new AudioContext({ sampleRate: 48000 }); if (!waiting && !silent) ac.resume()
@@ -77,7 +93,7 @@ async function play(from = 0, silent = false) {
     const at = playing ? position() : from, bar = length && at ? Math.floor(at / length * bars) - 1 : 0, span = size + (bar ? 1 : 0); jumped = false
     const d = await ask({ score, args: size === Infinity ? [] : ['--range', `${bar}:${span}`] })
     if (d.error) { say(d.error.replace(/^song\.js: /, '').replace(/^l/, 'L'), true); failed = true; break }
-    const buffer = await ac.decodeAudioData(d.wav.slice().buffer), m = d.log.match(/(\d+) bars, (\d+) notes, (\d+) rendered/), old = length, p = position(), more = /\d+ left/.test(d.log)
+    const buffer = toBuffer(d.channels), m = d.log.match(/(\d+) bars, (\d+) notes, (\d+) rendered/), old = length, p = position(), more = /\d+ left/.test(d.log)
     bars = +m[1]; length = buffer.duration - 2; const later = t => more && wrap(t - bar, bars) >= span
     notes = d.notes.trim().split('\n').filter(Boolean).map(line => { const [t, n, v] = line.split('\t'), o = JSON.parse(v); return { t: +t, n: +n, sound: o.s, gain: o.gain ?? 1, pitch: o.note, later: !complete && later(+t), line } })
     if (before.length) { const left = new Map(); for (const x of before) left.set(x.line, (left.get(x.line) ?? 0) + 1); for (const x of notes) { const k = left.get(x.line) ?? 0; if (k) left.set(x.line, k - 1); else x.glow = true } }
@@ -90,7 +106,7 @@ async function play(from = 0, silent = false) {
     else if (more) say(before.length ? `This part was updated in ${heard}. Rendering the rest` : `Started playing after ${heard}. Rendering the rest`)
     else {
       say(first ? `Rendered ${count(+m[3], 'note')} of ${(+m[2]).toLocaleString('en')} in ${seconds()}` : `${before.length ? 'Updated' : 'Started playing'} after ${heard}. The whole song took ${seconds()}`)
-      clearTimeout(clearGlow); clearGlow = setTimeout(() => { for (const x of notes) x.glow = false; drawRecord() }, 1600); wav = { bytes: d.wav, text }; break
+      clearTimeout(clearGlow); clearGlow = setTimeout(() => { for (const x of notes) x.glow = false; drawRecord() }, 1600); whole = { buffer, text }; break
     }
     first = false; if (again || jumped) break // a control or the position moved, so do that first
   }
@@ -112,8 +128,8 @@ async function exportAs(format) {
   try {
     // Finish the render first, whatever state it is in
     if (working) { say('The export starts when the render is done'); await finished() }
-    if (wav?.text !== editor.text || !complete) { say('Rendering the song for the export'); if (!await play(0, true)) return }
-    save(new Blob([wav.bytes], { type: 'audio/wav' }), `${slug()}.wav`)
+    if (whole?.text !== editor.text || !complete) { say('Rendering the song for the export'); if (!await play(0, true)) return }
+    save(new Blob([toWav(whole.buffer)], { type: 'audio/wav' }), `${slug()}.wav`)
   } finally { exporting = false; $('export').disabled = false }
 }
 const menu = open => { $('formats').hidden = !open; $('export').setAttribute('aria-expanded', open); if (open) $('formats').querySelector('button').focus() }
@@ -232,7 +248,7 @@ matchMedia('(prefers-color-scheme: dark)').onchange = () => { colours.clear(); d
 const songs = await fetch('./songs.json').then(r => r.json()); $('song').replaceChildren(...songs.map(x => new Option(x.name, x.file)))
 async function open() {
   const file = $('song').value; loaded = null; clearTimeout(saveTimer); remember('last', file)
-  const text = await recall(file) ?? await fetch('./' + file, { cache: 'no-cache' }).then(r => r.text()); editor.score = text; loaded = file; notes = []; complete = false; wav = null
+  const text = await recall(file) ?? await fetch('./' + file, { cache: 'no-cache' }).then(r => r.text()); editor.score = text; loaded = file; notes = []; complete = false; whole = null
   if (!playing && !working) { length = bars = rest = 0; last = null; $('now').value = '0:00'; drawRecord() }
 }
 $('song').onchange = open; const before = await recall('last'); if (songs.some(x => x.file === before)) $('song').value = before
