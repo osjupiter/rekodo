@@ -9,7 +9,8 @@ const say = (text, error = false) => { $('message').textContent = text; $('messa
 const count = (n, word) => `${n.toLocaleString('en')} ${word}${n === 1 ? '' : 's'}`
 
 // ----- Saved scores -----
-const db = new Promise(ok => { try { const r = indexedDB.open('rekodo', 1); r.onupgradeneeded = () => r.result.createObjectStore('scores'); r.onsuccess = () => ok(r.result); r.onerror = () => ok(null) } catch { ok(null) } })
+// ?fresh starts from the original examples and saves nothing
+const db = new Promise(ok => { if (new URLSearchParams(location.search).has('fresh')) return ok(null); try { const r = indexedDB.open('rekodo', 1); r.onupgradeneeded = () => r.result.createObjectStore('scores'); r.onsuccess = () => ok(r.result); r.onerror = () => ok(null) } catch { ok(null) } })
 const saved = async (mode, f) => { const d = await db; return d && new Promise(ok => { try { const r = f(d.transaction('scores', mode).objectStore('scores')); r.onsuccess = () => ok(r.result); r.onerror = () => ok(null) } catch { ok(null) } }) }
 const recall = key => saved('readonly', s => s.get(key)), remember = (key, value) => saved('readwrite', s => s.put(value, key))
 

@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>rekodo playground: benchmark and editor checks</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<link rel="icon" href="./favicon.svg" type="image/svg+xml">
+<style>
+:root { color-scheme: light dark } body { font: 16px/1.5 system-ui, sans-serif; max-width: 1100px; margin: 0 auto; padding: 20px }
+button { font: inherit; min-height: 44px; padding: 0 18px; margin: 0 8px 8px 0 } table { border-collapse: collapse; margin: 12px 0 } td, th { text-align: start; padding: 4px 16px 4px 0; border-bottom: 1px solid #8884; vertical-align: top } iframe { width: 100%; height: 700px; border: 1px solid #8888 }
+</style>
+</head>
+<body>
+<h1>Playground benchmark</h1>
+<p>Drives the real page below and measures it. Keep this tab in front while it runs. <a href="./">Back to the playground</a></p>
+<button data-run="song">Uzu Funk</button><button data-run="long">Effects on a long recording</button><button data-run="editor">Editor checks</button>
+<p id="now" role="status">Ready</p>
+<table id="out"></table>
+<iframe id="page" title="The playground"></iframe>
+<script type="module" src="./bench.js"></script>
+</body>
+</html>
