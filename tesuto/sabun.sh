@@ -1,0 +1,21 @@
+# 差分だけの作り直しが、ぜんぶの作り直しと同じ音になるか:  bash sabun.sh rekodoのフォルダ
+cd $1; T=$(mktemp -d); H=target/release/rekodo; rm -rf cache/sabun_a.wav cache/sabun_b.wav
+cat > $T/1.js <<'K'
+setcps(.5)
+stack(
+  s("bd*4").bank("RolandTR909").duck("2:3").duckattack(.2).duckdepth(.6),
+  note("c2*8").s("sawtooth").lpf(500).lpenv(2).lpdecay(.1).orbit(2).room(.3).roomsize("<1 2>"),
+  s("sd ~ hh oh").bank("RolandTR909").cut(1).delay("<.5:.1:.5 .4:.2:.6>").orbit(3),
+  note("c4 e4 g4 c5").s("wt_digital").wt("0 .3 .6 .9").djf("<.3 .7>").orbit(4),
+  note("c1*2").s("sine").bus(1).dry(0),
+  note("c3 g3").s("pulse").pw("<.2 .4>").lpf(900).bmod({bus:1,control:"lpf",depth:.5}).orbit(5),
+  note("a3 c4").s("triangle").FX(delay(.4).delaytime(.1), crush(6)).FXrelease(1).pan("<.2 .8>").orbit(5)
+).fast(1)
+K
+sed 's/duckdepth(.6)/duckdepth(.9)/; s/sd ~ hh oh/sd hh ~ oh/; s/lpf(500)/lpf("<500 700>")/; s/<.3 .7>/<.3 .4>/; s/roomsize("<1 2>")/roomsize("<1 3>")/; s/c1\*2/c1 e1/; s/g4 c5/g4 b4/' $T/1.js > $T/2.js
+$H $T/1.js $T/sabun_a.wav --nagasa 8 2>&1 | tail -1; $H $T/2.js $T/sabun_a.wav --nagasa 8 2>&1 | tail -1; $H $T/2.js $T/sabun_b.wav --nagasa 8 2>&1 | tail -1
+python3 -c "
+import sys;sys.path.insert(0,'tesuto')
+from oto_kurabe import *
+a,b=yomu('$T/sabun_a.wav'),yomu('$T/sabun_b.wav');d=db(abs(a-b).max()+1e-9);print('いちばん大きいずれ %.1f dB'%d,'合格' if d<-90 else 'だめ')"
+rm -rf cache/sabun_a.wav cache/sabun_b.wav "$T"

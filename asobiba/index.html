@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8"><title>rekodo playground</title>
+<meta name="claude:search" content="Strudelの譜面を書いて、押すと音になるページ。譜面は先に全部計算されて、黒いレコードの溝として描かれる。レコードを押すとその場所から鳴る。Strudel playground, live coding music, step sequencer。">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Dela+Gothic+One&family=M+PLUS+1+Code:wght@400;500&family=Zen+Kaku+Gothic+New:wght@500;700&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f0b429,#3a2a08);--ink:light-dark(#1b1408,#fbe9bd);--kami:light-dark(#fffaf0,#1a1306);--shu:light-dark(#c8321c,#ff6a4d);--sen:light-dark(#1b140833,#fbe9bd33)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;min-height:100dvh;background:var(--bg);color:var(--ink);font:500 16px/1.55 'Zen Kaku Gothic New',sans-serif;overflow-x:clip;display:grid;grid-template:auto 1fr/minmax(0,1fr) minmax(0,1fr)}
+header{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;padding:14px 20px}
+h1{font:400 34px/1.05 'Dela Gothic One',sans-serif;margin:0 auto 0 0}
+button,select,.b{font:inherit;font-weight:700;min-height:44px;padding:0 18px;border:0;border-radius:4px;background:var(--ink);color:var(--bg);cursor:pointer;display:inline-flex;align-items:center;text-decoration:none}
+select{max-width:100%;background:transparent;color:var(--ink);box-shadow:inset 0 0 0 2px var(--ink)}select option{background:var(--kami);color:var(--ink)}
+#narasu{background:var(--shu);color:light-dark(#fff,#1b1408);min-width:96px;justify-content:center}
+button:disabled{opacity:.45;cursor:default}[hidden]{display:none!important}
+:focus-visible{outline:3px solid var(--shu);outline-offset:2px}
+.fu{display:grid;grid-template-rows:1fr auto auto;background:var(--kami)}
+textarea{width:100%;height:100%;min-height:300px;border:0;padding:18px 20px;resize:none;background:none;color:var(--ink);font:400 16px/1.6 'M PLUS 1 Code',monospace;tab-size:2;white-space:pre;overflow:auto}
+textarea:focus-visible{outline-offset:-3px}
+#tsumami{display:grid;gap:2px 16px;padding:10px 20px;border-top:1px solid var(--sen);max-height:36vh;overflow-y:auto}#tsumami:empty{display:none}
+#tsumami label{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr) 4.2em;gap:12px;align-items:center;min-height:36px;font-size:15px;line-height:1.3}#tsumami output{font:400 15px 'M PLUS 1 Code',monospace;text-align:end}
+input[type=range]{width:100%;height:32px;margin:0;accent-color:var(--shu)}#tsumami select{grid-column:2/-1;min-height:40px;padding:0 10px}
+#shirase{margin:0;padding:12px 20px;border-top:1px solid var(--sen);min-height:49px;overflow-wrap:anywhere}#shirase.ng{color:var(--shu);font-weight:700}
+.ban{display:grid;place-items:center;align-content:center;gap:14px;padding:10px 20px 24px}
+canvas{width:min(100%,calc(100dvh - 190px),760px);min-width:min(100%,280px);aspect-ratio:1;touch-action:manipulation;cursor:pointer;border-radius:50%}
+#na{display:flex;flex-wrap:wrap;gap:4px 14px;justify-content:center;margin:0;padding:0;list-style:none;font-size:14px}#na i{display:inline-block;width:12px;height:12px;border-radius:50%;margin-right:5px;vertical-align:-1px;box-shadow:0 0 0 2px #17120a}
+@media(max-width:760px){body{grid-template:auto auto auto/minmax(0,1fr)}.ban{order:1}.fu{order:2}textarea{min-height:60dvh}canvas{width:min(100%,56dvh)}h1{font-size:28px;flex-basis:100%}}
+</style></head><body>
+<header><h1>rekodo</h1><select id="rei" aria-label="曲をえらぶ"></select><button id="narasu" title="Ctrl + Enter">鳴らす</button><button id="tomeru" disabled>とめる</button><a id="hozon" class="b" download="rekodo.wav" hidden>WAVを保存</a></header>
+<section class="fu"><textarea id="fumen" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="譜面"></textarea><div id="tsumami"></div><p id="shirase" role="status">「鳴らす」か Ctrl + Enter で音になる</p><input id="file" type="file" accept="audio/*,.wav" hidden></section>
+<section class="ban"><canvas id="ban" role="img" aria-label="曲をレコードの溝にした絵。押した所から鳴る"></canvas><ul id="na"></ul></section>
+<script type="module">
+import { sorou } from './sozai.js'
+const $ = i => document.getElementById(i), IRO = ['#f0b429', '#ff6a4d', '#fffaf0', '#63c5b5', '#f59ab5', '#9ccc50', '#7fb2ff', '#d99a5b'], shiru = (t, ng) => { $('shirase').textContent = t; $('shirase').classList.toggle('ng', !!ng) }
+const oboe = { get: k => { try { return localStorage.getItem('rekodo:' + k) } catch { } }, set: (k, v) => { try { localStorage.setItem('rekodo:' + k, v) } catch { } } }
+let ac, ima, onpu = [], nagasa = 0, shousetsu = 0, ban = 0, isogashii = false, mou = false, kesu, zenbu = false, hani = [0, 0], tomatta = false
+// 計算が再生に追いつかれそうになったら、できるまで待つ
+setInterval(() => { if (!ima || zenbu || tomatta) return; const b = (basho() + .25) / nagasa * shousetsu; if (((b - hani[0]) % shousetsu + shousetsu) % shousetsu >= hani[1]) { tomatta = true; ac.suspend() } }, 60)
+const w = new Worker('./sagyou.js', { type: 'module' }), machi = new Map()
+w.onerror = e => shiru('ブラウザの中でrekodoを動かせなかった: ' + (e.message ?? ''), true)
+w.onmessage = async ({ data: d }) => {
+  if (d.k) { try { const mono = await sorou(d.iru, (n, z) => shiru(`音の素材をそろえてる ${n} / ${z}`)); shiru('計算してる'); w.postMessage({ k: d.k, mono }) } catch (e) { w.postMessage({ k: d.k, ng: e.message }) } return }
+  machi.get(d.id)(d); machi.delete(d.id)
+}
+const tanomu = (fu, args, file) => new Promise(ok => { const id = ++ban; machi.set(id, ok); w.postMessage({ id, fu, args, file }) })
+const basho = () => ima ? (ac.currentTime - ima.t0) % nagasa : 0
+function tomeru(ma = .02) { if (tomatta) { tomatta = false; ac.resume() } if (!ima) return; const { src, g } = ima; g.gain.setTargetAtTime(0, ac.currentTime, ma / 3); src.stop(ac.currentTime + ma * 2); ima = null; $('tomeru').disabled = true }
+// 中身が同じ続きへ、サンプルぴったりで乗りかえる
+function tsugu(buf) {
+  const t = ac.currentTime + .06, p = (t - ima.t0) % nagasa, src = ac.createBufferSource(), g = ac.createGain(); src.buffer = buf; src.loop = true; src.loopEnd = nagasa; src.connect(g).connect(ac.destination)
+  src.start(t, p); ima.src.stop(t); ima = { src, g, buf, t0: t - p }
+}
+function hajimeru(buf, kara) {
+  tomeru(); const src = ac.createBufferSource(), g = ac.createGain(); src.buffer = buf; src.loop = true; src.loopEnd = nagasa
+  g.gain.setValueAtTime(0, ac.currentTime); g.gain.linearRampToValueAtTime(1, ac.currentTime + .01); src.connect(g).connect(ac.destination); src.start(0, kara)
+  ima = { src, g, buf, t0: ac.currentTime - kara }; $('tomeru').disabled = false
+}
+async function narasu() {
+  ac ??= new AudioContext({ sampleRate: 48000 }); if (!tomatta) ac.resume()
+  if (isogashii) { mou = true; return }
+  isogashii = true; $('narasu').disabled = true; shiru('計算してる')
+  const t = performance.now(), fu = $('fumen').value, file = await rokuon(fu), zen = onpu, byou = () => ((performance.now() - t) / 1000).toFixed(1)
+  // いま鳴っている所の少し先から作って、できしだい差し替える。残りは裏で広げていく。小さい直しなら1回で終わる
+  let hajimete = true, saisho
+  for (const k of [4, 12, 28, Infinity]) {
+    if (!hajimete && k !== Infinity && k >= shousetsu) continue
+    const ima_no = ima && zen.length ? Math.floor(basho() / nagasa * shousetsu) - 1 : 0, haba = k + (ima_no ? 1 : 0)
+    const d = await tanomu(fu, k === Infinity ? [] : ['--saki', `${ima_no}:${haba}`], file)
+    if (d.ng) { shiru(d.ng.replace(/^kyoku\.js /, ''), true); break }
+    const buf = await ac.decodeAudioData(d.wav.slice().buffer), m = d.err.match(/(\d+)小節 (\d+)音のうち(\d+)音/), mae = nagasa, p = basho(), nokori = /残り\d+音/.test(d.err), soto = t => nokori && ((t - ima_no) % shousetsu + shousetsu) % shousetsu >= haba; shousetsu = +m[1]; nagasa = buf.duration - 2
+    onpu = d.onpu.trim().split('\n').map(l => { const [t, n, v] = l.split('\t'), o = JSON.parse(v); return { t: +t, n: +n, s: o.s, g: o.gain ?? 1, h: o.note, mada: !zenbu && soto(+t), l: l + (o.s && kawatta.has(o.s) ? kawatta.get(o.s) : '') } })
+    if (zen.length) { const m = new Map(); for (const x of zen) m.set(x.l, (m.get(x.l) ?? 0) + 1); for (const x of onpu) { const k = m.get(x.l) ?? 0; if (k) m.set(x.l, k - 1); else x.hikaru = true } }
+    zenbu = !nokori; hani = [ima_no, haba]; kaku()
+    if (hajimete) { hajimeru(buf, mae && ima ? p % nagasa : 0); saisho = byou() } else if (ima) tsugu(buf)
+    if (tomatta) { tomatta = false; ac.resume() }
+    if (nokori) shiru(`${saisho}秒で${zen.length ? "この先を直した" : "鳴りはじめた"}。残りを計算してる (${haba} / ${shousetsu}小節)`)
+    else {
+      shiru(hajimete ? `${m[2]}音のうち${m[3]}音を作り直して、${byou()}秒で完成` : `${saisho}秒で聴こえる所ができて、${byou()}秒でぜんぶ完成`)
+      clearTimeout(kesu); kesu = setTimeout(() => { onpu.forEach(x => x.hikaru = false); kaku() }, 1600)
+      if (window.top === window) { URL.revokeObjectURL($('hozon').href); $('hozon').href = URL.createObjectURL(new Blob([d.wav], { type: 'audio/wav' })); $('hozon').hidden = false }
+      break
+    }
+    hajimete = false; if (mou) break   // 途中でつまみを動かしたら、そっちを先に
+  }
+  isogashii = false; $('narasu').disabled = false; if (mou) { mou = false; narasu() }
+}
+// レコードの絵。1つの音が1本の溝で、針の下(右上)がいま鳴っている所
+const e = $('ban'), ura = document.createElement('canvas'), HARI = -Math.PI / 4; let R = 0
+function kaku() {
+  const c = ura.getContext('2d'), N = [...new Set(onpu.map(x => x.s))]; ura.width = ura.height = R * 2; c.translate(R, R)
+  c.fillStyle = '#17120a'; c.beginPath(); c.arc(0, 0, R, 0, 7); c.fill()
+  c.strokeStyle = '#ffffff12'; c.lineWidth = 1; for (let r = R * .36; r < R * .97; r += R * .012) { c.beginPath(); c.arc(0, 0, r, 0, 7); c.stroke() }
+  const haba = R * .58 / Math.max(N.length, 1), kakudo = x => x / Math.max(shousetsu, 1) * Math.PI * 2
+  for (let i = 0; i < shousetsu; i++) { c.strokeStyle = i % 4 ? '#ffffff10' : '#ffffff38'; const a = kakudo(i); c.beginPath(); c.moveTo(Math.cos(a) * R * .36, Math.sin(a) * R * .36); c.lineTo(Math.cos(a) * R * .96, Math.sin(a) * R * .96); c.stroke() }
+  const han = N.map(s => { const h = onpu.filter(x => x.s === s && isFinite(x.h)).map(x => x.h); return [Math.min(...h), Math.max(...h)] })
+  for (const x of onpu) {
+    const i = N.indexOf(x.s), [lo, hi] = han[i], y = isFinite(x.h) && hi > lo ? (x.h - lo) / (hi - lo) : .5, r = R * .95 - haba * (i + .85 - y * .7), a = kakudo(x.t)
+    c.strokeStyle = x.hikaru ? '#fff' : IRO[i % IRO.length]; c.globalAlpha = x.mada ? .18 : x.hikaru ? 1 : Math.min(1, .35 + x.g * .65); c.lineWidth = Math.max(R * .006, Math.min(haba * .3, R * .02)) * (x.hikaru ? 2 : 1); c.beginPath(); c.arc(0, 0, r, a, a + Math.max(kakudo(x.n) * .85, .004)); c.stroke()
+  }
+  c.globalAlpha = 1; c.fillStyle = '#c8321c'; c.beginPath(); c.arc(0, 0, R * .3, 0, 7); c.fill(); c.fillStyle = '#fffaf0'; c.textAlign = 'center'; c.font = `${R * .085}px 'Dela Gothic One',sans-serif`; c.fillText('rekodo', 0, -R * .1)
+  c.font = `700 ${R * .05}px 'Zen Kaku Gothic New',sans-serif`; c.fillText(shousetsu ? `${shousetsu}小節` : '', 0, R * .16); c.fillStyle = getComputedStyle(document.body).backgroundColor; c.beginPath(); c.arc(0, 0, R * .025, 0, 7); c.fill()
+  $('na').replaceChildren(...N.map((s, i) => { const l = document.createElement('li'), b = document.createElement('i'); b.style.background = IRO[i % IRO.length]; l.append(b, s); return l })); egaku()
+}
+function egaku() {
+  const c = e.getContext('2d'); c.setTransform(1, 0, 0, 1, 0, 0); c.clearRect(0, 0, R * 2, R * 2); c.translate(R, R); c.save(); c.rotate(HARI - (nagasa ? basho() / nagasa * Math.PI * 2 : 0)); c.drawImage(ura, -R, -R); c.restore()
+  c.rotate(HARI); c.strokeStyle = '#fffaf0'; c.lineWidth = Math.max(2, R * .008); c.beginPath(); c.moveTo(R * .35, 0); c.lineTo(R * .99, 0); c.stroke(); c.fillStyle = '#fffaf0'; c.beginPath(); c.arc(R * .35, 0, R * .015, 0, 7); c.fill()
+}
+const ugoku = () => { if (ima) egaku(); requestAnimationFrame(ugoku) }
+const mihari = new ResizeObserver(() => { R = Math.round(e.clientWidth * Math.min(devicePixelRatio, 2) / 2); if (R) { e.width = e.height = R * 2; kaku() } }); mihari.observe(e); document.fonts.ready.then(kaku); new MutationObserver(kaku).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
+e.onclick = v => { if (!ima) return narasu(); const q = e.getBoundingClientRect(), a = Math.atan2(v.clientY - q.top - q.height / 2, v.clientX - q.left - q.width / 2); const p = basho() / nagasa + (a - HARI) / (Math.PI * 2); hajimeru(ima.buf, ((p % 1) + 1) % 1 * nagasa) }
+$('narasu').onclick = narasu; $('tomeru').onclick = () => { tomeru(); egaku() }
+$('fumen').onkeydown = v => { if (v.key === 'Enter' && (v.ctrlKey || v.metaKey)) { v.preventDefault(); narasu() } else if (v.key === 'Tab' && !v.shiftKey) { v.preventDefault(); document.execCommand('insertText', false, '  ') } }
+// つまみ。譜面の slider(値, 最小, 最大, 刻み) を画面に出して、動かしたら譜面の値を書きかえる
+const SLIDER = /(?:(?:const|let)\s+([^\s=]+)\s*=\s*)?\bslider\(\s*(-?[\d.]+)\s*(?:,\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*(?:,\s*(-?[\d.]+)\s*)?)?\)(?:[ \t]*\/\/[ \t]*(.*))?/g
+// 譜面のそばに置く録音。'ire.wav' のように書いたもの
+const ROKU = /'([^':\n]+\.(?:wav|mp3|ogg|flac))'/g, KAWARI = { 'ire.wav': [['打った弦', 'ire.wav'], ['木', 'ire_ki.wav'], ['鐘', 'ire_kane.wav']] }
+const oita = new Map(), kawatta = new Map(); let kata, matsu, doreka
+const yomikomu = async u => { const r = await fetch('./' + u); return r.ok ? new Uint8Array(await r.arrayBuffer()) : null }
+async function rokuon(fu) { for (const [, f] of fu.matchAll(ROKU)) if (!oita.has(f)) { const b = await yomikomu(f).catch(() => null); if (b) oita.set(f, b) } return [...oita] }
+const naoshita = () => { oboe.set('fu:' + $('rei').value, $('fumen').value); clearTimeout(matsu); if (ima) matsu = setTimeout(narasu, 90) }
+function sashikae(f, b) { oita.set(f, b); const n = $('fumen').value.match(new RegExp(`([\\w]+)\\s*:\\s*[^:]*?(?::\\s*)?'${f.replace(/\W/g, '\\$&')}'`)); if (n) kawatta.set(n[1].toLowerCase(), Math.random()); clearTimeout(matsu); if (ima) narasu() }
+function tsumami() {
+  const e = $('fumen'), l = [...e.value.matchAll(SLIDER)], f = [...new Set([...e.value.matchAll(ROKU)].map(x => x[1]))], k = JSON.stringify([l.map(x => [x[1], x[3], x[4], x[5], x[6]]), f])
+  if (k === kata) return l.forEach((x, i) => { const n = $('tsumami').querySelectorAll('input')[i]; if (+n.value !== +x[2]) { n.value = x[2]; n.parentNode.lastChild.value = x[2] } }); kata = k
+  $('tsumami').replaceChildren(...l.map((x, i) => {
+    const b = document.createElement('label'), t = document.createElement('span'), n = document.createElement('input'), o = document.createElement('output'), lo = +(x[3] ?? 0), hi = +(x[4] ?? 1)
+    t.textContent = x[6]?.trim() || x[1] || `slider ${i + 1}`; Object.assign(n, { type: 'range', min: lo, max: hi, step: x[5] ?? (hi - lo) / 1000 }); n.value = x[2]; o.value = x[2]
+    n.oninput = () => { const y = [...e.value.matchAll(SLIDER)][i], a = y.index + y[0].indexOf('slider(') + 7 + y[0].slice(y[0].indexOf('slider(') + 7).search(/\S/), v = String(+n.value).replace(/^(-?)0\./, '$1.'), s = e.scrollTop; e.setRangeText(v, a, a + y[2].length, 'preserve'); e.scrollTop = s; o.value = v; naoshita() }
+    b.append(t, n, o); return b
+  }), ...f.filter(x => !x.includes('moto/')).map(f => {
+    const b = document.createElement('label'), t = document.createElement('span'), s = document.createElement('select'), l = KAWARI[f] ?? [['元の音', f]]; t.textContent = f + ' の中身'
+    s.append(...l.map(x => new Option(...x)), new Option('ファイルを選ぶ…', '*')); s.id = 'roku-' + f.replace(/\W/g, '-'); s.onchange = async () => { if (s.value === '*') { doreka = [f, s]; $('file').click(); s.value = '' } else sashikae(f, await yomikomu(s.value)) }
+    b.append(t, s); return b
+  }))
+}
+$('file').onchange = async v => { const x = v.target.files[0]; v.target.value = ''; if (!x || !doreka) return; const [f, s] = doreka; const o = new Option(x.name, '*' + x.name); o.disabled = true; s.append(o); o.selected = true; sashikae(f, new Uint8Array(await x.arrayBuffer())) }
+$('fumen').oninput = () => { oboe.set('fu:' + $('rei').value, $('fumen').value); tsumami() }
+const rei = await fetch('./rei.json').then(r => r.json()); $('rei').replaceChildren(...rei.map(x => new Option(x.na, x.f)))
+const erabu = async () => { const f = $('rei').value; oboe.set('rei', f); $('fumen').value = oboe.get('fu:' + f) ?? await fetch('./' + f).then(r => r.text()); $('fumen').scrollTop = 0; onpu = []; zenbu = false; tsumami() }
+$('rei').onchange = erabu; if (rei.some(x => x.f === oboe.get('rei'))) $('rei').value = oboe.get('rei'); await erabu(); ugoku()
+</script></body></html>

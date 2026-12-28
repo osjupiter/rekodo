@@ -1,0 +1,30 @@
+// でたらめに作ったJavaScriptの計算を、本物(node)と rekodo で動かして、答えを比べる:  node detarame.mjs [rekodoのフォルダ] [組の数] [種]
+// rekodo は速い動かし方とふつうの動かし方(REKODO_YUKKURI)の両方で試す
+import { writeFileSync, readFileSync, mkdirSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+const [ie = '../rekodo', kumi = 20, tane = 1] = process.argv.slice(2), T = '/tmp/detarame/'; mkdirSync(T, { recursive: true })
+let q = 1 + +tane * 7919; const rn = k => { q = (q * 48271) % 2147483647; return q % k }, era = v => v[rn(v.length)]
+const SUU = ['a', 'b', 'c', 'x', 'y'], kazu = () => era(['0', '1', '2', '.5', '3', '7', '-1', '1e-3', '16', '100', '.25', '-2.5'])
+// f = 深さ, l = 使える くり返し の変数
+const shiki = (f, l) => { if (f <= 0) return era([kazu, () => era(SUU), () => l.length ? era(l) : era(SUU), () => `t[${ban(l)}]`, () => `h[${ban(l)}]`, () => `z[${rn(3)}][${rn(2)}]`])()
+  const s = () => shiki(f - 1 - rn(2), l); return era([
+    () => `(${s()} ${era(['+', '-', '*', '+', '-', '*', '/', '%'])} ${s()})`, () => `(${s()} ${era(['+', '-', '*'])} ${s()})`, () => `Math.${era(['sin', 'cos', 'abs', 'floor', 'sqrt', 'tanh', 'exp', 'round', 'sign', 'trunc'])}(${s()} * .1)`, () => `Math.${era(['min', 'max'])}(${s()}, ${s()}${rn(3) ? '' : ', ' + s()})`,
+    () => `(${jou(f - 1, l)} ? ${s()} : ${s()})`, () => `-(${s()})`, () => `(${s()} ${era(['&', '|', '^', '<<', '>>', '>>>'])} ${rn(8)})`, () => `f1(${s()})`, () => `f2(${s()}, ${s()})`, () => `rnd()`, () => `(${jou(f - 1, l)} && ${s()} || 0)`, () => `(d[${ban(l)} - 5] ?? ${s()})`, () => `[${kazu()}, ${kazu()}, ${kazu()}][${ban(l)} % 3]`, () => `(${era(SUU)} ${era(['+=', '-=', '='])} ${s()})`, () => `${era(SUU)}${era(['++', '--'])}`, () => `${era(['++', '--'])}${era(SUU)}`, () => `o.k`, () => `t.length`, () => `u[${ban(l)}]`])() }
+const ban = l => l.length && rn(4) ? era([era(l), `${era(l)} % 8`, `(${era(l)} + ${rn(4)}) % 16`]) : String(rn(8))
+const jou = (f, l) => { const s = () => shiki(f - 1, l); return era([() => `${s()} ${era(['<', '>', '<=', '>=', '===', '!=='])} ${s()}`, () => `${s()} < ${s()}`, () => `(${s()} < ${s()} && ${s()} > ${s()})`, () => `(${s()} < ${s()} || !(${s()} > ${s()}))`, () => `!${s()}`, () => era(SUU), () => `mei === '${era(['a', 'b'])}'`])() }
+let kn = 0; const bun = (f, l) => { const s = (n = 2) => shiki(n, l), k = 'i' + kn++; return era([
+    () => `${era(SUU)} ${era(['=', '+=', '-=', '*='])} ${s()}`, () => `${era(SUU)} = ${s(3)}`, () => `t[${ban(l)}] ${era(['=', '+=', '-=', '*='])} ${s()}`, () => `h[${ban(l)}] ${era(['=', '+='])} ${s()}`, () => `z[${rn(3)}][${rn(2)}] = ${s()}`, () => `u[${ban(l)}] = ${s()}`, () => `o.k ${era(['=', '+='])} ${s()}`, () => `z[${rn(3)}] = [${s(1)}, ${s(1)}]`,
+    ...f > -1 ? [() => `if (${jou(2, l)}) { ${bun(f - 1, l)} }`, () => `if (${jou(2, l)}) { ${bun(f - 1, l)} }\nelse { ${bun(f - 1, l)}\n${bun(f - 1, l)} }`] : [], () => `const v${k} = ${s()}, w${k} = v${k} * 2; ${era(SUU)} = v${k} - w${k}`, () => `let v${k} = ${s()}; v${k} += ${s(1)}; ${era(SUU)} += v${k}`, () => `let v${k}; if (${jou(1, l)}) v${k} = ${s(1)}; else v${k} = ${s(1)}\n${era(SUU)} = v${k}`,
+    ...f > 0 ? [() => `for (let ${k} = 0; ${k} < ${era([5, 14, 20])}; ${k}++) { ${Array.from({ length: 1 + rn(3) }, () => bun(f - 1, [...l, k])).join('\n')} }`, () => `for (let ${k} = ${era([15, 30])}; ${k} >= 0; ${k} -= 1) { if (${jou(1, [...l, k])}) ${era(['break', 'continue'])}\n${bun(f - 1, [...l, k])} }`, () => `for (const ${k} of [${rn(9)}, ${rn(20)}, 3]) { ${bun(f - 1, [...l, k])} }`, () => `for (const [${k}, j${k}] of [[1, ${kazu()}], [${rn(9)}, .5]]) { ${bun(f - 1, [...l, k])}\n${era(SUU)} += j${k} }`, () => `h = h.map((v${k}, ${k}) => v${k} * ${s(1)} + ${k})`, () => `${era(SUU)} = t.reduce((p, r) => p + r * ${s(1)}, 0)`, () => `t = Float32Array.from({ length: 24 }, (_, ${k}) => { ${bun(f - 1, [...l, k])}\nreturn ${shiki(2, [...l, k])} })`] : []])() }
+const program = () => { kn = 0; return `(() => { let a = 1, b = 2.5, c = -3, x = 0, y = 10, q = ${1 + rn(99999)}, t = new Float32Array(24), h = Array.from({ length: 24 }, (_, i) => i / 3); const u = new Int16Array(16), z = [[0, 1], [2, 3], [4, 5]], o = { k: 1 }, d = Float32Array.from([1, 2, 3, 4, 5, 6]), mei = '${era(['a', 'b'])}'
+const rnd = () => ((q = (q * 16807) % 2147483647) / 2147483647), f1 = v => { const w = v * .5; if (w > 4) return 4 - w; return w + 1 }, f2 = (v, w) => { x += 1; return v - w * .5 }
+${Array.from({ length: 3 }, () => bun(2, [])).join('\n')}
+for (let i = 0; i < 16; i++) { ${bun(2, ['i'])}
+${bun(1, ['i'])} }
+return [a, b, c, x, y, q, ...t, ...h, ...u, ...z.flat(), o.k] })()` }
+let ng = 0, zen = 0; const onaji = (a, b) => Object.is(a, b) || a == b || Math.abs(a - b) <= 1e-7 * Math.max(Math.abs(a), Math.abs(b)) || !isFinite(a) && b === null
+for (let k = 0; k < +kumi; k++) { const p = Array.from({ length: 20 }, program), src = `const kotae = [${p.join(',\n')}]\nstack(...kotae.map((v, i) => s('k' + i).withValue(x => ({ ...x, v }))))`, f = `${T}${process.pid}.js`; writeFileSync(f, src)
+  const hon = p.map(x => { try { return (0, eval)(x) } catch (e) { return e } }); if (hon.some(x => x instanceof Error)) { console.log('nodeで動かない', hon.find(x => x instanceof Error).message); continue }
+  for (const env of [{}, { REKODO_YUKKURI: '1' }]) { const r = spawnSync(process.env.REKODO ?? ie + '/target/release/rekodo', [f, '--ichiran', f + '.ji', '--nagasa', '1'], { env: { ...process.env, ...env }, encoding: 'utf8' }); if (r.status !== 0) { ng++; console.log(`種${tane} 組${k} ${JSON.stringify(env)}: ${r.signal ?? ""} ${r.stderr.slice(-300)}`); writeFileSync(`${T}ng${ng}.js`, src); continue }
+    const b = Object.fromEntries(readFileSync(f + '.ji', 'utf8').trim().split('\n').map(l => { const v = JSON.parse(l.split('\t')[2]); return [v.s, v.v] })); hon.forEach((h, i) => { zen++; const w = b['k' + i], j = h.findIndex((x, j) => !onaji(x, w?.[j])); if (j >= 0) { ng++; if (ng < 6) { console.log(`種${tane} 組${k} 番${i} ${JSON.stringify(env)} ${j}番目 ほんもの ${h[j]} rekodo ${w?.[j]}`); writeFileSync(`${T}ng${ng}.js`, p[i]) } } }) } }
+console.log(`でたらめの計算 ${zen}個のうち ${ng}個ちがう`); process.exit(ng ? 1 : 0)

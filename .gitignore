@@ -1,0 +1,7 @@
+/target
+/cache
+/sozai
+node_modules
+__pycache__
+/*.wav
+*.mp3
