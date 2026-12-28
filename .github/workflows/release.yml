@@ -1,13 +1,19 @@
-# Builds rekodo for every system. A version tag such as v0.1.0 also puts the files on a GitHub release.
+# Builds rekodo for every system. A version tag such as 0.1.0 or v0.1.0 also puts the files on a GitHub release.
 # To release: set the version in Cargo.toml, commit, then  git tag v0.1.0 && git push origin v0.1.0
-# To try the builds without releasing anything, run it by hand (Actions > Release > Run workflow)
+# To try the builds without releasing anything, run it by hand (Actions > Release > Run workflow).
+# With the name of a tag, a run by hand puts the files on the release of that tag
 name: Release
 on:
   push:
-    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+    tags: ["[0-9]+.[0-9]+.[0-9]+", "v[0-9]+.[0-9]+.[0-9]+"]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag of the release to put the files on (empty to only try the builds)
 permissions:
   contents: read
+env:
+  TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
 jobs:
   version:
     runs-on: ubuntu-latest
@@ -15,11 +21,13 @@ jobs:
       version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.TAG }}
       - id: version
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
-          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
-            echo "::error::The tag is $GITHUB_REF_NAME, but Cargo.toml says $version"
+          if [ -n "$TAG" ] && [ "${TAG#v}" != "$version" ]; then
+            echo "::error::The tag is $TAG, but Cargo.toml says $version"
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -44,6 +52,8 @@ jobs:
       NAME: rekodo-v${{ needs.version.outputs.version }}-${{ matrix.target }}
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.TAG }}
       - run: rustup toolchain install stable --profile minimal && rustup default stable && rustup target add ${{ matrix.target }}
       - run: cargo build --release --locked --target ${{ matrix.target }}
       - name: Pack
@@ -76,23 +86,29 @@ jobs:
           path: ${{ env.NAME }}.*
           if-no-files-found: error
   release:
-    if: github.ref_type == 'tag'
+    if: github.ref_type == 'tag' || inputs.tag
     needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.TAG }}
       - uses: actions/download-artifact@v8
         with:
           path: files
           merge-multiple: true
-      # A release made on GitHub's site makes the tag too, so it can be there already
+      # A release made on GitHub's site makes the tag too, so it can be there already. Without a text of its own, it gets the usual one
       - run: |
-          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" files/* --clobber
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" files/* --clobber
+            if [ -z "$(gh release view "$TAG" --json body --jq .body)" ]; then
+              changes=$(gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$TAG" --jq .body)
+              printf '\n%s\n' "$changes" | cat .github/release_notes.md - | gh release edit "$TAG" --title "rekodo $TAG" --notes-file -
+            fi
           else
-            gh release create "$GITHUB_REF_NAME" --verify-tag --title "rekodo $GITHUB_REF_NAME" --notes-file .github/release_notes.md --generate-notes files/*
+            gh release create "$TAG" --verify-tag --title "rekodo $TAG" --notes-file .github/release_notes.md --generate-notes files/*
           fi
         env:
           GH_TOKEN: ${{ github.token }}
