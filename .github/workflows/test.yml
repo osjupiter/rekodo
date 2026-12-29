@@ -1,0 +1,29 @@
+# Runs the comparisons with the real Strudel, and checks that the browser version builds
+name: Test
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: oven-sh/setup-bun@v2
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg python3-numpy libasound2-dev
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: bash tests/run.sh
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - run: rustup toolchain install stable --profile minimal && rustup default stable && rustup target add wasm32-wasip1
+      - run: bash playground/build.sh

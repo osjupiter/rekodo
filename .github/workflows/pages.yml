@@ -1,9 +1,9 @@
-# Publishes playground/ to GitHub Pages as it is
+# Builds the renderer from the source and publishes playground/ to GitHub Pages
 name: Pages
 on:
   push:
     branches: [main]
-    paths: [playground/**, .github/workflows/pages.yml]
+    paths: [playground/**, examples/**, src/**, gm.mjs, Cargo.*, .cargo/**, .github/workflows/pages.yml]
   workflow_dispatch:
 permissions:
   contents: read
@@ -20,6 +20,7 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v6
+      - run: rustup toolchain install stable --profile minimal && rustup default stable && rustup target add wasm32-wasip1 && bash playground/build.sh
       # Browsers keep files for ten minutes. A version in every address stops them from mixing old and new files
       - run: |
           cd playground
