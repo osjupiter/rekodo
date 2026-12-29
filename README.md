@@ -47,6 +47,8 @@ I built rekodo while working on tracks that ran for several minutes and layered 
 
 As the tracks grew, playback in Strudel started to stutter, and sometimes the browser tab froze. Exporting to WAV let me hear the full arrangement, but I had to wait for the entire track to render every time I changed a single note.
 
+Moving the export to the command line didn't solve this. Strudel's audio engine is built on the browser's Web Audio API, so running it from a script means installing Node.js and a headless browser or another Web Audio implementation. The export itself stays slow, too. In the [benchmark](#benchmarks) below, Strudel takes about a minute to export a 94-second track, and just as long again after a small edit. I wanted a single program that I could run from a script and that only renders what changed.
+
 Strudel is designed for live coding. It synthesizes audio in real time so you can improvise and hear changes in sync with the music. For arranging and mixing, I wanted to jump straight to the chorus, adjust a part, and hear the result in context.
 
 rekodo renders audio ahead of playback. It saves the mix between edits and updates it incrementally. You can also export individual instruments, generate stems, or inspect the notes a pattern produces.
@@ -59,8 +61,6 @@ rekodo implements a subset of Strudel in Rust, with no external crate dependenci
 - **From rekodo to Strudel.** rekodo uses Strudel syntax without adding its own dialect. Paste your score into [strudel.cc](https://strudel.cc/). If it references local audio files, [embed them first](#samples-inside-the-score).
 
 Strudel is a good fit for live performance, improvisation, and controlling external instruments or software over MIDI or OSC. Its tutorials and visualizations also make it a good place to learn the language.
-
-For other ways to render Strudel code outside the browser, see [strudel-render](https://www.npmjs.com/package/strudel-render), which runs headless Chrome, and [Rustel](https://github.com/tzfm/rustel), another native implementation.
 
 ## Usage
 
