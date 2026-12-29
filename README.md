@@ -21,14 +21,32 @@ The playground runs the same Rust renderer as the CLI, compiled to WebAssembly. 
 
 ### Install
 
-To build the CLI, install a recent stable [Rust toolchain](https://rustup.rs/) with support for the 2024 edition. Then render the included example from the repository root.
+Download the file for your system from the [latest release](https://github.com/osjupiter/rekodo/releases/latest). You don't need Rust to run it.
+
+| System | File name ends in |
+| --- | --- |
+| Windows | `x86_64-pc-windows-msvc.zip` |
+| macOS, Apple silicon | `aarch64-apple-darwin.tar.gz` |
+| macOS, Intel | `x86_64-apple-darwin.tar.gz` |
+| Linux, Intel or AMD | `x86_64-unknown-linux-gnu.tar.gz` |
+| Linux, ARM | `aarch64-unknown-linux-gnu.tar.gz` |
+
+Unpack it, open a terminal in the unpacked folder, and render the included example. On Windows, type `.\rekodo` instead of `./rekodo`.
 
 ```sh
-git clone https://github.com/osjupiter/rekodo
-cd rekodo
-cargo install --path .
-rekodo examples/small.js out.wav
+./rekodo examples/small.js out.wav
 ```
+
+To run `rekodo` from any folder, as in the examples below, move the program to a folder on your `PATH`.
+
+The programs are not signed, so your system may block the first run.
+
+- **Windows.** Choose **More info**, then **Run anyway**.
+- **macOS.** Run `xattr -d com.apple.quarantine rekodo` in the unpacked folder.
+
+The Linux programs need glibc 2.34 or later, such as Ubuntu 22.04 or Debian 12. On older systems, [build from source](#build-from-source).
+
+### First edits
 
 Edit the score and run the last command again. **Keep the same output filename** so rekodo can reuse the cached mix.
 
@@ -216,6 +234,16 @@ A downloaded file is never fetched again. If the file behind a URL has changed, 
 A score can request downloads from URLs and read local audio files. Review unfamiliar scores before running them. The built-in interpreter cannot launch external programs or write to arbitrary files directly.
 
 ## Development
+
+### Build from source
+
+Install a recent stable [Rust toolchain](https://rustup.rs/) with support for the 2024 edition.
+
+```sh
+git clone https://github.com/osjupiter/rekodo
+cd rekodo
+cargo install --path .
+```
 
 ### Browser version
 
