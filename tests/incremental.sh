@@ -33,4 +33,18 @@ a,b=read('$T/incremental_a.wav'),read('$T/incremental_b.wav');d=db(abs(a-b).max(
 echo 'setcps(1)
 note("c4 e4 g4 c5 c4 e4 g4 c5").s("<sine!4 triangle!8>").gain(.3)' > $T/5.js; sed 's/triangle/sawtooth/' $T/5.js > $T/6.js; sed 's/<sine!4 triangle!8>/<sine!11 sawtooth>/' $T/5.js > $T/7.js; sed 's/<.*>/sine/' $T/5.js > $T/8.js; rm -rf cache/incremental_a.wav
 for x in "5 --range 0:4" "6 --range 0:4" "8" "7 --range 0:4"; do set -- $x; $R $T/$1.js $T/incremental_a.wav --bars 12 $2 $3 2>&1 | tail -1 | grep -o '[0-9]* rendered\(, [0-9]* left\)*'; done | tr '\n' ';' | grep -q '^32 rendered, 64 left;0 rendered, 64 left;64 rendered;16 rendered;$' && echo 'a change further on: pass' || echo 'a change further on: FAIL'
-rm -rf cache/incremental_a.wav cache/incremental_b.wav "$T"
+# Can the cache end up with the wrong sound? After each of these, the mix has to be like a new one
+R=$(realpath $R); H=$PWD; cd $T
+same() { python3 -c "
+import sys;sys.path.insert(0,'$H/tests')
+from compare_audio import *
+a,b=read('$2'),read('$3');d=db(abs(a-b).max()+1e-9);print('$1: largest difference %.1f dB'%d,'pass' if d<-90 else 'FAIL')"; }
+B='note("c4*4").s("sine").gain(.3)'; echo "$B" > plain.js; $R plain.js plain.wav 2>/dev/null
+for x in 'distort(1e9)' 'gain(1e6)' 'gain(1e39)'; do echo "stack($B, note(\"c3\").s(\"sawtooth\").$x)" > loud.js; $R loud.js loud.wav 2>/dev/null; $R plain.js loud.wav 2>/dev/null; same "after $x is gone" loud.wav plain.wav; done
+ffmpeg -v error -y -f lavfi -i sine=440:d=1 k.wav; echo "samples({ k: 'k.wav' }); stack(s('k'), $B)" > sample.js
+$R sample.js gone.wav 2>/dev/null; rm -rf cache/decoded; $R plain.js gone.wav 2>/dev/null; same 'a recording that is no longer in the cache' gone.wav plain.wav
+# stopped at many different moments, also while the mix is being written
+printf 'const bars = 200\nnote("c4 e4 g4 c5").s("sawtooth").gain(.3)\n' > long.js; sed 's/c5/b4/' long.js > long2.js; $R long2.js long2.wav 2>/dev/null; $R long.js stop.wav 2>/dev/null; cp -r cache/stop.wav kept; ok=0
+for i in $(seq 1 30); do rm -rf cache/stop.wav; cp -r kept cache/stop.wav; $R long2.js stop.wav 2>/dev/null & p=$!; sleep $(printf '0.%02d' $i); { kill -9 $p; wait $p; } 2>/dev/null; $R long2.js stop.wav 2>/dev/null; same stopped stop.wav long2.wav | grep -q pass && ok=$((ok+1)); done 2>/dev/null
+[ $ok = 30 ] && echo 'stopped halfway, 30 times: pass' || echo "stopped halfway: FAIL, only $ok of 30 are right"
+cd $H; rm -rf cache/incremental_a.wav cache/incremental_b.wav "$T"

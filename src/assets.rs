@@ -35,7 +35,7 @@ impl Clip {
         self
     }
     pub fn is_missing(&self) -> bool {
-        fs::metadata(clip_path(self.hash_key)).is_err()
+        is_clip_missing(self.hash_key)
     }
     /// The number of a sound that the score has not computed yet (see lazy.rs)
     pub fn not_computed(&self) -> Option<u64> {
@@ -247,6 +247,14 @@ pub fn temp_path(q: &str) -> String {
 }
 fn clip_path(k: u64) -> String {
     format!("cache/decoded/{k:016x}")
+}
+pub fn is_clip_missing(k: u64) -> bool {
+    fs::metadata(clip_path(k)).is_err()
+}
+/// When this program was built. What another build has computed may sound different, so it is not used again
+pub fn build_time() -> Option<std::time::SystemTime> {
+    static TIME: std::sync::OnceLock<Option<std::time::SystemTime>> = std::sync::OnceLock::new();
+    *TIME.get_or_init(|| std::env::current_exe().and_then(fs::metadata).and_then(|x| x.modified()).ok())
 }
 pub fn load_clip(k: u64) -> Option<[Arc<Vec<f32>>; 2]> {
     let b = fs::read(clip_path(k)).ok()?;
