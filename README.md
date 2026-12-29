@@ -136,7 +136,7 @@ These results measure the whole command, from start to finished WAV file, on one
 | Short sketch with 44 bars | After one edit | 0.44 s | 0.45 s | 11 s | 22 s |
 
 - **What they need.** rekodo and Rustel are native programs. strudel-render runs Strudel's own engine in headless Chrome and needs Node.js. turdel runs it in Node.js with a native Web Audio library.
-- **Rustel** renders simple scores as fast as rekodo. It stops at `uzu.js`, which computes some of its instruments in the score and needs `URL.createObjectURL`. It renders the whole track after every edit.
+- **Rustel** renders simple scores as fast as rekodo, but scores can't use browser APIs such as `Blob`, `URL.createObjectURL`, or `OfflineAudioContext`. `uzu.js` needs them to compute its own instruments. rekodo implements the ones that scores use to make sounds. Rustel renders the whole track after every edit.
 - **Short edits.** The sketch is so quick to render that reusing the previous mix saves nothing.
 
 ### Incremental rendering performance
