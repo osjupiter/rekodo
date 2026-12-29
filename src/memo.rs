@@ -1,4 +1,4 @@
-// Keeps the answers of slow functions in cache/memo. The key covers the source of the function, the outer values it uses and its arguments, so a change in any of them computes it again
+// Keeps the answers of slow functions in cache/memo. The key covers the build of rekodo, the source of the function, the outer values it uses and its arguments, so a change in any of them computes it again
 use super::*;
 type H = std::collections::hash_map::DefaultHasher;
 /// Mixes a value into the key. None if it holds something opaque such as a pattern (not cached)
@@ -74,6 +74,7 @@ fn number(f: &Rc<Func>, a: &[J]) -> Option<u64> {
     let mut h = H::new();
     let mut m = vec![];
     4u8.hash(&mut h);
+    crate::assets::build_time().hash(&mut h);
     hash_into(&J::Func(f.clone()), &mut h, &mut m)?;
     for x in a {
         hash_into(x, &mut h, &mut m)?

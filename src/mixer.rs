@@ -429,6 +429,17 @@ pub struct Window {
 }
 /// Changes smaller than this are rendered in one go
 const FEW: usize = 24;
+/// Subtracting a sound this loud leaves rounding errors that can be heard, so the mix is made again instead. At this peak they stay below about -100 dB
+const LOUDEST: f32 = 64.0;
+/// The highest peak of a mix. Infinity if it holds something that is not a number
+fn peak(x: &Stereo) -> f32 {
+    x.l.iter().chain(&x.r).fold(0.0, |a, x| if x.is_finite() { a.max(x.abs()) } else { f32::INFINITY })
+}
+/// Is the recording of this note gone from the cache? Then its sound cannot be subtracted
+fn is_gone(l: &str) -> bool {
+    let key = |x: &String| u64::from_str_radix(x.strip_prefix('#')?.split_once('@')?.0, 16).ok();
+    from_line(l).is_none_or(|x| needed_sounds(&[x]).iter().filter_map(key).any(crate::assets::is_clip_missing))
+}
 /// A rough cost of rendering one note, from the number of stacked waves and expensive effects
 fn cost(d: f64, v: &Params) -> f64 {
     let stack_all = n(v, "unison").unwrap_or(if s(v, "s").as_deref() == Some("supersaw") { 5.0 } else { 1.0 });
@@ -475,7 +486,7 @@ fn mix_header(sound_dir: &str, m: usize, cps: f64, flow: Option<&Flow>) -> Strin
     format!(
         "{:?} {m} {:?} {cps} {:?}",
         std::fs::metadata(format!("{sound_dir}/index.txt")).and_then(|x| x.modified()).ok(),
-        std::env::current_exe().and_then(std::fs::metadata).and_then(|x| x.modified()).ok(),
+        crate::assets::build_time(),
         flow.map(|q| (&q.echoes, &q.reverbs))
     )
 }
@@ -494,6 +505,8 @@ struct Changes {
     header: String,
     /// The notes of the old mix, or nothing if everything has to be rendered again
     before: Vec<String>,
+    /// The highest peak since the old mix was started
+    peak: f32,
     now: Vec<String>,
     /// Each note that is not the same, and how many times to add it (or subtract it, below 0)
     list: Vec<(String, i32)>,
@@ -506,7 +519,9 @@ impl Changes {
         let mut before: Vec<&str> = text.lines().collect();
         let is_good =
             before.first() == Some(&header.as_str()) && std::fs::metadata(format!("{dir}/mix.f32")).is_ok_and(|x| x.len() == m as u64 * 8);
-        before = if is_good { before.split_off(1) } else { vec![] };
+        // the second line is the highest peak so far
+        let old_peak = before.get(1).and_then(|x| x.parse::<f32>().ok()).filter(|_| is_good);
+        before = if old_peak.is_some() { before.split_off(2) } else { vec![] };
         let count = |before: &[&str]| {
             let mut counts = BTreeMap::<&str, i32>::new();
             for l in before {
@@ -519,11 +534,15 @@ impl Changes {
         };
         let mut list = count(&before);
         // if the notes to subtract and add outnumber the song, dropping the old mix and rendering the new notes is faster
-        if !before.is_empty() && list.len() >= now.len() {
+        // the same goes for a mix that the old notes cannot be taken out of cleanly
+        let is_stuck =
+            || list.iter().any(|x| x.1 < 0) && (old_peak.is_none_or(|x| x > LOUDEST) || list.iter().any(|x| x.1 < 0 && is_gone(&x.0)));
+        if !before.is_empty() && (list.len() >= now.len() || is_stuck()) {
             before.clear();
             list = count(&[])
         }
-        Changes { dir, header, before: before.into_iter().map(String::from).collect(), list, now }
+        let peak = if before.is_empty() { 0.0 } else { old_peak.unwrap_or(0.0) };
+        Changes { dir, header, before: before.into_iter().map(String::from).collect(), peak, list, now }
     }
     /// Is this note left for later? Only if there are many changes
     fn waits(&self, l: &str, target: Option<Window>) -> bool {
@@ -557,6 +576,7 @@ impl Changes {
         let sz = Samples::load(sound_dir, &needed_sounds(&d));
         let q = render_all(&sz, &d, cps, a, m - a, flow);
         drop(sz);
+        let highest = self.peak.max(peak(&q));
         for (o, q) in [(&mut o.l, q.l), (&mut o.r, q.r)] {
             if o.is_empty() && a == 0 {
                 *o = q
@@ -567,16 +587,21 @@ impl Changes {
                 }
             }
         }
+        // The list of notes says that the mix is good. Without it, a run that is stopped halfway leaves a mix that nobody uses
         std::fs::create_dir_all(&self.dir).unwrap();
+        if let Err(e) = std::fs::remove_file(&fh) {
+            assert!(e.kind() == std::io::ErrorKind::NotFound, "cannot write to {}: {e}", self.dir)
+        }
         save_mix(&fo, &o).unwrap();
         // the old notes of the bars that wait are still in the mix
-        let mut t = self.header.clone() + "\n";
+        let mut t = format!("{}\n{}\n", self.header, highest.max(peak(&o)));
         let old = self.before.iter().filter(|l| self.waits(l, target));
         for l in old.chain(self.now.iter().filter(|l| !self.waits(l, target))) {
             t += l;
             t.push('\n')
         }
-        std::fs::write(&fh, t).unwrap();
+        let part = crate::assets::temp_path(&fh);
+        std::fs::write(&part, t).and_then(|_| std::fs::rename(part, fh)).unwrap();
         (o, d.len())
     }
 }

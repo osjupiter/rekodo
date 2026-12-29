@@ -7,6 +7,8 @@ use crate::{
 };
 /// The list (start bar, length, values), the number of bars, bars per second
 pub type Song = (Vec<(f64, f64, Params)>, usize, f64);
+/// The longest tail of a note, in seconds. All of it is kept in memory
+const LONGEST: f64 = 600.0;
 /// Resolves the aliases made by soundAlias and aliasBank
 fn name(b: Option<&str>, s: &str) -> String {
     let mut s = b.map_or(s.into(), |b| format!("{b}_{s}")).to_lowercase();
@@ -34,6 +36,9 @@ pub fn script(src: &str, length: Option<f64>) -> Result<Song, String> {
     };
     let bars = length.or(written).or(functions::LENGTH.get()).unwrap_or(16.0).ceil().max(1.0) as usize;
     let cps = functions::CPS.get();
+    if !(cps > 0.0 && cps.is_finite()) {
+        return Err(format!("the tempo has to be above 0, but it is {cps} cycles per second"));
+    }
     let gain_curve = functions::GAIN_CURVE.take();
     let mut o = vec![];
     for c in 0..bars {
@@ -99,6 +104,11 @@ pub fn script(src: &str, length: Option<f64>) -> Result<Song, String> {
                             }
                         }
                     }
+                }
+            }
+            for k in ["release", "FXrelease", "roomsize"] {
+                if let Some(x) = n(&v, k).filter(|x| *x > LONGEST) {
+                    return Err(format!("bar {:.2}: {k} is {x} seconds. The limit is {LONGEST}", w.0.f() + 1.0));
                 }
             }
             if let Some(e) = crate::modulate::cannot_modulate(&v) {
