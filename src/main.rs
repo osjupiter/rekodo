@@ -94,7 +94,10 @@ fn wav(path: &str, x: &Stereo, a: usize, b: usize) {
             w(&((c.clamp(-1.0, 1.0) * 8388607.0) as i32).to_le_bytes()[..3])
         }
     }
-    fs::write(path, v).unwrap()
+    write(path, v)
+}
+fn write(path: &str, x: impl AsRef<[u8]>) {
+    fs::write(path, x).unwrap_or_else(|e| die(format!("cannot write {path}: {e}")))
 }
 fn die<T>(e: String) -> T {
     eprintln!("{e}");
@@ -130,28 +133,83 @@ fn main() {
         std::process::exit(101)
     }
 }
-/// Option names from before the rename, still accepted: (new, old)
-const OLD_OPTIONS: [(&str, &str); 5] =
-    [("--bars", "--nagasa"), ("--notes", "--ichiran"), ("--only", "--dake"), ("--mute", "--nuku"), ("--range", "--saki")];
+const HELP: &str = "\
+Renders a Strudel score to a WAV file, and reuses the previous render
+
+usage: rekodo SONG.js OUT.wav [options]
+
+  --bars BARS           length in bars (otherwise const bars, the length of arrange, or 16)
+  --only NAME,...       render only these sounds
+  --mute NAME,...       leave these sounds out
+  --stem DIR            also write one WAV file per sound to DIR
+  --range BAR:COUNT     update only the notes that start in these bars
+  --strudel FILE        write a score for strudel.cc, with the local audio files inside
+  --notes FILE          write the list of notes instead of audio
+  --help, --version";
+/// The options that take a value, with their names from before the rename, which still work
+const OPTIONS: [(&str, &str); 7] = [
+    ("--bars", "--nagasa"),
+    ("--notes", "--ichiran"),
+    ("--only", "--dake"),
+    ("--mute", "--nuku"),
+    ("--range", "--saki"),
+    ("--stem", "--stem"),
+    ("--strudel", "--strudel"),
+];
+#[derive(Default)]
+struct Args {
+    files: Vec<String>,
+    options: BTreeMap<&'static str, String>,
+}
+/// Reads the command line. Anything that is not understood is an error, because a typo that is passed over gives a wrong file
+fn read_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
+    let mut o = Args::default();
+    let mut args = args.peekable();
+    while let Some(x) = args.next() {
+        if !x.starts_with("--") {
+            o.files.push(x);
+            continue;
+        }
+        let name = OPTIONS.iter().find(|n| n.0 == x || n.1 == x).ok_or_else(|| format!("unknown option {x} (see rekodo --help)"))?.0;
+        let value = args.next_if(|x| !x.starts_with("--")).ok_or_else(|| format!("{x} needs a value (see rekodo --help)"))?;
+        o.options.insert(name, value);
+    }
+    if let Some(x) = o.files.get(2) {
+        return Err(format!("too many files: {x} (see rekodo --help)"));
+    }
+    Ok(o)
+}
+fn read_bars(x: &str) -> Result<f64, String> {
+    x.parse().ok().filter(|x: &f64| *x > 0.0 && x.is_finite()).ok_or_else(|| format!("--bars {x}: this has to be a number above 0"))
+}
+/// BAR:COUNT
+fn read_range(x: &str) -> Result<(f64, f64), String> {
+    x.split_once(':')
+        .and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))
+        .filter(|(a, b): &(f64, f64)| a.is_finite() && *b > 0.0)
+        .ok_or_else(|| format!("--range {x}: this has to be BAR:COUNT, such as 8:4"))
+}
 fn run_main() {
     let t0 = Instant::now();
     let av: Vec<String> = std::env::args().skip(1).collect();
-    // the names in brackets are the old ones, kept so that existing scripts still run
-    let opt = |n: &str| {
-        let old = OLD_OPTIONS.iter().find(|x| x.0 == n).map_or(n, |x| x.1);
-        av.iter().position(|x| x == n || x == old).and_then(|i| av.get(i + 1)).cloned()
-    };
-    let pos: Vec<&String> =
-        av.iter().enumerate().filter(|(i, x)| !x.starts_with("--") && (*i == 0 || !av[i - 1].starts_with("--"))).map(|x| x.1).collect();
+    if av.iter().any(|x| x == "--help" || x == "-h") {
+        return println!("{HELP}");
+    }
+    if av.iter().any(|x| x == "--version" || x == "-V") {
+        return println!("rekodo {}", env!("CARGO_PKG_VERSION"));
+    }
+    let Args { files, options } = read_args(av.into_iter()).unwrap_or_else(die);
+    let opt = |n: &str| options.get(n).cloned();
     let (src, dst) = (
-        pos.first().map_or(
+        files.first().map_or(
             if !fs::exists("song.js").unwrap_or(false) && fs::exists("kyoku.js").unwrap_or(false) { "kyoku.js" } else { "song.js" },
             |x| x,
         ),
-        pos.get(1).map_or("out.wav", |x| x),
+        files.get(1).map_or("out.wav", |x| x),
     );
+    let bars = opt("--bars").map(|x| read_bars(&x).unwrap_or_else(die));
+    let range = opt("--range").map(|x| read_range(&x).unwrap_or_else(die));
     let t = fs::read_to_string(src).unwrap_or_else(|e| die(format!("{src}: {e}")));
-    let bars = opt("--bars").and_then(|x| x.parse().ok());
     let song = assets::hash_key(0xcbf29ce484222325, format!("{bars:?} {t}").as_bytes());
     let is_eager = host::is_eager(song);
     if is_eager {
@@ -171,15 +229,24 @@ fn run_main() {
     });
     flush_denormals();
     if let Some(d) = opt("--strudel") {
-        fs::write(&d, strudel(&t, &functions::SAMPLE_LIB.with_borrow(|r| r.file.clone())).unwrap_or_else(die)).unwrap();
+        write(&d, strudel(&t, &functions::SAMPLE_LIB.with_borrow(|r| r.file.clone())).unwrap_or_else(die));
         return eprintln!("wrote {d}. Copy all of it and paste it into strudel.cc");
     }
     if let Some(d) = opt("--notes") {
-        return fs::write(d, l.iter().map(|x| params::to_line(x) + "\n").collect::<String>()).unwrap();
+        return write(&d, l.iter().map(|x| params::to_line(x) + "\n").collect::<String>());
     }
     let name = |v: &params::Params| s(v, "s").unwrap_or_default();
     let list = |n: &str| opt(n).map(|s| s.split(',').map(|x| x.to_lowercase()).collect::<BTreeSet<_>>());
     let (only, mute) = (list("--only"), list("--mute").unwrap_or_default());
+    let here: BTreeSet<String> = l.iter().map(|x| name(&x.2)).collect();
+    let unknown = |d: &BTreeSet<String>| d.difference(&here).cloned().collect::<Vec<_>>().join(", ");
+    let all_here = || here.iter().cloned().collect::<Vec<_>>().join(", ");
+    if let Some(x) = only.as_ref().map(unknown).filter(|x| !x.is_empty()) {
+        die(format!("--only: the song has no {x}. It has {}", all_here()))
+    }
+    if !unknown(&mute).is_empty() {
+        eprintln!("--mute: the song has no {}. It has {}", unknown(&mute), all_here())
+    }
     l.retain_mut(|x| {
         (only.as_ref().is_none_or(|d| d.contains(&name(&x.2))) && !mute.contains(&name(&x.2)))
             || x.2.contains_key("duckorbit") && {
@@ -199,10 +266,7 @@ fn run_main() {
     let on_hand = fonts::on_hand();
     let variant = |v: &params::Params| (n(v, "n").unwrap_or(0.0) + 0.5).floor();
     // --range 8:4 updates only the notes that start in the four bars from bar 8. Running again without it renders just the rest
-    let window = opt("--range").and_then(|x| {
-        let (a, b) = x.split_once(':')?;
-        Some(mixer::Window { start: a.parse().ok()?, length: b.parse().ok()?, total: nbar as f64 })
-    });
+    let window = range.map(|(start, length)| mixer::Window { start, length, total: nbar as f64 });
     // Looking up names takes nine downloads. The browser version leaves that for later if the bars to render can do without
     let hurry = window.filter(|_| host::WASM && !functions::has_sound_lists());
     let names_to_find = |hurry: Option<mixer::Window>| {
@@ -327,7 +391,7 @@ fn run_main() {
     host::wait_if_wanted();
     let t2 = t0.elapsed();
     if let Some(d) = opt("--stem") {
-        fs::create_dir_all(&d).unwrap();
+        fs::create_dir_all(&d).unwrap_or_else(|e| die(format!("cannot create {d}: {e}")));
         for g in l.iter().map(|x| name(&x.2)).collect::<BTreeSet<_>>() {
             let h: Vec<_> = l.iter().filter(|x| name(&x.2) == g).cloned().collect();
             let o = mixer::stem(fonts::sound_dir(), &h, cps, secs, &format!("cache/stem_{g}")).unwrap_or_else(die);
