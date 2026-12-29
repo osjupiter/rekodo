@@ -47,6 +47,8 @@ I built rekodo while working on tracks that ran for several minutes and layered 
 
 As the tracks grew, playback in Strudel started to stutter, and sometimes the browser tab froze. Exporting to WAV let me hear the full arrangement, but I had to wait for the entire track to render every time I changed a single note.
 
+Moving the export to the command line didn't solve this. Strudel's audio engine is built on the browser's Web Audio API, so running it from a script means installing Node.js and a headless browser or another Web Audio implementation. The export stays slow, too. In the [benchmark](#command-line-renderers) below, it takes about a minute for a 94-second track, and about as long again after a small edit. I wanted a single program that I could run from a script and that only renders what changed.
+
 Strudel is designed for live coding. It synthesizes audio in real time so you can improvise and hear changes in sync with the music. For arranging and mixing, I wanted to jump straight to the chorus, adjust a part, and hear the result in context.
 
 rekodo renders audio ahead of playback. It saves the mix between edits and updates it incrementally. You can also export individual instruments, generate stems, or inspect the notes a pattern produces.
@@ -59,8 +61,6 @@ rekodo implements a subset of Strudel in Rust, with no external crate dependenci
 - **From rekodo to Strudel.** rekodo uses Strudel syntax without adding its own dialect. Paste your score into [strudel.cc](https://strudel.cc/). If it references local audio files, [embed them first](#samples-inside-the-score).
 
 Strudel is a good fit for live performance, improvisation, and controlling external instruments or software over MIDI or OSC. Its tutorials and visualizations also make it a good place to learn the language.
-
-For other ways to render Strudel code outside the browser, see [strudel-render](https://www.npmjs.com/package/strudel-render), which runs headless Chrome, and [Rustel](https://github.com/tzfm/rustel), another native implementation.
 
 ## Usage
 
@@ -124,6 +124,21 @@ These results measure the time from clicking **Export to WAV** to receiving the 
 
 The shamisen edit involved 352 note removals and additions in total. The speedup depends on how much of the arrangement changes. Adjusting the master volume affects every note and takes about as long as a full render in the browser.
 
+### Command-line renderers
+
+These results measure the whole command, from start to finished WAV file, on one Linux cloud VM with two cores at 2.80 GHz. The edit changes the volume of one instrument.
+
+| Track | Export | rekodo | [Rustel](https://github.com/tzfm/rustel) 0.1.14 | [strudel-render](https://github.com/BlairCurrey/strudel-render) 0.1.0 | [turdel](https://github.com/0xdhrv/turdel) 0.4.0 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| [Full track](examples/uzu.js) · 94 s, 3,302 notes | First export | 5.2 s | Not supported | 64 s | Over 4 min |
+| Full track | After adjusting shamisen volume | 0.8 s | Not supported | 62 s | — |
+| [Short sketch](examples/small.js) with 44 bars · 94 s, 740 notes | First export | 0.45 s | 0.45 s | 11 s | 22 s |
+| Short sketch with 44 bars | After one edit | 0.44 s | 0.45 s | 11 s | 22 s |
+
+- **What they need.** rekodo and Rustel are native programs. strudel-render runs Strudel's own engine in headless Chrome and needs Node.js. turdel runs it in Node.js with a native Web Audio library.
+- **Rustel** renders simple scores as fast as rekodo, but some scores that work in Strudel don't work in it. It can't play sounds made from bytes, such as samples embedded as `data:` URIs or audio that the score computes and passes to `URL.createObjectURL`. It renders the whole track after every edit.
+- **Short edits.** The sketch is so quick to render that reusing the previous mix saves nothing.
+
 ### Incremental rendering performance
 
 These measurements use `examples/uzu.js` in rekodo. **Time to hear the edit** measures how soon the updated audio reaches the playhead. **Full render** measures how long it takes to update the entire track. The CLI and browser ran on different machines.
@@ -159,6 +174,7 @@ Measurements were taken in December 2026 with the same version of rekodo on both
 
 - **Browser.** Chrome 159 on a Linux cloud VM with two logical cores. The comparison used strudel.cc as of December 28, 2026. Drum samples were already cached. Browser slider timings include a 90 ms debounce delay.
 - **CLI.** Wall-clock time on a Linux cloud VM with four Intel Xeon cores at 2.30 GHz.
+- **Command-line renderers.** Medians of three runs, except for the full track in strudel-render (one run each) and turdel (stopped after four minutes). Samples were already cached, and rekodo's mix and computed instruments were deleted before each first export. strudel-render ran with two jobs for the sketch and its default of one job for the full track, whichever was faster. Its drum samples came from their GitHub repositories. Rustel was built from commit `e748fb5` and loaded the same drum samples from a local server. Compared with rekodo, the median level per bar differed by less than 0.5 dB in Rustel and strudel-render. turdel's output was 2.8 dB quieter.
 - **Runs.** The export comparison reports medians of five runs, except for the full track on strudel.cc (three runs). The rekodo-only tests also report medians of five runs, except for browser edits to `uzu.js` (three runs) and initial browser renders of long recordings (one run each). Timings varied by about 15% between batches. Mobile devices, Safari, and Firefox have yet to be tested.
 - **Export settings.** Strudel used its defaults of 48 kHz and up to 1,024 voices. A single run with 128 voices also took 62 seconds for the full track. Strudel exported 16-bit audio ending at the last bar. rekodo exported 24-bit audio with a two-second tail.
 - **Inputs and output checks.** Both renderers used the same scores. Strudel loaded the long recording from a URL because embedding several megabytes of text slowed down its editor. Excluding the tail, the output durations matched. Audio levels differed by at most 1.5 dB per bar and by at most 0.5 dB for most bars.
