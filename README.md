@@ -32,15 +32,14 @@ rekodo examples/small.js out.wav
 
 Edit the score and run the last command again. **Keep the same output filename** so rekodo can reuse the cached mix.
 
-The CLI runs without a browser or an audio device, so you can use it in scripts, CI jobs, and AI-assisted workflows. Synth-only tracks need no additional tools. For sampled instruments, make sure the following programs are on your `PATH`.
+The CLI runs without a browser or an audio device, so you can use it in scripts, CI jobs, and AI-assisted workflows. It reads WAV, FLAC, MP3, and Ogg Vorbis files by itself. Two other programs are needed only in these cases.
 
-| Sample source | Required tools |
+| Sample source | Required tool |
 | --- | --- |
-| Local audio files | `ffmpeg` |
-| Drum machines or remote URLs | `ffmpeg`, `curl` |
-| SoundFonts (`gm_*`) | `ffmpeg`, `python3` |
+| Drum machines, SoundFonts (`gm_*`), or remote URLs | `curl`, which Windows and macOS already include |
+| Audio files in other formats, such as M4A | `ffmpeg` |
 
-rekodo downloads remote samples on first use. Development takes place on Linux. On Windows, the SoundFont downloader requires WSL.
+rekodo downloads remote samples on first use. Development takes place on Linux.
 
 ## Why rekodo?
 
@@ -194,6 +193,8 @@ Repeated additions and subtractions introduce small rounding errors. After six c
 
 The CLI stores mixes in `cache/` under the current working directory, keyed by output filename. SoundFonts go in `sounds/`. Both directories can grow large and are safe to delete.
 
+A downloaded file is never fetched again. If the file behind a URL has changed, delete `cache/` to get the new one.
+
 ## Running untrusted scores
 
 A score can request downloads from URLs and read local audio files. Review unfamiliar scores before running them. The built-in interpreter cannot launch external programs or write to arbitrary files directly.
@@ -208,14 +209,14 @@ The playground is a static site. To serve it locally, run the following command 
 python3 -m http.server -d playground
 ```
 
-After changing the Rust code, rebuild the WebAssembly module.
+After changing the Rust code, rebuild the WebAssembly module to try the change locally. The published playground always builds its own from the source.
 
 ```sh
 rustup target add wasm32-wasip1
 bash playground/build.sh
 ```
 
-Pushes to `main` that modify `playground/` trigger a GitHub Pages deployment.
+Pushes to `main` that modify the playground, the examples, or the Rust code trigger a GitHub Pages deployment.
 
 ### Build and test
 
