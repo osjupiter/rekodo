@@ -217,7 +217,7 @@ document.addEventListener('pointerdown', e => { if (!e.target.closest('.menu')) 
 let inNotes = false
 const roll = createRoll($('roll'), { position: () => length && (playing || rest) ? shown() / length * bars : null, jump: b => jump(b / bars * length), picked: showPicked })
 function showPicked() { const s = roll.summary; $('picked-text').textContent = s || 'Click a note, drag over some bars, or click a name on the left'; $('unpick').hidden = !s }
-function view(name) { inNotes = name === 'notes'; for (const b of $('views').children) b.setAttribute('aria-pressed', b.dataset.view === name); $('record').hidden = inNotes; $('roll-view').hidden = !inNotes; tip(null, null); showPicked(); drawRecord() }
+function view(name) { inNotes = name === 'notes'; for (const b of $('views').children) b.setAttribute('aria-pressed', b.dataset.view === name); $('record').hidden = inNotes; $('roll-view').hidden = !inNotes; tip(null, null); showPicked(); fitDisc(); drawRecord() }
 $('views').onclick = e => { const name = e.target.dataset.view; if (name) { view(name); remember('view', name) } }
 $('unpick').onclick = () => roll.clear(); $('zoom-in').onclick = () => roll.zoom(.7); $('zoom-out').onclick = () => roll.zoom(1 / .7)
 new ResizeObserver(() => { const e = $('roll'), ratio = Math.min(devicePixelRatio, 2), { clientWidth: w, clientHeight: h } = e; if (w) { e.width = w * ratio; e.height = h * ratio; roll.resize(w, h, ratio) } }).observe($('roll'))
@@ -228,6 +228,8 @@ const canvas = $('record'), disc = document.createElement('canvas'), NEEDLE = -M
 // Theme colours, resolved for the canvas
 const colours = new Map(), colour = name => { if (!colours.has(name)) { const e = document.createElement('i'); e.style.color = `var(${name})`; document.body.append(e); colours.set(name, getComputedStyle(e).color); e.remove() } return colours.get(name) }
 const circle = (c, r, a = 0, z = TURN) => { c.beginPath(); c.arc(0, 0, Math.max(r, 0), a, z) }
+// The record is as big as its place on the page. While it is hidden it keeps the size it had
+function fitDisc() { const r = Math.round(canvas.clientWidth * Math.min(devicePixelRatio, 2) / 2); if (!r || r === R) return false; R = r; canvas.width = canvas.height = R * 2; return true }
 function drawRecord() {
   soundNames = [...new Set(notes.map(x => x.sound))]; roll.set(notes, bars, s => COLOURS[soundNames.indexOf(s) % COLOURS.length]); drawNames(); if (!inNotes) drawDisc(); drawSeek(); draw()
 }
@@ -252,6 +254,7 @@ function drawDisc() {
 }
 function draw() {
   if (inNotes) return roll.draw()
+  if (!R) return // not on the page yet
   // With reduced motion the record stays still and the needle moves
   const c = canvas.getContext('2d'), turn = length ? shown() / length * TURN : 0
   c.setTransform(1, 0, 0, 1, 0, 0); c.clearRect(0, 0, R * 2, R * 2); c.translate(R, R); c.save(); c.rotate(NEEDLE - (still.matches ? 0 : turn)); c.drawImage(disc, -R, -R); c.restore()
@@ -264,7 +267,7 @@ function draw() {
   }
   c.rotate(NEEDLE + (still.matches ? turn : 0)); c.strokeStyle = '#fffaf0'; c.lineWidth = Math.max(2, R * .008); c.beginPath(); c.moveTo(R * .35, 0); c.lineTo(R * .99, 0); c.stroke(); c.fillStyle = '#fffaf0'; c.beginPath(); c.arc(R * .35, 0, R * .015, 0, 7); c.fill()
 }
-const tick = () => { if (playing && dragged === null) { draw(); showPosition() } else if (working && isBusy()) draw(); requestAnimationFrame(tick) }
+const tick = () => { requestAnimationFrame(tick); if (playing && dragged === null) { draw(); showPosition() } else if (working && isBusy()) draw() }
 
 // ----- Position: drag the bar, or turn the record -----
 const shown = () => dragged ?? (playing ? position() : rest)
@@ -354,7 +357,7 @@ $('add').onclick = () => $('file').click(); $('file').onchange = async e => { co
 // ----- Start -----
 const halt = () => { silence(); rest = 0; showPosition(); draw() }
 $('play').onclick = () => play(); $('stop').onclick = halt
-new ResizeObserver(() => { R = Math.round(canvas.clientWidth * Math.min(devicePixelRatio, 2) / 2); if (R) { canvas.width = canvas.height = R * 2; drawRecord() } }).observe(canvas)
+new ResizeObserver(() => { if (fitDisc()) drawRecord() }).observe(canvas)
 matchMedia('(prefers-color-scheme: dark)').onchange = () => { colours.clear(); drawRecord() }; document.fonts.ready.then(drawRecord)
 const songs = await fetch('./songs.json').then(r => r.json()); for (const { file } of songs) { const score = await recall(file); if (score != null) edits.set(file, score) }
 for (const file of (await saved('readonly', s => s.getAllKeys()) ?? []).filter(isOwn).sort()) { songs.push({ file }); edits.set(file, await recall(file)) }
