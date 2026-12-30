@@ -323,14 +323,15 @@ function drawControls() {
 }
 
 // ----- Editor -----
-const isOwn = file => String(file).startsWith('own '), titleIn = score => score.match(/@title\s+(.+?)\s*(?:@|\*\/|\n|$)/)?.[1], nameOf = file => isOwn(file) ? titleIn(edits.get(file)) ?? 'Untitled' : songs.find(x => x.file === file).name
-const FIRST_NOTES = `setcps(120 / 60 / 4)
+const isOwn = file => String(file).startsWith('own '), TITLE = /(@title\b[ \t]*)(.*?)[ \t]*(?=@|\*\/|\n|$)/, titleIn = score => score.match(TITLE)?.[2] || undefined, nameOf = file => isOwn(file) ? titleIn(edits.get(file)) ?? 'Untitled' : songs.find(x => x.file === file).name
+const FIRST_NOTES = `// @title Untitled
+setcps(120 / 60 / 4)
 const bars = 4
 
 note("c3 e3 g3 c4").s("sawtooth").lpf(800).gain(.5)
 `
 const editor = createEditor($('score'), $('paint'), () => {
-  drawControls(); clearTimeout(saveTimer); if (!loaded) return
+  drawControls(); showTitle(); clearTimeout(saveTimer); if (!loaded) return
   if ($('song').value !== loaded) { keep(); listSongs(loaded); remember('last', loaded) } // the first edit of the original
   saveTimer = setTimeout(keep, 400)
 })
@@ -372,20 +373,23 @@ async function open() {
   if (saveTimer) keep()
   const picked = $('song').value, file = picked.replace('./', ''); loaded = null; remember('last', picked)
   const text = picked === file ? edits.get(file) : await fetch(picked, { cache: 'no-cache' }).then(r => r.text()); if ($('song').value !== picked) return
-  editor.score = text; loaded = file; opened++; roll.clear(); $('delete').hidden = !isOwn(file); notes = []; whole = null; clearTimeout(replayTimer)
+  editor.score = text; loaded = file; opened++; roll.clear(); $('delete').hidden = $('titled').hidden = !isOwn(file); showTitle(); notes = []; whole = null; clearTimeout(replayTimer)
   if (playing || working) play() // the song before goes on until this one can start
   else { complete = false; length = bars = rest = 0; last = null; $('now').value = '0:00'; drawRecord() }
   prepare()
 }
-// Songs added here. Their name is the @title in the score, as in Strudel, so changing that line renames them
+// Songs added here. Their name is the @title in the score, as in Strudel. The Title field and that line change each other
 async function addSong(score) {
   if (saveTimer) keep(); const file = `own ${Date.now().toString(36)}`; songs.push({ file }); edits.set(file, score); remember(file, score); navigator.storage?.persist?.() // ask the browser not to clear them when the disk is full
   listSongs(file); await open()
 }
-const titled = (name, score) => `// @title ${name.replace(/@|\*\//g, ' ').replace(/\s+/g, ' ').trim() || 'Untitled'}\n${score}`
-const add = open => { $('new-panel').hidden = !open; $('new').setAttribute('aria-expanded', open); if (open) { $('new-title').value = ''; $('new-title').focus() } }
-$('new').onclick = () => add($('new-panel').hidden); $('new-panel').onkeydown = e => { if (e.key === 'Escape') { add(false); $('new').focus() } }
-$('new-panel').onsubmit = e => { e.preventDefault(); add(false); addSong(titled($('new-title').value, FIRST_NOTES)); $('score').focus() }
+$('new').onclick = () => { if (saveTimer) keep(); const names = new Set(songs.map(x => nameOf(x.file))); let name = 'Untitled', k = 1; while (names.has(name)) name = `Untitled ${++k}`; addSong(FIRST_NOTES.replace('Untitled', name)); $('score').focus() }
+function showTitle() { const e = $('title'), name = titleIn(editor.text) ?? ''; if (document.activeElement !== e && e.value !== name) e.value = name }
+$('title').oninput = () => {
+  const name = $('title').value.replace(/@|\*\//g, ' ').replace(/\s+/g, ' ').trim(), m = editor.text.match(TITLE)
+  if (m) { const a = m.index + m[1].length; editor.replace(a, a + m[2].length, /\s$/.test(m[1]) ? name : ' ' + name) } else editor.replace(0, 0, `// @title ${name}\n`)
+}
+$('title').onblur = showTitle; $('title').onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); if (e.ctrlKey || e.metaKey) play(); else $('score').focus() } }
 $('delete').onclick = () => {
   if (!confirm(`Delete “${nameOf(loaded)}”? It is only saved in this browser, so it will be gone`)) return
   const file = loaded; loaded = null; clearTimeout(saveTimer); saveTimer = null; edits.delete(file); saved('readwrite', s => s.delete(file)); songs.splice(songs.findIndex(x => x.file === file), 1); if (playing) halt(); listSongs(songs.findLast(x => isOwn(x.file))?.file ?? './' + songs[0].file); open()
