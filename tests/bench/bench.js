@@ -77,10 +77,10 @@ const runs = {
   },
   async memory() {
     const show = async (name, more = '') => { await sleep(300); const use = await w.memoryUse(), mb = x => `${(x / 1e6).toFixed(0)} MB`, total = Object.values(use).reduce((a, x) => a + x, 0); row(name, `kept ${mb(total)}${more}`, Object.entries(use).filter(x => x[1] > 5e5).map(x => `${x[0]} ${mb(x[1])}`).join(', ')) }
-    const pick = async n => { const l = d.getElementById('song'); l.selectedIndex = n; l.dispatchEvent(new w.Event('change')); await sleep(500) }
+    const pick = async name => { const l = d.getElementById('song'); l.value = [...l.options].find(x => x.text === name).value; l.dispatchEvent(new w.Event('change')); await sleep(500) }
     now('Opening'); await fresh(); await sleep(500); await show('Page opened'); now('Playing'); await until(() => press('play'), DONE); await show('Uzu Funk played')
     const times = []; for (let k = 0; k < 30; k++) { now(`Slider move ${k + 1} of 30`); await sleep(200); times.push((await until(() => slide(['shamisen', 'koto', 'bass'][k % 3], .3 + k * .01), DONE))[0]) } await show('30 slider moves', `, median ${sec(median(times))}`)
-    for (let k = 0; k < 6; k++) { now(`Changing songs, ${k + 1} of 6`); await pick(k % 2 ? 0 : 1); await until(() => press('play'), DONE) } await show('Songs changed 6 times')
+    for (let k = 0; k < 6; k++) { now(`Changing songs, ${k + 1} of 6`); await pick(k % 2 ? 'Uzu Funk' : 'Small example'); await until(() => press('play'), DONE) } await show('Songs changed 6 times')
     now('A 10 MB score'); setScore(manyScore(20, 10)); await until(() => press('play'), DONE); await show('10 MB score played')
     for (let k = 0; k < 10; k++) { now(`Replacing recordings, ${k + 1} of 10`); area().focus(); const a = area().value.indexOf('⟦'), z = area().value.indexOf('⟧') + 1; area().setSelectionRange(a, z); paste(wavUri(44100, 1, (i, t) => Math.sin(t * (1000 + 200 * k)) * Math.exp(-t * 4))); await until(() => press('play'), DONE) } await show('10 recordings replaced')
   },

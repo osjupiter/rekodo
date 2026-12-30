@@ -80,7 +80,7 @@ function silence(fade = .02) {
 const voice = buffer => { const source = ac.createBufferSource(), gain = ac.createGain(); source.buffer = buffer; source.loop = true; source.loopEnd = length; source.connect(gain).connect(ac.destination); return { source, gain, buffer } }
 function start(buffer, from) {
   silence(); const v = voice(buffer), t = ac.currentTime; v.gain.gain.setValueAtTime(0, t); v.gain.gain.linearRampToValueAtTime(1, t + .01); v.source.start(0, from)
-  playing = { ...v, t0: t - from }; last = { buffer, text: last?.text }; $('stop').disabled = false
+  playing = { ...v, t0: t - from }; last = { ...last, buffer }; $('stop').disabled = false
 }
 // Swap in a more complete render of the same song, to the sample
 function carryOn(buffer) { const t = ac.currentTime + .06, p = (t - playing.t0) % length, v = voice(buffer); v.source.start(t, p); playing.source.stop(playing.buffer.freeAt = t); playing = { ...v, t0: t - p } }
@@ -135,24 +135,32 @@ async function render(score, args) {
   if (e?.score === score && String(args) === String(FIRST)) { watched = e.id; const d = await e.done; if (!d.error) return d }
   return askAndWatch({ score, args })
 }
-/** Renders the score. Plays it while it renders, unless `silent` */
+/** Has so much of the score changed that it should play from the beginning? Yes, if less than half of the old one is left, counted in lines and .method() calls without their indents and comment marks.
+    A small edit can touch every call of a very short score, so half of the text around the edit is enough too */
+function isNew(old, text) {
+  const parts = x => x.split(/\n|(?=\.[a-z_]\w*\()/i).map(p => p.replace(/^[\s/]+|\s+$/g, '')).filter(Boolean), now = new Set(parts(text)), before = parts(old), most = Math.min(old.length, text.length)
+  let a = 0, z = 0; while (a < most && old[a] === text[a]) a++; while (z < most - a && old.at(-1 - z) === text.at(-1 - z)) z++
+  return before.filter(p => now.has(p)).length < before.length / 2 && a + z < old.length / 2
+}
+/** Renders the score. Plays it while it renders, unless `silent`. What is playing goes on from the same position, unless this is another song */
 async function play(from = 0, silent = false) {
   ac ??= new AudioContext({ sampleRate: 48000 }); if (!waiting && !silent) ac.resume()
   if (working) { again = true; return }
   working = true; $('play').disabled = true; if (share !== null) busy('Rendering', 0); else busy(hasRenderer ? 'Reading the score' : 'Loading the renderer')
-  const began = performance.now(), text = editor.text, score = editor.score, before = notes, seconds = () => `${((performance.now() - began) / 1000).toFixed(1)} s`
+  const began = performance.now(), text = editor.text, score = editor.score, song = opened, restart = last && (last.song !== song || isNew(last.text, text)), before = notes, seconds = () => `${((performance.now() - began) / 1000).toFixed(1)} s`
   // Render the bars just ahead of what is playing, swap them in, then do the rest. A small edit is done in one go.
   // Only when the rest would not be ready in time does it go in more steps, because each step costs the same again for starting up
   let first = true, heard, failed = false; const quiet = silent && !playing; running = text; total = peak = 0
   for (let size = quiet ? Infinity : 4; ;) {
     if (!first && size >= bars) size = Infinity
-    const at = playing ? position() : from, bar = length && at ? Math.floor(at / length * bars) - 1 : 0, span = size + (bar ? 1 : 0); jumped = false
+    const at = playing && !(first && restart) ? position() : from, bar = length && at ? Math.floor(at / length * bars) - 1 : 0, span = size + (bar ? 1 : 0); jumped = false
     const d = await render(score, size === Infinity ? [] : ['--range', `${bar}:${span}`]); renders++
+    if (song !== opened) break // another song was picked, and play() was called for it
     if (d.error) { say(d.error.replace(/^song\.js: /, '').replace(/^l/, 'L'), true); failed = true; break }
-    const buffer = toBuffer(d.channels), m = d.log.match(/(\d+) bars, (\d+) notes, (\d+) rendered/), old = length, p = position(), more = /\d+ left/.test(d.log), wasComplete = complete
-    bars = +m[1]; length = buffer.duration - 2; complete = !more; ready = [bar, span]; last = { buffer, text }
+    const buffer = toBuffer(d.channels), m = d.log.match(/(\d+) bars, (\d+) notes, (\d+) rendered/), old = length, p = position(), more = /\d+ left/.test(d.log), wasComplete = complete && !restart
+    bars = +m[1]; length = buffer.duration - 2; complete = !more; ready = [bar, span]; last = { buffer, text, song }
     if (quiet) rest = 0
-    else if (first) { start(buffer, (playing ? old ? p : 0 : old ? from : 0) % length); heard = seconds() }
+    else if (first) { start(buffer, (playing ? old && !restart ? p : 0 : old ? from : 0) % length); heard = seconds() }
     else if (playing) carryOn(buffer)
     // Sound first, then the picture
     const later = t => !wasComplete && more && wrap(t - bar, bars) >= span
@@ -182,7 +190,7 @@ async function play(from = 0, silent = false) {
 }
 
 // ----- Export -----
-const title = () => editor.score.match(/@title\s+(.+?)\s*(?:@|\*\/|\n|$)/)?.[1] ?? $('song').selectedOptions[0].text
+const title = () => editor.score.match(/@title\s+(.+?)\s*(?:@|\*\/|\n|$)/)?.[1] ?? songs.find(x => x.file === loaded).name
 const slug = () => title().toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') || 'song'
 function save(blob, name) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); say(`Saved ${name} (${fileSize(blob.size)})`) }
 let exporting = false
@@ -295,8 +303,14 @@ function drawControls() {
 }
 
 // ----- Editor -----
-const editor = createEditor($('score'), $('paint'), () => { drawControls(); clearTimeout(saveTimer); if (loaded) saveTimer = setTimeout(() => remember(loaded, editor.score), 400) })
-let loaded = null
+const editor = createEditor($('score'), $('paint'), () => {
+  drawControls(); clearTimeout(saveTimer); if (!loaded) return
+  if ($('song').value !== loaded) { keep(); listSongs(loaded); remember('last', loaded) } // the first edit of the original
+  saveTimer = setTimeout(keep, 400)
+})
+// `opened` counts the songs opened so far
+let loaded = null, opened = 0
+const edits = new Map(), keep = () => { clearTimeout(saveTimer); saveTimer = null; const score = editor.score; edits.set(loaded, score); remember(loaded, score) }
 $('score').onkeydown = e => { const cmd = e.ctrlKey || e.metaKey; if (e.key === 'Enter' && cmd) { e.preventDefault(); play() } else if (e.key === 'Tab' && !e.shiftKey && !cmd && !e.altKey) { e.preventDefault(); editor.insert('  ') } }
 document.addEventListener('keydown', e => { if (e.key === '.' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); halt() } })
 async function addFiles(files) {
@@ -319,12 +333,20 @@ const halt = () => { silence(); rest = 0; showPosition(); draw() }
 $('play').onclick = () => play(); $('stop').onclick = halt
 new ResizeObserver(() => { R = Math.round(canvas.clientWidth * Math.min(devicePixelRatio, 2) / 2); if (R) { canvas.width = canvas.height = R * 2; drawRecord() } }).observe(canvas)
 matchMedia('(prefers-color-scheme: dark)').onchange = () => { colours.clear(); drawRecord() }; document.fonts.ready.then(drawRecord)
-const songs = await fetch('./songs.json').then(r => r.json()); $('song').replaceChildren(...songs.map(x => new Option(x.name, x.file)))
+const songs = await fetch('./songs.json').then(r => r.json()); for (const { file } of songs) { const score = await recall(file); if (score != null) edits.set(file, score) }
+// An edited song has two entries: the original (./uzu.js) and the edited score (uzu.js). So picking the original always brings it back, and the edits are kept
+function listSongs(picked) {
+  $('song').replaceChildren(...songs.flatMap(({ name, file }) => [new Option(name, './' + file), ...edits.has(file) ? [new Option(`${name} (edited)`, file)] : []]))
+  if ([...$('song').options].some(x => x.value === picked)) $('song').value = picked
+}
 async function open() {
-  const file = $('song').value; loaded = null; clearTimeout(saveTimer); remember('last', file)
-  const text = await recall(file) ?? await fetch('./' + file, { cache: 'no-cache' }).then(r => r.text()); editor.score = text; loaded = file; notes = []; complete = false; whole = null
-  if (!playing && !working) { length = bars = rest = 0; last = null; $('now').value = '0:00'; drawRecord() }
+  if (saveTimer) keep()
+  const picked = $('song').value, file = picked.replace('./', ''); loaded = null; remember('last', picked)
+  const text = picked === file ? edits.get(file) : await fetch(picked, { cache: 'no-cache' }).then(r => r.text()); if ($('song').value !== picked) return
+  editor.score = text; loaded = file; opened++; notes = []; whole = null; clearTimeout(replayTimer)
+  if (playing || working) play() // the song before goes on until this one can start
+  else { complete = false; length = bars = rest = 0; last = null; $('now').value = '0:00'; drawRecord() }
   prepare()
 }
-$('song').onchange = open; const before = await recall('last'); if (songs.some(x => x.file === before)) $('song').value = before
+$('song').onchange = open; const before = await recall('last'); listSongs(!before || before.startsWith('./') || edits.has(before) ? before : './' + before)
 await open(); tick()
