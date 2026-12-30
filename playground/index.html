@@ -21,10 +21,7 @@
 <header>
   <h1><picture><source srcset="./rekodo_dark.svg" media="(prefers-color-scheme: dark)"><img src="./rekodo_light.svg" width="154" height="40" alt="rekodo"></picture></h1>
   <select id="song" aria-label="Song"></select>
-  <div class="menu" id="add-song">
-    <button id="new" aria-haspopup="dialog" aria-expanded="false">New</button>
-    <form id="new-panel" class="panel" role="dialog" aria-label="New song" hidden><label>Title <input id="new-title" autocomplete="off" maxlength="100" required></label><button>Create</button></form>
-  </div>
+  <button id="new">New</button>
   <button id="delete" hidden>Delete</button>
   <button id="play" title="Ctrl + Enter">Play</button>
   <button id="stop" title="Ctrl + ." disabled>Stop</button>
@@ -38,6 +35,7 @@
   </div>
 </header>
 <section class="score">
+  <label id="titled" hidden>Title<input id="title" placeholder="Untitled" autocomplete="off" spellcheck="false" maxlength="100"></label>
   <div class="editor" id="editor"><pre aria-hidden="true"><code id="paint"></code></pre><textarea id="score" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" aria-label="Score"></textarea></div>
   <div class="add"><button id="add">Add audio</button><span>or drop a WAV, MP3, OGG or FLAC file on the score</span><input id="file" type="file" accept="audio/*,.wav,.mp3,.ogg,.flac" multiple hidden></div>
   <div id="controls"></div>
