@@ -1,5 +1,6 @@
 import { createEditor, fileSize } from './editor.js'
 import { loadSounds } from './sounds.js'
+import { createRoll } from './notes.js'
 
 const $ = id => document.getElementById(id), TURN = Math.PI * 2, wrap = (x, n) => (x % n + n) % n
 // ?theme=dark or ?theme=light overrides the system setting
@@ -80,7 +81,7 @@ function silence(fade = .02) {
 const voice = buffer => { const source = ac.createBufferSource(), gain = ac.createGain(); source.buffer = buffer; source.loop = true; source.loopEnd = length; source.connect(gain).connect(ac.destination); return { source, gain, buffer } }
 function start(buffer, from) {
   silence(); const v = voice(buffer), t = ac.currentTime; v.gain.gain.setValueAtTime(0, t); v.gain.gain.linearRampToValueAtTime(1, t + .01); v.source.start(0, from)
-  playing = { ...v, t0: t - from }; last = { buffer, text: last?.text }; $('stop').disabled = false
+  playing = { ...v, t0: t - from }; last = { ...last, buffer }; $('stop').disabled = false
 }
 // Swap in a more complete render of the same song, to the sample
 function carryOn(buffer) { const t = ac.currentTime + .06, p = (t - playing.t0) % length, v = voice(buffer); v.source.start(t, p); playing.source.stop(playing.buffer.freeAt = t); playing = { ...v, t0: t - p } }
@@ -135,24 +136,32 @@ async function render(score, args) {
   if (e?.score === score && String(args) === String(FIRST)) { watched = e.id; const d = await e.done; if (!d.error) return d }
   return askAndWatch({ score, args })
 }
-/** Renders the score. Plays it while it renders, unless `silent` */
+/** Has so much of the score changed that it should play from the beginning? Yes, if less than half of the old one is left, counted in lines and .method() calls without their indents and comment marks.
+    A small edit can touch every call of a very short score, so half of the text around the edit is enough too */
+function isNew(old, text) {
+  const parts = x => x.split(/\n|(?=\.[a-z_]\w*\()/i).map(p => p.replace(/^[\s/]+|\s+$/g, '')).filter(Boolean), now = new Set(parts(text)), before = parts(old), most = Math.min(old.length, text.length)
+  let a = 0, z = 0; while (a < most && old[a] === text[a]) a++; while (z < most - a && old.at(-1 - z) === text.at(-1 - z)) z++
+  return before.filter(p => now.has(p)).length < before.length / 2 && a + z < old.length / 2
+}
+/** Renders the score. Plays it while it renders, unless `silent`. What is playing goes on from the same position, unless this is another song */
 async function play(from = 0, silent = false) {
   ac ??= new AudioContext({ sampleRate: 48000 }); if (!waiting && !silent) ac.resume()
   if (working) { again = true; return }
   working = true; $('play').disabled = true; if (share !== null) busy('Rendering', 0); else busy(hasRenderer ? 'Reading the score' : 'Loading the renderer')
-  const began = performance.now(), text = editor.text, score = editor.score, before = notes, seconds = () => `${((performance.now() - began) / 1000).toFixed(1)} s`
+  const began = performance.now(), text = editor.text, score = editor.score, song = opened, restart = last && (last.song !== song || isNew(last.text, text)), before = notes, seconds = () => `${((performance.now() - began) / 1000).toFixed(1)} s`
   // Render the bars just ahead of what is playing, swap them in, then do the rest. A small edit is done in one go.
   // Only when the rest would not be ready in time does it go in more steps, because each step costs the same again for starting up
   let first = true, heard, failed = false; const quiet = silent && !playing; running = text; total = peak = 0
   for (let size = quiet ? Infinity : 4; ;) {
     if (!first && size >= bars) size = Infinity
-    const at = playing ? position() : from, bar = length && at ? Math.floor(at / length * bars) - 1 : 0, span = size + (bar ? 1 : 0); jumped = false
+    const at = playing && !(first && restart) ? position() : from, bar = length && at ? Math.floor(at / length * bars) - 1 : 0, span = size + (bar ? 1 : 0); jumped = false
     const d = await render(score, size === Infinity ? [] : ['--range', `${bar}:${span}`]); renders++
+    if (song !== opened) break // another song was picked, and play() was called for it
     if (d.error) { say(d.error.replace(/^song\.js: /, '').replace(/^l/, 'L'), true); failed = true; break }
-    const buffer = toBuffer(d.channels), m = d.log.match(/(\d+) bars, (\d+) notes, (\d+) rendered/), old = length, p = position(), more = /\d+ left/.test(d.log), wasComplete = complete
-    bars = +m[1]; length = buffer.duration - 2; complete = !more; ready = [bar, span]; last = { buffer, text }
+    const buffer = toBuffer(d.channels), m = d.log.match(/(\d+) bars, (\d+) notes, (\d+) rendered/), old = length, p = position(), more = /\d+ left/.test(d.log), wasComplete = complete && !restart
+    bars = +m[1]; length = buffer.duration - 2; complete = !more; ready = [bar, span]; last = { buffer, text, song }
     if (quiet) rest = 0
-    else if (first) { start(buffer, (playing ? old ? p : 0 : old ? from : 0) % length); heard = seconds() }
+    else if (first) { start(buffer, (playing ? old && !restart ? p : 0 : old ? from : 0) % length); heard = seconds() }
     else if (playing) carryOn(buffer)
     // Sound first, then the picture
     const later = t => !wasComplete && more && wrap(t - bar, bars) >= span
@@ -182,7 +191,7 @@ async function play(from = 0, silent = false) {
 }
 
 // ----- Export -----
-const title = () => editor.score.match(/@title\s+(.+?)\s*(?:@|\*\/|\n|$)/)?.[1] ?? $('song').selectedOptions[0].text
+const title = () => titleIn(editor.score) ?? nameOf(loaded)
 const slug = () => title().toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') || 'song'
 function save(blob, name) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); say(`Saved ${name} (${fileSize(blob.size)})`) }
 let exporting = false
@@ -204,6 +213,15 @@ $('formats').onclick = e => { const b = e.target.closest('button'); if (b) { men
 $('formats').onkeydown = e => { const l = [...$('formats').children], i = l.indexOf(document.activeElement), to = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: l.length - 1 }[e.key]; if (to !== undefined) { e.preventDefault(); l[wrap(to, l.length)].focus() } else if (e.key === 'Escape') { menu(false); $('export').focus() } }
 document.addEventListener('pointerdown', e => { if (!e.target.closest('.menu')) menu(false) })
 
+// ----- The record or the notes -----
+let inNotes = false
+const roll = createRoll($('roll'), { position: () => length && (playing || rest) ? shown() / length * bars : null, jump: b => jump(b / bars * length), picked: showPicked })
+function showPicked() { const s = roll.summary; $('picked-text').textContent = s || 'Click a note, drag over some bars, or click a name on the left'; $('unpick').hidden = !s }
+function view(name) { inNotes = name === 'notes'; for (const b of $('views').children) b.setAttribute('aria-pressed', b.dataset.view === name); $('record').hidden = inNotes; $('roll-view').hidden = !inNotes; tip(null, null); showPicked(); drawRecord() }
+$('views').onclick = e => { const name = e.target.dataset.view; if (name) { view(name); remember('view', name) } }
+$('unpick').onclick = () => roll.clear(); $('zoom-in').onclick = () => roll.zoom(.7); $('zoom-out').onclick = () => roll.zoom(1 / .7)
+new ResizeObserver(() => { const e = $('roll'), ratio = Math.min(devicePixelRatio, 2), { clientWidth: w, clientHeight: h } = e; if (w) { e.width = w * ratio; e.height = h * ratio; roll.resize(w, h, ratio) } }).observe($('roll'))
+
 // ----- The record -----
 // Each note is a groove. The sound under the needle (top right) is what you hear
 const canvas = $('record'), disc = document.createElement('canvas'), NEEDLE = -Math.PI / 4, COLOURS = ['#f0b429', '#ff6a4d', '#fffaf0', '#63c5b5', '#f59ab5', '#9ccc50', '#7fb2ff', '#d99a5b']; let R = 0
@@ -211,7 +229,14 @@ const canvas = $('record'), disc = document.createElement('canvas'), NEEDLE = -M
 const colours = new Map(), colour = name => { if (!colours.has(name)) { const e = document.createElement('i'); e.style.color = `var(${name})`; document.body.append(e); colours.set(name, getComputedStyle(e).color); e.remove() } return colours.get(name) }
 const circle = (c, r, a = 0, z = TURN) => { c.beginPath(); c.arc(0, 0, Math.max(r, 0), a, z) }
 function drawRecord() {
-  const c = disc.getContext('2d'); soundNames = [...new Set(notes.map(x => x.sound))]; disc.width = disc.height = R * 2; c.translate(R, R)
+  soundNames = [...new Set(notes.map(x => x.sound))]; roll.set(notes, bars, s => COLOURS[soundNames.indexOf(s) % COLOURS.length]); drawNames(); if (!inNotes) drawDisc(); drawSeek(); draw()
+}
+function drawNames() {
+  $('names').hidden = inNotes // the lanes have their names in them
+  $('names').replaceChildren(...soundNames.map((s, i) => { const l = document.createElement('li'), b = document.createElement('i'); b.style.background = COLOURS[i % COLOURS.length]; l.append(b, s); return l }))
+}
+function drawDisc() {
+  const c = disc.getContext('2d'); disc.width = disc.height = R * 2; c.translate(R, R)
   c.fillStyle = colour('--disc'); circle(c, R * .985); c.fill()
   c.strokeStyle = '#ffffff12'; c.lineWidth = 1; for (let r = R * .36; r < R * .96; r += R * .012) { circle(c, r); c.stroke() }
   const width = R * .57 / Math.max(soundNames.length, 1), angle = t => t / Math.max(bars, 1) * TURN
@@ -224,9 +249,9 @@ function drawRecord() {
   }
   c.globalAlpha = 1; c.fillStyle = '#c8321c'; circle(c, R * .3); c.fill(); c.fillStyle = '#fffaf0'; c.textAlign = 'center'; c.font = `${R * .085}px 'Dela Gothic One', sans-serif`; c.fillText('rekodo', 0, -R * .1)
   c.font = `700 ${R * .05}px 'Zen Kaku Gothic New', sans-serif`; c.fillText(bars ? count(bars, 'bar') : '', 0, R * .16); c.fillStyle = getComputedStyle(document.body).backgroundColor; circle(c, R * .025); c.fill()
-  $('names').replaceChildren(...soundNames.map((s, i) => { const l = document.createElement('li'), b = document.createElement('i'); b.style.background = COLOURS[i % COLOURS.length]; l.append(b, s); return l })); drawSeek(); draw()
 }
 function draw() {
+  if (inNotes) return roll.draw()
   // With reduced motion the record stays still and the needle moves
   const c = canvas.getContext('2d'), turn = length ? shown() / length * TURN : 0
   c.setTransform(1, 0, 0, 1, 0, 0); c.clearRect(0, 0, R * 2, R * 2); c.translate(R, R); c.save(); c.rotate(NEEDLE - (still.matches ? 0 : turn)); c.drawImage(disc, -R, -R); c.restore()
@@ -295,8 +320,20 @@ function drawControls() {
 }
 
 // ----- Editor -----
-const editor = createEditor($('score'), $('paint'), () => { drawControls(); clearTimeout(saveTimer); if (loaded) saveTimer = setTimeout(() => remember(loaded, editor.score), 400) })
-let loaded = null
+const isOwn = file => String(file).startsWith('own '), titleIn = score => score.match(/@title\s+(.+?)\s*(?:@|\*\/|\n|$)/)?.[1], nameOf = file => isOwn(file) ? titleIn(edits.get(file)) ?? 'Untitled' : songs.find(x => x.file === file).name
+const FIRST_NOTES = `setcps(120 / 60 / 4)
+const bars = 4
+
+note("c3 e3 g3 c4").s("sawtooth").lpf(800).gain(.5)
+`
+const editor = createEditor($('score'), $('paint'), () => {
+  drawControls(); clearTimeout(saveTimer); if (!loaded) return
+  if ($('song').value !== loaded) { keep(); listSongs(loaded); remember('last', loaded) } // the first edit of the original
+  saveTimer = setTimeout(keep, 400)
+})
+// `opened` counts the songs opened so far
+let loaded = null, opened = 0
+const edits = new Map(), keep = () => { clearTimeout(saveTimer); saveTimer = null; const score = editor.score; edits.set(loaded, score); remember(loaded, score); if (isOwn(loaded)) { const o = $('song').selectedOptions[0], name = nameOf(loaded); if (o.text !== name) o.text = name } }
 $('score').onkeydown = e => { const cmd = e.ctrlKey || e.metaKey; if (e.key === 'Enter' && cmd) { e.preventDefault(); play() } else if (e.key === 'Tab' && !e.shiftKey && !cmd && !e.altKey) { e.preventDefault(); editor.insert('  ') } }
 document.addEventListener('keydown', e => { if (e.key === '.' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); halt() } })
 async function addFiles(files) {
@@ -319,12 +356,37 @@ const halt = () => { silence(); rest = 0; showPosition(); draw() }
 $('play').onclick = () => play(); $('stop').onclick = halt
 new ResizeObserver(() => { R = Math.round(canvas.clientWidth * Math.min(devicePixelRatio, 2) / 2); if (R) { canvas.width = canvas.height = R * 2; drawRecord() } }).observe(canvas)
 matchMedia('(prefers-color-scheme: dark)').onchange = () => { colours.clear(); drawRecord() }; document.fonts.ready.then(drawRecord)
-const songs = await fetch('./songs.json').then(r => r.json()); $('song').replaceChildren(...songs.map(x => new Option(x.name, x.file)))
+const songs = await fetch('./songs.json').then(r => r.json()); for (const { file } of songs) { const score = await recall(file); if (score != null) edits.set(file, score) }
+for (const file of (await saved('readonly', s => s.getAllKeys()) ?? []).filter(isOwn).sort()) { songs.push({ file }); edits.set(file, await recall(file)) }
+// An edited song has two entries: the original (./uzu.js) and the edited score (uzu.js). So picking the original always brings it back, and the edits are kept
+function listSongs(picked) {
+  const examples = songs.filter(x => !isOwn(x.file)).flatMap(({ name, file }) => [new Option(name, './' + file), ...edits.has(file) ? [new Option(`${name} (edited)`, file)] : []]), own = songs.filter(x => isOwn(x.file)).map(({ file }) => new Option(nameOf(file), file))
+  const group = (label, l) => { const g = document.createElement('optgroup'); g.label = label; g.append(...l); return g }
+  $('song').replaceChildren(...own.length ? [group('My songs', own), group('Examples', examples)] : examples)
+  if ([...$('song').options].some(x => x.value === picked)) $('song').value = picked
+}
 async function open() {
-  const file = $('song').value; loaded = null; clearTimeout(saveTimer); remember('last', file)
-  const text = await recall(file) ?? await fetch('./' + file, { cache: 'no-cache' }).then(r => r.text()); editor.score = text; loaded = file; notes = []; complete = false; whole = null
-  if (!playing && !working) { length = bars = rest = 0; last = null; $('now').value = '0:00'; drawRecord() }
+  if (saveTimer) keep()
+  const picked = $('song').value, file = picked.replace('./', ''); loaded = null; remember('last', picked)
+  const text = picked === file ? edits.get(file) : await fetch(picked, { cache: 'no-cache' }).then(r => r.text()); if ($('song').value !== picked) return
+  editor.score = text; loaded = file; opened++; roll.clear(); $('delete').hidden = !isOwn(file); notes = []; whole = null; clearTimeout(replayTimer)
+  if (playing || working) play() // the song before goes on until this one can start
+  else { complete = false; length = bars = rest = 0; last = null; $('now').value = '0:00'; drawRecord() }
   prepare()
 }
-$('song').onchange = open; const before = await recall('last'); if (songs.some(x => x.file === before)) $('song').value = before
+// Songs added here. Their name is the @title in the score, as in Strudel, so changing that line renames them
+async function addSong(score) {
+  if (saveTimer) keep(); const file = `own ${Date.now().toString(36)}`; songs.push({ file }); edits.set(file, score); remember(file, score); navigator.storage?.persist?.() // ask the browser not to clear them when the disk is full
+  listSongs(file); await open()
+}
+const titled = (name, score) => `// @title ${name.replace(/@|\*\//g, ' ').replace(/\s+/g, ' ').trim() || 'Untitled'}\n${score}`
+const add = open => { $('new-panel').hidden = !open; $('new').setAttribute('aria-expanded', open); if (open) { $('new-title').value = ''; $('new-title').focus() } }
+$('new').onclick = () => add($('new-panel').hidden); $('new-panel').onkeydown = e => { if (e.key === 'Escape') { add(false); $('new').focus() } }
+$('new-panel').onsubmit = e => { e.preventDefault(); add(false); addSong(titled($('new-title').value, FIRST_NOTES)); $('score').focus() }
+$('delete').onclick = () => {
+  if (!confirm(`Delete “${nameOf(loaded)}”? It is only saved in this browser, so it will be gone`)) return
+  const file = loaded; loaded = null; clearTimeout(saveTimer); saveTimer = null; edits.delete(file); saved('readwrite', s => s.delete(file)); songs.splice(songs.findIndex(x => x.file === file), 1); if (playing) halt(); listSongs(songs.findLast(x => isOwn(x.file))?.file ?? './' + songs[0].file); open()
+}
+$('song').onchange = open; const before = await recall('last'); listSongs(!before || before.startsWith('./') || edits.has(before) ? before : './' + before)
+if (await recall('view') === 'notes') view('notes')
 await open(); tick()
