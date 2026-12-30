@@ -18,7 +18,7 @@ select { max-width: 100%; background: transparent; color: var(--ink); box-shadow
 #formats { position: absolute; z-index: 2; right: 0; top: calc(100% + 6px); width: max-content; max-width: calc(100vw - 32px); padding: 6px; border-radius: 6px; background: var(--paper); box-shadow: 0 0 0 1px var(--line), 0 8px 24px #0005 }
 .panel { position: absolute; z-index: 2; right: 0; top: calc(100% + 6px); width: 420px; max-width: calc(100vw - 32px); padding: 14px 16px; border-radius: 6px; background: var(--paper); box-shadow: 0 0 0 1px var(--line), 0 8px 24px #0005; font-size: 15px }
 .panel button { min-height: 40px }
-#new-panel { display: flex; gap: 10px; align-items: end; right: auto; left: 0; width: 340px } #new-panel label { flex: 1 } #new-title { display: block; width: 100%; min-height: 40px; padding: 0 10px; border: 1px solid var(--line); border-radius: 4px; background: none; color: inherit; font: inherit }
+#new-panel { display: flex; gap: 10px; align-items: end; right: auto; left: 0; width: 340px } #new-panel label { flex: 1 } #new-title { display: block; width: 100%; margin-top: 6px; min-height: 40px; padding: 0 10px; border: 1px solid var(--line); border-radius: 4px; background: none; color: inherit; font: inherit }
 #new, #delete { background: transparent; color: var(--ink); box-shadow: inset 0 0 0 2px var(--accent) }
 #formats button { display: block; width: 100%; padding: 8px 14px; background: none; color: var(--ink); text-align: start; line-height: 1.35 } #formats button:hover { background: var(--line) } #formats small { display: block; font-weight: 500; font-size: 14px }
 
@@ -39,7 +39,7 @@ input[type=range] { width: 100%; height: 32px; margin: 0; accent-color: var(--kn
 #message { margin: 0; padding: 12px 20px; border-top: 1px solid var(--line); min-height: 49px; overflow-wrap: anywhere } #message.error { color: var(--red); font-weight: 700 }
 
 .player { display: grid; place-items: center; align-content: center; gap: 12px; padding: 10px 20px 24px }
-canvas { width: min(100%, calc(100dvh - 330px), 760px); min-width: min(100%, 280px); aspect-ratio: 1; border-radius: 50%; touch-action: manipulation; cursor: pointer }
+canvas { width: min(100%, calc(100dvh - 378px), 760px); min-width: min(100%, 280px); aspect-ratio: 1; border-radius: 50%; touch-action: manipulation; cursor: pointer }
 #views { display: inline-flex; border-radius: 4px; box-shadow: inset 0 0 0 1px var(--line) } #views button { min-height: 36px; padding: 0 16px; background: none; color: var(--ink) } #views button[aria-pressed=true] { background: var(--accent); color: var(--on-accent) }
 #roll-view { width: 100% } #roll { display: block; width: 100%; min-width: 0; height: clamp(260px, calc(100dvh - 400px), 620px); aspect-ratio: auto; border-radius: 6px; cursor: crosshair; touch-action: pan-y }
 #picked { display: flex; gap: 8px; align-items: center; margin-top: 8px; font-size: 15px } #picked span { flex: 1 } #picked button { min-height: 36px; min-width: 40px; padding: 0 12px; background: none; color: var(--ink); box-shadow: inset 0 0 0 1px var(--line) }
