@@ -21,8 +21,14 @@
 <header>
   <h1><picture><source srcset="./rekodo_dark.svg" media="(prefers-color-scheme: dark)"><img src="./rekodo_light.svg" width="154" height="40" alt="rekodo"></picture></h1>
   <select id="song" aria-label="Song"></select>
+  <div class="menu" id="add-song">
+    <button id="new" aria-haspopup="dialog" aria-expanded="false">New</button>
+    <form id="new-panel" class="panel" role="dialog" aria-label="New song" hidden><label>Title <input id="new-title" autocomplete="off" maxlength="100" required></label><button>Create</button></form>
+  </div>
+  <button id="delete" hidden>Delete</button>
   <button id="play" title="Ctrl + Enter">Play</button>
   <button id="stop" title="Ctrl + ." disabled>Stop</button>
+  <button id="connect" disabled>Connect AI (coming soon)</button>
   <div class="menu">
     <button id="export" aria-haspopup="menu" aria-expanded="false">Export</button>
     <div id="formats" role="menu" hidden>
@@ -38,7 +44,12 @@
   <p id="message" role="status">Press Play or Ctrl + Enter to hear the score</p>
 </section>
 <section class="player">
+  <div id="views" role="group" aria-label="View"><button data-view="record" aria-pressed="true">Record</button><button data-view="notes" aria-pressed="false">Notes</button></div>
   <canvas id="record" role="img" aria-label="The song drawn as the grooves of a record. Click to play from there"></canvas>
+  <div id="roll-view" hidden>
+    <canvas id="roll" tabindex="0" aria-label="The notes of the song. One lane for each sound. Click a note or drag over some bars to select. Ctrl + A selects everything, Escape nothing. Arrow keys scroll, plus and minus zoom"></canvas>
+    <div id="picked"><span id="picked-text" role="status"></span><button id="unpick" hidden>Clear</button><button id="zoom-out" aria-label="Zoom out">−</button><button id="zoom-in" aria-label="Zoom in">+</button></div>
+  </div>
   <div id="busy" role="progressbar" aria-label="Rendering" aria-valuemin="0" aria-valuemax="100"></div>
   <div id="where"><output id="now">0:00</output><div><input id="seek" type="range" min="0" max="1" step="any" value="0" disabled aria-label="Position"></div><span id="end">0:00</span></div>
   <div id="tip" hidden></div>
