@@ -86,7 +86,7 @@ Strudel is a good fit for live performance, improvisation, and controlling exter
 rekodo examples/uzu.js uzu.wav
 ```
 
-The CLI writes a 48 kHz, 24-bit stereo WAV file with two extra seconds for effect tails. To determine the track length, rekodo uses the first available value in this order.
+The CLI writes a 48 kHz, 24-bit stereo WAV file. After the last bar, the file goes on until reverbs and echoes have faded out, for up to 60 seconds. To set this length yourself, use `--tail SECONDS`, or write `const tailSeconds = <seconds>` in the score. To determine the track length, rekodo uses the first available value in this order.
 
 1. The `--bars` argument
 2. A `const bars = <bars>` declaration in the score
@@ -194,7 +194,7 @@ Measurements were taken in December 2026 with the same version of rekodo on both
 - **CLI.** Wall-clock time on a Linux cloud VM with four Intel Xeon cores at 2.30 GHz.
 - **Command-line renderers.** Medians of three runs, except for the full track in strudel-render (one run each) and turdel (stopped after four minutes). Samples were already cached, and rekodo's mix and computed instruments were deleted before each first export. strudel-render ran with two jobs for the sketch and its default of one job for the full track, whichever was faster. Its drum samples came from their GitHub repositories. Rustel was built from commit `e748fb5` and loaded the same drum samples from a local server. Compared with rekodo, the median level per bar differed by less than 0.5 dB in Rustel and strudel-render. turdel's output was 2.8 dB quieter.
 - **Runs.** The export comparison reports medians of five runs, except for the full track on strudel.cc (three runs). The rekodo-only tests also report medians of five runs, except for browser edits to `uzu.js` (three runs) and initial browser renders of long recordings (one run each). Timings varied by about 15% between batches. Mobile devices, Safari, and Firefox have yet to be tested.
-- **Export settings.** Strudel used its defaults of 48 kHz and up to 1,024 voices. A single run with 128 voices also took 62 seconds for the full track. Strudel exported 16-bit audio ending at the last bar. rekodo exported 24-bit audio with a two-second tail.
+- **Export settings.** Strudel used its defaults of 48 kHz and up to 1,024 voices. A single run with 128 voices also took 62 seconds for the full track. Strudel exported 16-bit audio ending at the last bar. rekodo exported 24-bit audio with an effect tail.
 - **Inputs and output checks.** Both renderers used the same scores. Strudel loaded the long recording from a URL because embedding several megabytes of text slowed down its editor. Excluding the tail, the output durations matched. Audio levels differed by at most 1.5 dB per bar and by at most 0.5 dB for most bars.
 
 ## How the cache works
