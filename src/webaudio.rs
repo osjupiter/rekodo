@@ -466,9 +466,12 @@ struct Running {
     z: Vec<[f64; 2]>,
     p: f64,
 }
-fn render(end: &Rc<Node>, n: usize, origin: Option<&Stereo>) -> R<Flow> {
+fn find_index(v: &[Rc<Node>], f: &Rc<Node>) -> Option<usize> {
+    v.iter().position(|x| Rc::ptr_eq(x, f))
+}
+/// All nodes that lead to this one, and for each of them the numbers of the nodes it hears
+fn graph(end: &Rc<Node>) -> (Vec<Rc<Node>>, Vec<Vec<usize>>) {
     let mut v: Vec<Rc<Node>> = vec![end.clone()];
-    let find_index = |v: &[Rc<Node>], f: &Rc<Node>| v.iter().position(|x| Rc::ptr_eq(x, f));
     let parents = |f: &Node| -> Vec<Rc<Node>> {
         f.inputs
             .borrow()
@@ -486,7 +489,11 @@ fn render(end: &Rc<Node>, n: usize, origin: Option<&Stereo>) -> R<Flow> {
         }
         i += 1
     }
-    let e: Vec<Vec<usize>> = v.iter().map(|f| parents(f).iter().map(|x| find_index(&v, x).unwrap()).collect()).collect();
+    let e = v.iter().map(|f| parents(f).iter().map(|x| find_index(&v, x).unwrap()).collect()).collect();
+    (v, e)
+}
+fn render(end: &Rc<Node>, n: usize, origin: Option<&Stereo>) -> R<Flow> {
+    let (v, e) = graph(end);
     let tuple_fn = loop_order(&e);
     let mut s: Vec<Running> = v.iter().map(|f| Running { f: f.clone(), ch: 1, de: vec![], incoming: vec![], z: vec![], p: 0.0 }).collect();
     // settle the number of channels. There can be loops, so repeat until nothing changes
@@ -941,20 +948,47 @@ fn biquad_coeffs(ty: &str, hz: f64, q: f64, db: f64, sr: f64) -> R<[f64; 5]> {
     };
     Ok([b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0])
 }
-/// If the score put effects on the output of the whole song, runs the finished song through them
-pub fn run_master(o: Stereo) -> R<Stereo> {
-    let Some((_, base_url, g)) = MASTER.with_borrow(|z| z.clone()) else { return Ok(o) };
-    let J::Obj(w) = &base_url.end else { return Ok(o) };
-    let Inner::AudioObj(AudioObj::Node(f)) = &w.n else { return Ok(o) };
-    if f.inputs.borrow().len() == 1
-        && Rc::ptr_eq(&f.inputs.borrow()[0].0, &g)
-        && g.t[0].1.v.get() == 1.0
-        && g.t[0].1.events.borrow().is_empty()
-    {
-        return Ok(o);
+/// The effects that the score put on the output of the whole song. Holds the last node, or nothing if there are none
+pub struct Master(Option<Rc<Node>>);
+impl Master {
+    pub fn get() -> Master {
+        let Some((_, base_url, g)) = MASTER.with_borrow(|z| z.clone()) else { return Master(None) };
+        let J::Obj(w) = &base_url.end else { return Master(None) };
+        let Inner::AudioObj(AudioObj::Node(f)) = &w.n else { return Master(None) };
+        let is_plain = f.inputs.borrow().len() == 1
+            && Rc::ptr_eq(&f.inputs.borrow()[0].0, &g)
+            && g.t[0].1.v.get() == 1.0
+            && g.t[0].1.events.borrow().is_empty();
+        Master((!is_plain).then(|| f.clone()))
     }
-    let n = o.len();
-    let mut v = render(f, n, Some(&o))?;
-    let r = v.pop().unwrap();
-    Ok(Stereo { l: v.pop().unwrap(), r })
+    pub fn none() -> Master {
+        Master(None)
+    }
+    pub fn is_on(&self) -> bool {
+        self.0.is_some()
+    }
+    /// Runs the finished song through them
+    pub fn run(&self, o: Stereo) -> R<Stereo> {
+        let Some(f) = &self.0 else { return Ok(o) };
+        let mut v = render(f, o.len(), Some(&o))?;
+        let r = v.pop().unwrap();
+        Ok(Stereo { l: v.pop().unwrap(), r })
+    }
+    /// How many seconds the reverbs and delays can add after the song. The second value is true if a delay feeds back into itself, which takes longer
+    pub fn ringing(&self) -> (f64, bool) {
+        let Some(f) = &self.0 else { return (0.0, false) };
+        let (v, e) = graph(f);
+        let seconds = |f: &Rc<Node>| match f.name {
+            "Convolver" => match f.z.borrow().get("buffer") {
+                Some(J::Obj(o)) => match &o.n {
+                    Inner::AudioObj(AudioObj::WaveBuf(b)) => b.n as f64 / b.sr,
+                    _ => 0.0,
+                },
+                _ => 0.0,
+            },
+            "Delay" => f.z.borrow().get("max").and_then(|x| x.num().ok()).unwrap_or(1.0),
+            _ => 0.0,
+        };
+        (v.iter().map(seconds).sum(), loop_order(&e).iter().any(|k| k.len() > 1 || e[k[0]].contains(&k[0])))
+    }
 }

@@ -5,9 +5,9 @@ use crate::{
     params::*,
     pattern::{Frac, note_num, take_failure},
 };
-/// The list (start bar, length, values), the number of bars, bars per second
-pub type Song = (Vec<(f64, f64, Params)>, usize, f64);
-/// The longest tail of a note, in seconds. All of it is kept in memory
+/// The list (start bar, length, values), the number of bars, bars per second, and how many seconds to go on after the last bar if the score says so
+pub type Song = (Vec<(f64, f64, Params)>, usize, f64, Option<f64>);
+/// The longest tail of a note or of the song, in seconds. All of it is kept in memory
 const LONGEST: f64 = 600.0;
 /// Resolves the aliases made by soundAlias and aliasBank
 fn name(b: Option<&str>, s: &str) -> String {
@@ -29,11 +29,13 @@ pub fn script(src: &str, length: Option<f64>) -> Result<Song, String> {
     crate::interp::reset_globals();
     let (v, e) = run_script(src)?;
     let p = functions::final_pattern(v)?.ok_or("nothing to play. Put a pattern on the last line or after $:")?;
-    let written = match e.lookup("nagasa").or_else(|| e.lookup("bars")) {
+    let number = |x: Option<V>| match x {
         Some(V::Num(x)) => Some(x),
         Some(V::Pat(p)) => p.query(Frac(0, 1), Frac(1, 1)).first().and_then(|h| h.v.num()),
         _ => None,
     };
+    let written = number(e.lookup("nagasa").or_else(|| e.lookup("bars")));
+    let tail = number(e.lookup("tailSeconds")).map(|x| check_tail(x).map_err(|e| format!("tailSeconds is {x}: {e}"))).transpose()?;
     let bars = length.or(written).or(functions::LENGTH.get()).unwrap_or(16.0).ceil().max(1.0) as usize;
     let cps = functions::CPS.get();
     if !(cps > 0.0 && cps.is_finite()) {
@@ -118,7 +120,10 @@ pub fn script(src: &str, length: Option<f64>) -> Result<Song, String> {
         }
     }
     o.sort_by(|a, b| a.0.total_cmp(&b.0));
-    Ok((o, bars, cps))
+    Ok((o, bars, cps, tail))
+}
+pub fn check_tail(x: f64) -> Result<f64, String> {
+    if (0.0..=LONGEST).contains(&x) { Ok(x) } else { Err(format!("this has to be a number of seconds from 0 to {LONGEST}")) }
 }
 /// Keeps a song in cache/song, with the recordings its names stand for
 pub fn save(key: u64, x: &Song) {
@@ -126,7 +131,7 @@ pub fn save(key: u64, x: &Song) {
     if crate::webaudio::has_master() {
         return;
     }
-    let mut t = format!("{key:016x}\t{}\t{}\n", x.1, x.2.to_bits());
+    let mut t = format!("{key:016x}\t{}\t{}\t{}\n", x.1, x.2.to_bits(), x.3.map_or(String::new(), |x| x.to_string()));
     functions::SAMPLE_LIB.with_borrow(|r| {
         for (name, pitch, c) in &r.sound {
             t += &format!("sound\t{name}\t{pitch}\t{:016x}\t{}\t{}\n", c.hash_key, c.frame, c.p)
@@ -148,6 +153,7 @@ pub fn load(key: u64) -> Option<Song> {
         return None;
     }
     let (bars, cps) = (head.next()?.parse().ok()?, f64::from_bits(head.next()?.parse().ok()?));
+    let tail = head.next()?.parse().ok();
     let mut sounds = vec![];
     while let Some(l) = lines.next_if(|l| l.starts_with("sound\t")) {
         let mut w = l.splitn(6, '\t').skip(1);
@@ -157,5 +163,5 @@ pub fn load(key: u64) -> Option<Song> {
     }
     let notes = lines.map(from_line).collect::<Option<_>>()?;
     functions::SAMPLE_LIB.with_borrow_mut(|r| r.sound = sounds);
-    Some((notes, bars, cps))
+    Some((notes, bars, cps, tail))
 }

@@ -2,12 +2,14 @@
 //!     rekodo song.js out.wav [--only NAME,…] [--mute NAME,…] [--stem DIR]
 //!                                                         [--range BAR:COUNT]  update only the notes that start in this range
 //!                                                         [--bars BARS]        otherwise const bars or the length of arrange
+//!                                                         [--tail SECONDS]     otherwise const tailSeconds or until nothing rings any more
 //!     rekodo song.js --strudel out.js     one file to paste into strudel.cc
 //!     rekodo song.js --notes out          write the list of notes
 mod assets;
 mod controls;
 mod decode;
 mod dsp;
+mod ending;
 mod fastvm;
 mod fonts;
 mod functions;
@@ -73,8 +75,8 @@ pub fn flush_denormals() {
         std::arch::asm!("ldmxcsr [{}]", in(reg) &v)
     }
 }
-fn wav(path: &str, x: &Stereo, a: usize, b: usize) {
-    let n = b - a;
+fn wav(path: &str, x: &Stereo) {
+    let n = x.len();
     let mut v = Vec::with_capacity(44 + n * 6);
     let mut w = |s: &[u8]| v.extend_from_slice(s);
     w(b"RIFF");
@@ -89,12 +91,22 @@ fn wav(path: &str, x: &Stereo, a: usize, b: usize) {
     w(&24u16.to_le_bytes());
     w(b"data");
     w(&(n as u32 * 6).to_le_bytes());
-    for i in a..b {
+    for i in 0..n {
         for c in [x.l[i], x.r[i]] {
             w(&((c.clamp(-1.0, 1.0) * 8388607.0) as i32).to_le_bytes()[..3])
         }
     }
     write(path, v)
+}
+/// Adds silence to a file made by wav()
+fn lengthen(path: &str, n: usize) -> std::io::Result<()> {
+    use std::io::{Seek, SeekFrom::Start, Write};
+    let mut f = fs::OpenOptions::new().write(true).open(path)?;
+    f.set_len(44 + n as u64 * 6)?;
+    f.seek(Start(4))?;
+    f.write_all(&(36 + n as u32 * 6).to_le_bytes())?;
+    f.seek(Start(40))?;
+    f.write_all(&(n as u32 * 6).to_le_bytes())
 }
 fn write(path: &str, x: impl AsRef<[u8]>) {
     fs::write(path, x).unwrap_or_else(|e| die(format!("cannot write {path}: {e}")))
@@ -139,6 +151,7 @@ Renders a Strudel score to a WAV file, and reuses the previous render
 usage: rekodo SONG.js OUT.wav [options]
 
   --bars BARS           length in bars (otherwise const bars, the length of arrange, or 16)
+  --tail SECONDS        how long to go on after the last bar (otherwise const tailSeconds, or until it is quiet)
   --only NAME,...       render only these sounds
   --mute NAME,...       leave these sounds out
   --stem DIR            also write one WAV file per sound to DIR
@@ -147,7 +160,7 @@ usage: rekodo SONG.js OUT.wav [options]
   --notes FILE          write the list of notes instead of audio
   --help, --version";
 /// The options that take a value, with their names from before the rename, which still work
-const OPTIONS: [(&str, &str); 7] = [
+const OPTIONS: [(&str, &str); 8] = [
     ("--bars", "--nagasa"),
     ("--notes", "--ichiran"),
     ("--only", "--dake"),
@@ -155,6 +168,7 @@ const OPTIONS: [(&str, &str); 7] = [
     ("--range", "--saki"),
     ("--stem", "--stem"),
     ("--strudel", "--strudel"),
+    ("--tail", "--tail"),
 ];
 #[derive(Default)]
 struct Args {
@@ -182,6 +196,9 @@ fn read_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
 fn read_bars(x: &str) -> Result<f64, String> {
     x.parse().ok().filter(|x: &f64| *x > 0.0 && x.is_finite()).ok_or_else(|| format!("--bars {x}: this has to be a number above 0"))
 }
+fn read_tail(x: &str) -> Result<f64, String> {
+    score::check_tail(x.parse().unwrap_or(f64::NAN)).map_err(|e| format!("--tail {x}: {e}"))
+}
 /// BAR:COUNT
 fn read_range(x: &str) -> Result<(f64, f64), String> {
     x.split_once(':')
@@ -208,6 +225,7 @@ fn run_main() {
         files.get(1).map_or("out.wav", |x| x),
     );
     let bars = opt("--bars").map(|x| read_bars(&x).unwrap_or_else(die));
+    let tail = opt("--tail").map(|x| read_tail(&x).unwrap_or_else(die));
     let range = opt("--range").map(|x| read_range(&x).unwrap_or_else(die));
     let t = fs::read_to_string(src).unwrap_or_else(|e| die(format!("{src}: {e}")));
     let song = assets::hash_key(0xcbf29ce484222325, format!("{bars:?} {t}").as_bytes());
@@ -220,13 +238,14 @@ fn run_main() {
     let kept_as = song ^ is_eager as u64;
     let kept = if host::WASM { score::load(kept_as) } else { None };
     let has_run = kept.is_none();
-    let (mut l, nbar, cps) = kept.unwrap_or_else(|| {
+    let (mut l, nbar, cps, written_tail) = kept.unwrap_or_else(|| {
         let x = run_script();
         if host::WASM {
             score::save(kept_as, &x)
         }
         x
     });
+    let ending = ending::Ending::new(nbar as f64 / cps, tail.or(written_tail));
     flush_denormals();
     if let Some(d) = opt("--strudel") {
         write(&d, strudel(&t, &functions::SAMPLE_LIB.with_borrow(|r| r.file.clone())).unwrap_or_else(die));
@@ -256,7 +275,8 @@ fn run_main() {
     }); // a muted note still ducks the others
     if host::WASM {
         fs::create_dir_all("cache").unwrap();
-        fs::write("cache/notes", l.iter().map(|x| params::to_line(x) + "\n").collect::<String>()).unwrap() // the page draws the record from this
+        fs::write("cache/notes", l.iter().map(|x| params::to_line(x) + "\n").collect::<String>()).unwrap(); // the page draws the record from this
+        fs::write("cache/length", ending.song.to_string()).unwrap() // and repeats this many samples
     }
     // From name to sound. For recordings of the score, the one closest in pitch is used. Soundfonts come from fonts.rs, and other names are looked up among the recordings strudel.cc loads by default
     let source_name = |v: &params::Params| {
@@ -344,11 +364,10 @@ fn run_main() {
             needed.insert(s);
         }
     }
-    let secs = nbar as f64 / cps + 2.0;
     let file_name = dst.rsplit(std::path::is_separator).next().unwrap();
     let mix_dir = format!("cache/{file_name}");
     // For a few bars, get only the sounds that they need
-    let new_plan = || mixer::Plan::new(fonts::sound_dir(), &l, cps, secs, &mix_dir).unwrap_or_else(die);
+    let new_plan = || mixer::Plan::new(fonts::sound_dir(), &l, cps, ending.limit(), &mix_dir).unwrap_or_else(die);
     let mut plan = None;
     let mut to_come = 0;
     if window.is_some() && opt("--stem").is_none() {
@@ -392,26 +411,37 @@ fn run_main() {
     let t2 = t0.elapsed();
     if let Some(d) = opt("--stem") {
         fs::create_dir_all(&d).unwrap_or_else(|e| die(format!("cannot create {d}: {e}")));
+        let mut stems = vec![];
         for g in l.iter().map(|x| name(&x.2)).collect::<BTreeSet<_>>() {
             let h: Vec<_> = l.iter().filter(|x| name(&x.2) == g).cloned().collect();
-            let o = mixer::stem(fonts::sound_dir(), &h, cps, secs, &format!("cache/stem_{g}")).unwrap_or_else(die);
-            wav(&format!("{d}/{g}.wav"), &o, 0, o.len())
+            let o = mixer::stem(fonts::sound_dir(), &h, cps, ending.limit(), &format!("cache/stem_{g}")).unwrap_or_else(die);
+            let (o, _) = ending.finish(o, &webaudio::Master::none()).unwrap_or_else(die);
+            let path = format!("{d}/{g}.wav");
+            wav(&path, &o);
+            stems.push((path, o.len()))
+        }
+        // all of them as long as the longest, so that they line up at the end too
+        let longest = stems.iter().map(|x| x.1).max().unwrap_or(0);
+        for (path, _) in stems.iter().filter(|x| x.1 < longest) {
+            lengthen(path, longest).unwrap_or_else(|e| die(format!("cannot write {path}: {e}")))
         }
         if dst == "-" {
             return eprintln!("wrote the stems to {d}");
         }
     }
     let (o, changed, left) = plan.unwrap_or_else(new_plan).render(fonts::sound_dir(), window);
-    let o = webaudio::run_master(o).unwrap_or_else(die);
+    let (o, is_cut) = ending.finish(o, &webaudio::Master::get()).unwrap_or_else(die);
     let t3 = t0.elapsed();
-    wav(dst, &o, 0, o.len());
+    wav(dst, &o);
     let f = |a: std::time::Duration, b: std::time::Duration| (b - a).as_secs_f32();
     eprintln!(
-        "{nbar} bars, {} notes, {} rendered{}{}  (score {:.2} s, samples {:.2} s, audio {:.2} s, total {:.2} s)",
+        "{nbar} bars, {} notes, {} rendered{}{}, {:.1} s of tail{}  (score {:.2} s, samples {:.2} s, audio {:.2} s, total {:.2} s)",
         l.len(),
         changed.min(l.len()),
         if left > 0 { format!(", {left} left") } else { String::new() },
         if to_come > 0 { format!(", {to_come} sounds to come") } else { String::new() },
+        (o.len() - ending.song) as f32 / SR as f32,
+        if is_cut { ", cut while it still sounds (--tail sets the length)" } else { "" },
         t1.as_secs_f32(),
         f(t1, t2),
         f(t2, t3),

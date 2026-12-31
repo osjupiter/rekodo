@@ -120,6 +120,7 @@ impl Flow {
     /// The end of an orbit: djf, duck, output channels
     fn finish(&self, q: &mut Stereo) {
         if !self.djf.is_empty() {
+            q.resize(q.len() + SR / 2); // the filter rings on for a moment
             for c in [&mut q.l, &mut q.r] {
                 let (mut a, mut b, mut j) = (0f64, 0f64, 0);
                 for k in (0..c.len()).step_by(128) {
@@ -266,6 +267,9 @@ pub fn render_all(sz: &Samples, h: &[Event], cps: f64, start0: usize, m: usize, 
     // what is only added up shares one buffer instead of one per orbit (a buffer as long as the song is large)
     let outer = Mutex::new(Stereo::new(0));
     let echoes: Vec<Mutex<Stereo>> = ks.iter().map(|_| Mutex::new(Stereo::new(0))).collect();
+    // The sound goes on for as long as it rings, up to m. This is about how long the notes themselves take, so that a buffer does not have to grow often
+    let expected = h.iter().map(|(b, d, v)| (b + d) / cps + n(v, "release").unwrap_or(0.0) + 1.0).fold(0.0, f64::max);
+    let expected = ((expected * SR as f64) as usize).saturating_sub(start0).min(m);
     let mix_in = |o: &mut Stereo, a: usize, x: &Stereo, k: f32| {
         let l = x.l.len().min(m.saturating_sub(a));
         if o.l.len() < a + l {
@@ -325,9 +329,9 @@ pub fn render_all(sz: &Samples, h: &[Event], cps: f64, start0: usize, m: usize, 
             if !o.l.is_empty() {
                 let mut g = g.lock().unwrap();
                 if g.l.capacity() == 0 {
-                    // growing bit by bit needs twice the memory each time. The final length is known, so reserve it now
-                    g.l.reserve_exact(m);
-                    g.r.reserve_exact(m)
+                    // growing bit by bit needs twice the memory each time
+                    g.l.reserve_exact(expected);
+                    g.r.reserve_exact(expected)
                 }
                 mix_in(&mut g, a, o, 1.0)
             }
@@ -353,8 +357,9 @@ pub fn render_all(sz: &Samples, h: &[Event], cps: f64, start0: usize, m: usize, 
     let add_outer = |c: usize, a: usize, y: &[f32]| {
         let mut o = outer.lock().unwrap();
         let o = if c == 0 { &mut o.l } else { &mut o.r };
-        if o.len() < m {
-            o.resize(m, 0.0)
+        if o.len() < a + y.len() {
+            o.reserve_exact(a + y.len() - o.len());
+            o.resize(a + y.len(), 0.0)
         }
         for (x, y) in o[a..].iter_mut().zip(y) {
             *x += y
@@ -401,8 +406,7 @@ pub fn render_all(sz: &Samples, h: &[Event], cps: f64, start0: usize, m: usize, 
         }
     });
     let mut out = outer.into_inner().unwrap();
-    out.l.resize(m, 0.0);
-    out.r.resize(m, 0.0);
+    out.resize(out.l.len().max(out.r.len())); // a reverb can be silent on one side
     let q = missing.into_inner().unwrap();
     if !q.is_empty() {
         eprintln!("sounds that could not be played: {q:?}")
@@ -431,10 +435,6 @@ pub struct Window {
 const FEW: usize = 24;
 /// Subtracting a sound this loud leaves rounding errors that can be heard, so the mix is made again instead. At this peak they stay below about -100 dB
 const LOUDEST: f32 = 64.0;
-/// The highest peak of a mix. Infinity if it holds something that is not a number
-fn peak(x: &Stereo) -> f32 {
-    x.l.iter().chain(&x.r).fold(0.0, |a, x| if x.is_finite() { a.max(x.abs()) } else { f32::INFINITY })
-}
 /// Is the recording of this note gone from the cache? Then its sound cannot be subtracted
 fn is_gone(l: &str) -> bool {
     let key = |x: &String| u64::from_str_radix(x.strip_prefix('#')?.split_once('@')?.0, 16).ok();
@@ -450,11 +450,9 @@ fn cost(d: f64, v: &Params) -> f64 {
 /// Sounds that cost more than this keep a mix of their own, so an edit does not have to render the removed notes again just to subtract them
 const HEAVY: f64 = 300.0;
 /// Reading and writing a mix, bit by bit and without a full copy
-fn load_mix(path: &str, m: usize) -> Option<Stereo> {
+fn load_mix(path: &str) -> Option<Stereo> {
     let mut f = std::fs::File::open(path).ok()?;
-    if f.metadata().ok()?.len() != m as u64 * 8 {
-        return None;
-    }
+    let m = f.metadata().ok()?.len() as usize / 8;
     let (mut o, mut b) = (Stereo::new(m), vec![0u8; 1 << 18]);
     for c in [&mut o.l, &mut o.r] {
         for c in c.chunks_mut(b.len() / 4) {
@@ -517,10 +515,12 @@ impl Changes {
         let header = mix_header(sound_dir, m, cps, flow);
         let text = std::fs::read_to_string(format!("{dir}/mix.haps")).unwrap_or_default();
         let mut before: Vec<&str> = text.lines().collect();
-        let is_good =
-            before.first() == Some(&header.as_str()) && std::fs::metadata(format!("{dir}/mix.f32")).is_ok_and(|x| x.len() == m as u64 * 8);
-        // the second line is the highest peak so far
-        let old_peak = before.get(1).and_then(|x| x.parse::<f32>().ok()).filter(|_| is_good);
+        // the second line is the highest peak so far, and the length of the mix in samples
+        let (old_peak, length) = before.get(1).and_then(|x| x.split_once(' ')).unwrap_or_default();
+        let length = length.parse::<u64>().ok();
+        let is_good = before.first() == Some(&header.as_str())
+            && std::fs::metadata(format!("{dir}/mix.f32")).is_ok_and(|x| Some(x.len()) == length.map(|n| n * 8));
+        let old_peak = old_peak.parse::<f32>().ok().filter(|_| is_good);
         before = if old_peak.is_some() { before.split_off(2) } else { vec![] };
         let count = |before: &[&str]| {
             let mut counts = BTreeMap::<&str, i32>::new();
@@ -567,7 +567,7 @@ impl Changes {
     /// Returns the mix and the number of notes rendered. The mix is empty if there is no sound yet
     fn render(&self, sound_dir: &str, cps: f64, m: usize, flow: Option<&Flow>, target: Option<Window>) -> (Stereo, usize) {
         let (fo, fh) = (format!("{}/mix.f32", self.dir), format!("{}/mix.haps", self.dir));
-        let mut o = if self.before.is_empty() { Stereo::new(0) } else { load_mix(&fo, m).expect("the mix was here a moment ago") };
+        let mut o = if self.before.is_empty() { Stereo::new(0) } else { load_mix(&fo).expect("the mix was here a moment ago") };
         let (d, _) = self.events(target);
         let a = d.first().map_or(m, |x| ((x.0 / cps - 0.1) * SR as f64).max(0.0) as usize);
         if a >= m {
@@ -576,12 +576,12 @@ impl Changes {
         let sz = Samples::load(sound_dir, &needed_sounds(&d));
         let q = render_all(&sz, &d, cps, a, m - a, flow);
         drop(sz);
-        let highest = self.peak.max(peak(&q));
+        let highest = self.peak.max(q.peak(0, usize::MAX));
         for (o, q) in [(&mut o.l, q.l), (&mut o.r, q.r)] {
             if o.is_empty() && a == 0 {
                 *o = q
             } else {
-                o.resize(m, 0.0);
+                o.resize(o.len().max(a + q.len()), 0.0);
                 for (o, q) in o[a..].iter_mut().zip(&q) {
                     *o += q
                 }
@@ -594,7 +594,7 @@ impl Changes {
         }
         save_mix(&fo, &o).unwrap();
         // the old notes of the bars that wait are still in the mix
-        let mut t = format!("{}\n{}\n", self.header, highest.max(peak(&o)));
+        let mut t = format!("{}\n{} {}\n", self.header, highest.max(o.peak(0, usize::MAX)), o.len());
         let old = self.before.iter().filter(|l| self.waits(l, target));
         for l in old.chain(self.now.iter().filter(|l| !self.waits(l, target))) {
             t += l;
@@ -651,12 +651,13 @@ struct Group {
 /// What there is to do for a whole song, in order. What is sent to bus(n) is mixed first, and s("bus:n") plays that mix like an instrument
 pub struct Plan {
     cps: f64,
+    /// Nothing is rendered from this sample on
     m: usize,
     /// The bus number, or "" for the main output, which comes last
     stages: Vec<(String, Vec<Group>)>,
 }
 impl Plan {
-    pub fn new(sound_dir: &str, h: &[Event], cps: f64, secs: f64, dir: &str) -> Result<Plan, String> {
+    pub fn new(sound_dir: &str, h: &[Event], cps: f64, m: usize, dir: &str) -> Result<Plan, String> {
         let mut h = h.to_vec();
         apply_cuts(&mut h, cps);
         let flow = Flow::scan(&h, cps);
@@ -709,7 +710,6 @@ impl Plan {
             }
             target.get_mut("").unwrap().push((*a, *d, v))
         }
-        let m = (secs * SR as f64) as usize;
         let mut stages = vec![];
         let mut left: Vec<String> = target.keys().rev().cloned().collect();
         while !left.is_empty() {
@@ -778,7 +778,7 @@ impl Plan {
         }
         o
     }
-    /// Returns the song, the number of notes rendered and the number left for later
+    /// Returns the song until it stops ringing (see ending.rs), the number of notes rendered and the number left for later
     pub fn render(self, sound_dir: &str, within: Option<Window>) -> (Stereo, usize, usize) {
         let (cps, m) = (self.cps, self.m);
         let mut buses = HashMap::<String, Stereo>::new();
@@ -806,9 +806,6 @@ impl Plan {
                 }
                 add_up(&mut o, x)
             }
-            if o.len() == 0 {
-                o = Stereo::new(m)
-            }
             if k.is_empty() {
                 return (o, count, left);
             }
@@ -818,17 +815,18 @@ impl Plan {
     }
 }
 /// Adds one mix to another. An empty one is silence
-fn add_up(o: &mut Stereo, x: Stereo) {
-    if o.len() == 0 {
-        *o = x
-    } else {
+fn add_up(o: &mut Stereo, mut x: Stereo) {
+    if o.len() < x.len() {
+        std::mem::swap(o, &mut x)
+    }
+    if x.len() > 0 {
         for (a, b) in o.l.iter_mut().zip(x.l).chain(o.r.iter_mut().zip(x.r)) {
             *a += b
         }
     }
 }
 /// One sound alone. Notes that go to a bus come out as they are before the bus
-pub fn stem(sound_dir: &str, h: &[Event], cps: f64, secs: f64, dir: &str) -> Result<Stereo, String> {
+pub fn stem(sound_dir: &str, h: &[Event], cps: f64, m: usize, dir: &str) -> Result<Stereo, String> {
     let h: Vec<Event> = h
         .iter()
         .map(|x| {
@@ -839,7 +837,7 @@ pub fn stem(sound_dir: &str, h: &[Event], cps: f64, secs: f64, dir: &str) -> Res
             x
         })
         .collect();
-    Ok(Plan::new(sound_dir, &h, cps, secs, dir)?.render(sound_dir, None).0)
+    Ok(Plan::new(sound_dir, &h, cps, m, dir)?.render(sound_dir, None).0)
 }
 /// Scheduled ducking of other orbits (time, onset, attack, depth). As in Strudel, it does nothing while the target orbit has not played yet
 type Ducks = Vec<(f64, f64, f64, f64)>;

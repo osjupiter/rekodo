@@ -29,6 +29,19 @@ python3 -c "
 import sys;sys.path.insert(0,'tests')
 from compare_audio import *
 a,b=read('$T/incremental_a.wav'),read('$T/incremental_b.wav');d=db(abs(a-b).max()+1e-9);print('in steps: largest difference %.1f dB'%d,'pass' if d<-90 else 'FAIL')"
+# The song ends when nothing rings any more, so its length changes with the notes. Longer, shorter, longer again, and with a fixed tail in between
+cat > $T/9.js <<'K'
+note("c4 e4 g4 c5").s("sawtooth").gain(.3).release(.1).delay("<0 .4>").delaytime(.3).delayfeedback(.6)
+K
+sed 's/$/.room(.5).roomsize(7)/' $T/9.js > $T/10.js; sed 's/gain(.3)/gain("<.3!7 .2>")/' $T/10.js > $T/11.js; rm -rf cache/incremental_a.wav cache/incremental_b.wav
+for x in 9 "10 --range 6:2" 10 9 "10 --tail 1" 9 11; do set -- $x; $R $T/$1.js $T/incremental_a.wav --bars 8 $2 $3 2>/dev/null; done; $R $T/11.js $T/incremental_b.wav --bars 8 2>/dev/null
+$R $T/9.js $T/short.wav --bars 8 2>/dev/null; $R $T/10.js $T/short.wav --bars 8 2>/dev/null; $R $T/9.js $T/short.wav --bars 8 2>/dev/null; rm -rf cache/short.wav; $R $T/9.js $T/short_b.wav --bars 8 2>/dev/null; rm -rf cache/short_b.wav
+python3 -c "
+import sys;sys.path.insert(0,'tests')
+from compare_audio import *
+a,b,c,e=[read('$T/%s.wav'%x) for x in ('incremental_a','incremental_b','short','short_b')]
+d=db(max(abs(a-b).max(),abs(c-e).max())+1e-9) if (len(a),len(c))==(len(b),len(e)) else 0;k=len(a)/48000
+print('with other tails: %.1f s and %.1f s, largest difference %.1f dB'%(k,len(c)/48000,d),'pass' if d<-90 and k>len(c)/48000+2 and db(abs(a[-4800:]).max()+1e-9)<-85 else 'FAIL')"
 # After the first bars, a change further on: they are ready, so the rest of the song must not hold them up. With the whole song there, the change is done in one go
 echo 'setcps(1)
 note("c4 e4 g4 c5 c4 e4 g4 c5").s("<sine!4 triangle!8>").gain(.3)' > $T/5.js; sed 's/triangle/sawtooth/' $T/5.js > $T/6.js; sed 's/<sine!4 triangle!8>/<sine!11 sawtooth>/' $T/5.js > $T/7.js; sed 's/<.*>/sine/' $T/5.js > $T/8.js; rm -rf cache/incremental_a.wav

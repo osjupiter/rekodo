@@ -102,9 +102,9 @@ globalThis.memoryUse = async () => {
   for (const [path, , size] of (await ask({ report: true })).files) { const k = path.split('/').slice(0, 2).join('/'); use[k] = (use[k] ?? 0) + size }
   return use
 }
-// The same 24-bit WAV the renderer made
-function toWav(b) {
-  const l = b.getChannelData(0), r = b.getChannelData(1), n = b.length, o = new Uint8Array(44 + n * 6), v = new DataView(o.buffer), text = (at, s) => { for (let i = 0; i < 4; i++) o[at + i] = s.charCodeAt(i) }
+// The same 24-bit WAV the renderer made: the song, and what rings after it
+function toWav({ buffer: b, tail }) {
+  const [l, r] = [0, 1].map(c => { const x = new Float32Array(b.length + tail[c].length); x.set(b.getChannelData(c)); x.set(tail[c], b.length); return x }), n = l.length, o = new Uint8Array(44 + n * 6), v = new DataView(o.buffer), text = (at, s) => { for (let i = 0; i < 4; i++) o[at + i] = s.charCodeAt(i) }
   text(0, 'RIFF'); v.setUint32(4, 36 + n * 6, true); text(8, 'WAVE'); text(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 2, true); v.setUint32(24, 48000, true); v.setUint32(28, 288000, true); v.setUint16(32, 6, true); v.setUint16(34, 24, true); text(36, 'data'); v.setUint32(40, n * 6, true)
   for (let i = 0, k = 44; i < n; i++, k += 6) { const x = l[i] * 8388608, y = r[i] * 8388608; o[k] = x; o[k + 1] = x >> 8; o[k + 2] = x >> 16; o[k + 3] = y; o[k + 4] = y >> 8; o[k + 5] = y >> 16 }
   return o
@@ -159,7 +159,7 @@ async function play(from = 0, silent = false) {
     if (song !== opened) break // another song was picked, and play() was called for it
     if (d.error) { say(d.error.replace(/^song\.js: /, '').replace(/^l/, 'L'), true); failed = true; break }
     const buffer = toBuffer(d.channels), m = d.log.match(/(\d+) bars, (\d+) notes, (\d+) rendered/), old = length, p = position(), more = /\d+ left/.test(d.log), wasComplete = complete && !restart
-    bars = +m[1]; length = buffer.duration - 2; complete = !more; ready = [bar, span]; last = { buffer, text, song }
+    bars = +m[1]; length = buffer.duration; complete = !more; ready = [bar, span]; last = { buffer, text, song }
     if (quiet) rest = 0
     else if (first) { start(buffer, (playing ? old && !restart ? p : 0 : old ? from : 0) % length); heard = seconds() }
     else if (playing) carryOn(buffer)
@@ -173,7 +173,7 @@ async function play(from = 0, silent = false) {
     else if (more) say(before.length ? `This part was updated in ${heard}. Rendering the rest` : `Started playing after ${heard}. Rendering the rest`)
     else {
       say(first ? `Rendered ${count(+m[3], 'note')} of ${(+m[2]).toLocaleString('en')} in ${seconds()}` : `${before.length ? 'Updated' : 'Started playing'} after ${heard}. The whole song took ${seconds()}`)
-      clearTimeout(clearGlow); clearGlow = setTimeout(() => { for (const x of notes) x.glow = false; drawRecord() }, 1600); whole = { buffer, text }; break
+      clearTimeout(clearGlow); clearGlow = setTimeout(() => { for (const x of notes) x.glow = false; drawRecord() }, 1600); whole = { buffer, tail: d.tail, text }; break
     }
     first = false; await calm(); if (again || jumped) break // a control or the position moved, so do that first
     // Is there time for all the rest? An edit should not wait longer than about 5 seconds behind the one before it
@@ -204,7 +204,7 @@ async function exportAs(format) {
     // Finish the render first, whatever state it is in
     if (working) { say('The export starts when the render is done'); await finished() }
     if (whole?.text !== editor.text || !complete) { say('Rendering the song for the export'); if (!await play(0, true)) return }
-    save(new Blob([toWav(whole.buffer)], { type: 'audio/wav' }), `${slug()}.wav`)
+    save(new Blob([toWav(whole)], { type: 'audio/wav' }), `${slug()}.wav`)
   } finally { exporting = false; $('export').disabled = false }
 }
 const menu = open => { $('formats').hidden = !open; $('export').setAttribute('aria-expanded', open); if (open) $('formats').querySelector('button').focus() }

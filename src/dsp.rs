@@ -23,6 +23,18 @@ impl Stereo {
     pub fn len(&self) -> usize {
         self.l.len()
     }
+    /// Cuts the end off, or adds silence
+    pub fn resize(&mut self, n: usize) {
+        self.l.resize(n, 0.0);
+        self.r.resize(n, 0.0)
+    }
+    /// The highest peak between two samples. Infinity if it holds something that is not a number
+    pub fn peak(&self, a: usize, b: usize) -> f32 {
+        [&self.l, &self.r]
+            .into_iter()
+            .flat_map(|c| &c[a.min(c.len())..b.min(c.len())])
+            .fold(0.0, |a, x| if x.is_finite() { a.max(x.abs()) } else { f32::INFINITY })
+    }
 }
 /// n zeros. vec![0.0; n] faults twice per page when it is added to, and with several threads the second fault stops all of them. Writing the zeros first avoids that
 pub fn zero(n: usize) -> Vec<f32> {

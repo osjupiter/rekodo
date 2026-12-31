@@ -26,7 +26,9 @@ function channels(wav) {
 }
 async function render({ args }) {
   const { log, sounds, waited } = await run(['song.js', 'out.wav', ...args])
-  return { channels: channels(box.take('out.wav')), notes: box.readText('cache/notes'), log, sounds, waited }
+  // The page repeats the song and never plays what rings after it, so that part is only for the export
+  const all = channels(box.take('out.wav')), n = +box.readText('cache/length')
+  return { channels: all.map(x => x.slice(0, n)), tail: all.map(x => x.slice(n)), notes: box.readText('cache/notes'), log, sounds, waited }
 }
 // One render at a time
 ready.catch(() => {}); let last = Promise.resolve()
@@ -36,7 +38,7 @@ onmessage = ({ data: d }) => {
     if (d.report) return postMessage({ id: d.id, files: [...(box?.files ?? [])].map(([path, b]) => [path, b.byteLength, b.buffer.byteLength]) })
     try {
       current = d.id; await ready; box.write('song.js', d.score)
-      const r = await render(d); postMessage({ id: d.id, ...r }, r.channels.map(x => x.buffer))
+      const r = await render(d); postMessage({ id: d.id, ...r }, [...r.channels, ...r.tail].map(x => x.buffer))
     } catch (e) { postMessage({ id: d.id, error: e.message ?? String(e) }) }
   })
 }
