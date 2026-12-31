@@ -322,7 +322,7 @@ const replay = () => { movedAt = performance.now(); clearTimeout(replayTimer); i
 function drawControls() {
   const l = [...editor.text.matchAll(SLIDER)], k = JSON.stringify(l.map(x => [x[1], ...x.slice(3)]))
   if (k === shape) return l.forEach((x, i) => { const n = $('controls').querySelectorAll('input')[i]; if (+n.value !== +x[2]) { slide(n, x[2]); n.parentNode.lastChild.value = x[2] } })
-  shape = k
+  shape = k; $('rows').hidden = !l.length
   $('controls').replaceChildren(...l.map((x, i) => {
     const b = document.createElement('label'), t = document.createElement('span'), n = document.createElement('input'), o = document.createElement('output'), low = +(x[3] ?? 0), high = +(x[4] ?? 1)
     t.textContent = x[6]?.trim() || x[1] || `slider ${i + 1}`; Object.assign(n, { type: 'range', min: low, max: high, step: x[5] ?? (high - low) / 1000 }); slide(n, x[2]); o.value = x[2]
@@ -331,6 +331,20 @@ function drawControls() {
     b.append(t, n, o); return b
   }))
 }
+
+// ----- Sizes: drag the line between two areas, or move it with the arrow keys. A double click brings back the usual size -----
+const sizes = {}, UNITS = { split: '%', sliders: 'px' }, within = (x, low, high) => Math.min(Math.max(x, low), Math.max(low, high))
+function resize(name, v) { sizes[name] = v; if (v == null) document.body.style.removeProperty(`--${name}`); else document.body.style.setProperty(`--${name}`, v + UNITS[name]) }
+/** at(): the size now. limits(): the smallest and the largest. place(event): where the pointer is, in the unit of the size and growing with it */
+function handle(line, name, at, limits, place, keys) {
+  const set = v => { resize(name, v === null ? null : within(v, ...limits())); line.setAttribute('aria-valuenow', Math.round(at())) }, done = () => { line.onpointermove = null; line.classList.remove('on'); remember('sizes', { ...sizes }) }
+  line.onpointerdown = e => { if (e.button) return; const size = at(), from = place(e); line.setPointerCapture(e.pointerId); line.classList.add('on'); line.onpointermove = e => set(size + place(e) - from) }
+  line.onpointerup = line.onpointercancel = done; line.ondblclick = () => { set(null); done() }
+  line.onkeydown = e => { const d = keys[e.key]; if (d) { e.preventDefault(); set(at() + d); done() } }
+}
+const percent = px => px / document.body.clientWidth * 100, sliders = $('controls'), left = document.querySelector('.score')
+handle($('split'), 'split', () => percent(left.offsetWidth), () => [percent(360), 100 - percent(320)], e => percent(e.clientX), { ArrowLeft: -2, ArrowRight: 2 })
+handle($('rows'), 'sliders', () => sliders.offsetHeight, () => [14, Math.min(sliders.scrollHeight, sliders.offsetHeight + $('editor').offsetHeight - 160)], e => -e.clientY, { ArrowUp: 24, ArrowDown: -24 })
 
 // ----- Editor -----
 const isOwn = file => String(file).startsWith('own '), TITLE = /(@title\b[ \t]*)(.*?)[ \t]*(?=@|\*\/|\n|$)/, titleIn = score => score.match(TITLE)?.[2] || undefined, nameOf = file => isOwn(file) ? titleIn(edits.get(file)) ?? 'Untitled' : songs.find(x => x.file === file).name
@@ -407,4 +421,5 @@ $('delete').onclick = () => {
 }
 $('song').onchange = open; const before = await recall('last'); listSongs(!before || before.startsWith('./') || edits.has(before) ? before : './' + before)
 if (await recall('view') === 'notes') view('notes')
+for (const [name, v] of Object.entries(await recall('sizes') ?? {})) resize(name, v)
 await open(); tick()

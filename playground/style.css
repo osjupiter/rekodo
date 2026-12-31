@@ -9,9 +9,9 @@
 * { box-sizing: border-box; min-width: 0 }
 [hidden] { display: none !important }
 :focus-visible { outline: 3px solid var(--ink); outline-offset: 2px }
-body { margin: 0; min-height: 100dvh; display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) minmax(0, 1fr); background: var(--ground); color: var(--ink); font: 500 16px/1.55 'Zen Kaku Gothic New', system-ui, sans-serif; overflow-x: clip }
+body { margin: 0; min-height: 100dvh; display: grid; grid-template: auto minmax(0, 1fr) / clamp(360px, var(--split, 50%), 100% - 320px) minmax(0, 1fr); background: var(--ground); color: var(--ink); font: 500 16px/1.55 'Zen Kaku Gothic New', system-ui, sans-serif; overflow-x: clip }
 header { display: contents }
-.songs, .tools { display: flex; gap: 8px; align-items: center; min-height: 72px; padding: 14px 20px } .songs { background: var(--top) }
+.songs, .tools { display: flex; gap: 8px; align-items: center; min-height: 72px; padding: 14px 20px } .songs { grid-area: 1 / 1; container-type: inline-size; background: var(--top) } .tools { grid-area: 1 / 2 } .score { grid-area: 2 / 1 } .player { grid-area: 2 / 2 }
 h1 { flex: none; margin: 0 8px 0 0; line-height: 0 } h1 img { height: 40px; width: auto }
 /* Only Play has a colour of its own. The other buttons are words, with a tint under the pointer */
 button, select, #github { font: inherit; font-weight: 700; min-height: 44px; padding: 0 12px; border: 0; border-radius: 6px; background: none; color: inherit; cursor: pointer }
@@ -27,7 +27,7 @@ select { display: block; appearance: none; field-sizing: content; max-width: 100
 
 .score { display: grid; grid-template-rows: auto minmax(0, 1fr) auto auto auto; background: var(--paper) } #titled { grid-row: 1 } .editor { grid-row: 2 } .add { grid-row: 3 } #controls { grid-row: 4 } #message { grid-row: 5 }
 #titled { display: flex; gap: 12px; align-items: center; padding: 0 8px 0 20px; border-bottom: 1px solid var(--line); font-size: 15px } #title { flex: 1; min-width: 0; min-height: 48px; padding: 0 20px 0 8px; border: 0; background: none; color: inherit; font: 700 18px/1.3 'Zen Kaku Gothic New', system-ui, sans-serif } #title:focus-visible { outline-offset: -3px }
-.editor { position: relative; min-height: 300px; overflow: hidden; overflow: clip }
+.editor { position: relative; min-height: 160px; overflow: hidden; overflow: clip }
 .editor pre, .editor textarea { position: absolute; margin: 0; border: 0; padding: 18px 20px; font: 400 16px/1.6 var(--code); font-variant-ligatures: none; letter-spacing: 0; tab-size: 2; white-space: pre }
 .editor pre { top: 0; left: 0; min-width: 100%; color: var(--ink); pointer-events: none; will-change: transform }
 .editor textarea { inset: 0; width: 100%; height: 100%; resize: none; overflow: auto; background: none; color: transparent; caret-color: var(--ink) } .editor textarea:focus-visible { outline: 2px solid var(--line); outline-offset: -2px }
@@ -39,7 +39,7 @@ pre :is(em, b, q, strong, u, i) { font: inherit; text-decoration: none } pre q::
 pre em { color: var(--comment) } pre q { color: var(--string) } pre strong { color: var(--word) } pre u { color: var(--number) } pre i { color: color-mix(in srgb, var(--string) 72%, var(--paper)) }
 pre b { color: var(--ink); background: var(--line); border-radius: 4px }
 .add { display: flex; gap: 8px; align-items: center; padding: 4px 20px 4px 8px; border-top: 1px solid var(--line); font-size: 15px; white-space: nowrap } .add span { color: var(--soft) } #add + span { overflow: hidden; text-overflow: ellipsis } #connect { flex: none; margin-left: auto }
-#controls { display: grid; gap: 2px 16px; padding: 4px 20px 10px; max-height: 36vh; overflow-y: auto } #controls:empty { display: none }
+#controls { display: grid; gap: 2px 16px; padding: 4px 20px 10px; max-height: var(--sliders, 36vh); overflow-y: auto } #controls:empty { display: none }
 #controls label { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr) 4.2em; gap: 12px; align-items: center; min-height: 36px; font-size: 15px; line-height: 1.3 } #controls output { font: 400 15px var(--code); text-align: end }
 input[type=range] { -webkit-appearance: none; appearance: none; width: 100%; height: 32px; margin: 0; background: none; cursor: grab } input[type=range]:active { cursor: grabbing }
 #controls input::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(90deg, var(--knob) calc(7px + (100% - 14px) * var(--at)), var(--line) 0) } #controls input::-moz-range-track { height: 4px; border-radius: 2px; background: linear-gradient(90deg, var(--knob) calc(7px + (100% - 14px) * var(--at)), var(--line) 0) }
@@ -60,10 +60,16 @@ canvas { width: var(--wide); aspect-ratio: 1; border-radius: 50%; touch-action: 
 #tip { position: fixed; z-index: 1; transform: translate(-50%, -100%); padding: 4px 10px; border-radius: 4px; background: var(--ink); color: var(--ground); font: 400 14px/1.4 var(--code); white-space: nowrap; pointer-events: none }
 #names { display: flex; flex-wrap: wrap; gap: 4px 14px; justify-content: center; align-content: flex-start; width: min(100%, max(var(--wide), 530px)); min-height: 72px; margin: 8px 0 0; padding: 0; list-style: none; font-size: 13.5px } #names i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; box-shadow: 0 0 0 1.5px #17120a }
 #source { margin: auto 0 0; font-size: 13px; color: var(--soft) } #source a { color: inherit; text-underline-offset: 3px }
-@media (max-width: 1000px) { h1 { margin-right: 0 } h1 img { height: 32px } }
+@container (max-width: 480px) { h1 { margin-right: 0 } h1 img { height: 32px } }
+/* The lines between the areas can be dragged. The larger part of each lies where no scroll bar is */
+.handle { position: relative; z-index: 1; touch-action: none; user-select: none; -webkit-user-select: none; outline: none }
+.handle::before, .handle::after { content: ''; position: absolute; background: var(--ink); transition: opacity .15s } .handle::before { opacity: 0 } .handle::after { opacity: .3; border-radius: 2px }
+.handle:is(:hover, :focus-visible, .on)::before { opacity: .6 } .handle:is(:hover, :focus-visible, .on)::after { opacity: 1 }
+#split { grid-area: 1 / 1 / 3 / 2; justify-self: end; width: 14px; margin-right: -11px; cursor: col-resize } #split::before { inset: 0 auto 0 2px; width: 2px } #split::after { left: 1px; top: calc(50% - 18px); width: 4px; height: 36px }
+#rows { grid-row: 3; align-self: start; height: 14px; margin-top: -8px; cursor: row-resize } #rows::before { inset: 7px 0 auto; height: 2px } #rows::after { top: 6px; left: calc(50% - 18px); width: 36px; height: 4px }
 @media (max-width: 760px) {
-  body { grid-template: auto auto auto / minmax(0, 1fr) } .player { order: 1 } .score { order: 2 } .editor { min-height: 60dvh } .player { --wide: min(100%, max(280px, 52dvh)) }
+  body { grid-template: auto auto auto / minmax(0, 1fr) } .player { grid-area: 2 / 1 } .score { grid-area: 3 / 1 } .handle { display: none } #controls { max-height: 36vh } .editor { min-height: 60dvh } .player { --wide: min(100%, max(280px, 52dvh)) }
   header { display: grid; grid-template-columns: auto auto minmax(64px, 1fr) auto; gap: 4px 0; align-items: center; padding: 14px 20px 8px } .songs, .tools { display: contents }
-  h1 { grid-area: 1 / 1 / 2 / 3 } .menu { grid-area: 1 / 3; justify-self: end } #github { grid-area: 1 / 4 } .pick { grid-area: 2 / 1; margin-left: -12px } #new { grid-area: 2 / 2 } #play { grid-area: 2 / 3 / 3 / 5; justify-self: end; margin: 0 }
+  h1 { grid-area: 1 / 1 / 2 / 3; margin: 0 } h1 img { height: 32px } .menu { grid-area: 1 / 3; justify-self: end } #github { grid-area: 1 / 4 } .pick { grid-area: 2 / 1; margin-left: -12px } #new { grid-area: 2 / 2 } #play { grid-area: 2 / 3 / 3 / 5; justify-self: end; margin: 0 }
 }
 @media (prefers-reduced-motion: reduce) { #busy { transition: none } }
