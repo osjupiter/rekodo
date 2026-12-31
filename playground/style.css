@@ -18,14 +18,14 @@ button, select, #github { font: inherit; font-weight: 700; min-height: 44px; pad
 button { flex: none } button:enabled:hover, .pick:hover, #github:hover { background: var(--tint) } button:disabled { opacity: .5; cursor: default }
 #play { min-width: 108px; margin-right: auto; background: var(--red); color: var(--on-red) } #play:hover { background: color-mix(in srgb, var(--red), #000 16%) } #play:disabled { background: var(--tint); color: inherit }
 #play::before { content: ''; display: inline-block; width: 11px; height: 13px; margin-right: 9px; vertical-align: -1px; background: currentColor; clip-path: polygon(0 0, 100% 50%, 0 100%) } #play.on::before { height: 11px; clip-path: none; border-radius: 1.5px; vertical-align: 0 }
-#new::before, #add::before { content: '+'; content: '+' / ''; margin-right: 6px; font-size: 1.25em; line-height: 0; vertical-align: -.06em }
+#new::before { content: '+'; content: '+' / ''; margin-right: 6px; font-size: 1.25em; line-height: 0; vertical-align: -.06em }
 .pick { position: relative; border-radius: 6px } .pick::after, #export::after { content: ''; display: inline-block; width: 8px; height: 8px; border: solid; border-width: 0 2px 2px 0; transform: rotate(45deg) } .pick::after { position: absolute; right: 14px; top: 16px; pointer-events: none } #export::after { margin: 0 2px 0 10px; vertical-align: 3px }
 select { display: block; appearance: none; field-sizing: content; max-width: 100%; padding-right: 32px; font-size: 18px; text-overflow: ellipsis } select option, select optgroup { background: var(--paper); color: var(--ink) }
 .menu { position: relative } #github { display: grid; place-items: center; width: 44px; padding: 0; margin-right: -7px }
 #formats { position: absolute; z-index: 2; right: 0; top: calc(100% + 6px); width: max-content; max-width: calc(100vw - 80px); padding: 6px; border-radius: 6px; background: var(--paper); box-shadow: 0 0 0 1px var(--line), 0 8px 24px #0005 }
 #formats button { display: block; width: 100%; padding: 8px 14px; background: none; color: var(--ink); text-align: start; line-height: 1.35 } #formats button:hover { background: var(--line) } #formats small { display: block; font-weight: 500; font-size: 14px }
 
-.score { display: grid; grid-template: auto minmax(0, 1fr) auto auto auto / minmax(0, 1fr); background: var(--paper) } .score > * { grid-column: 1 } #titled { grid-row: 1 } .editor { grid-row: 2 } .add { grid-row: 3 } #controls { grid-row: 4 } #message { grid-row: 5 }
+.score { display: grid; grid-template: auto minmax(0, 1fr) auto auto / minmax(0, 1fr); background: var(--paper) } .score > * { grid-column: 1 } #titled { grid-row: 1 } .editor { grid-row: 2 } #controls { grid-row: 3 } .foot { grid-row: 4 }
 #titled { display: flex; gap: 12px; align-items: center; padding: 0 8px 0 20px; border-bottom: 1px solid var(--line); font-size: 15px } #title { flex: 1; min-width: 0; min-height: 48px; padding: 0 20px 0 8px; border: 0; background: none; color: inherit; font: 700 18px/1.3 'Zen Kaku Gothic New', system-ui, sans-serif } #title:focus-visible { outline-offset: -3px }
 .editor { position: relative; min-height: 160px; overflow: hidden; overflow: clip }
 .editor pre, .editor textarea { position: absolute; margin: 0; border: 0; padding: 18px 20px; font: 400 16px/1.6 var(--code); font-variant-ligatures: none; letter-spacing: 0; tab-size: 2; white-space: pre }
@@ -38,13 +38,12 @@ select { display: block; appearance: none; field-sizing: content; max-width: 100
 pre :is(em, b, q, strong, u, i) { font: inherit; text-decoration: none } pre q::before, pre q::after { content: none }
 pre em { color: var(--comment) } pre q { color: var(--string) } pre strong { color: var(--word) } pre u { color: var(--number) } pre i { color: color-mix(in srgb, var(--string) 72%, var(--paper)) }
 pre b { color: var(--ink); background: var(--line); border-radius: 4px }
-.add { display: flex; gap: 8px; align-items: center; padding: 4px 20px 4px 8px; border-top: 1px solid var(--line); font-size: 15px; white-space: nowrap } .add span { color: var(--soft) } #add + span { overflow: hidden; text-overflow: ellipsis } #connect { flex: none; margin-left: auto }
-#controls { display: grid; gap: 2px 16px; padding: 4px 20px 10px; max-height: var(--sliders, 36vh); overflow-y: auto } #controls:empty { display: none }
+#controls { display: grid; gap: 2px 16px; padding: 10px 20px; border-top: 1px solid var(--line); max-height: var(--sliders, 36vh); overflow-y: auto } #controls:empty { display: none }
 #controls label { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr) 4.2em; gap: 12px; align-items: center; min-height: 36px; font-size: 15px; line-height: 1.3 } #controls output { font: 400 15px var(--code); text-align: end }
 input[type=range] { -webkit-appearance: none; appearance: none; width: 100%; height: 32px; margin: 0; background: none; cursor: grab } input[type=range]:active { cursor: grabbing }
 #controls input::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(90deg, var(--knob) calc(7px + (100% - 14px) * var(--at)), var(--line) 0) } #controls input::-moz-range-track { height: 4px; border-radius: 2px; background: linear-gradient(90deg, var(--knob) calc(7px + (100% - 14px) * var(--at)), var(--line) 0) }
 #controls input::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; margin-top: -5px; border: 0; border-radius: 50%; background: var(--knob) } #controls input::-moz-range-thumb { width: 14px; height: 14px; border: 0; border-radius: 50%; background: var(--knob) }
-#message { margin: 0; padding: 12px 20px; border-top: 1px solid var(--line); min-height: 49px; overflow-wrap: anywhere } #message.error { color: var(--red); font-weight: 700 }
+.foot { display: flex; gap: 20px; align-items: baseline; padding: 12px 20px; border-top: 1px solid var(--line) } #message { flex: 1; margin: 0; overflow-wrap: anywhere } #connect { flex: none; font-size: 14px; color: var(--soft) } #message.error { color: var(--red); font-weight: 700 }
 
 /* The record sets the width of what is under it. The notes take all of the panel */
 .player { --wide: min(100%, max(280px, min(100dvh - 378px, 760px))); display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 4px 20px 16px } .player.notes { --wide: 100% } .player > * { flex: none }

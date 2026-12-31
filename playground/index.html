@@ -41,9 +41,8 @@
   <div id="titled" hidden><label for="title">Title</label><input id="title" placeholder="Untitled" autocomplete="off" spellcheck="false" maxlength="100"><button id="delete">Delete</button></div>
   <div class="editor" id="editor"><pre aria-hidden="true"><code id="paint"></code></pre><textarea id="score" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" aria-label="Score"></textarea><button id="update" title="Ctrl + Enter" hidden>Update</button></div>
   <div id="rows" class="handle" role="separator" aria-orientation="horizontal" aria-label="Height of the sliders" tabindex="0" title="Drag to resize, double-click to reset"></div>
-  <div class="add"><button id="add">Add audio</button><span>or drop a WAV, MP3, OGG or FLAC file</span><input id="file" type="file" accept="audio/*,.wav,.mp3,.ogg,.flac" multiple hidden><span id="connect">Connect AI: coming soon</span></div>
   <div id="controls"></div>
-  <p id="message" role="status">Press Play or Ctrl + Enter to hear the score</p>
+  <div class="foot"><p id="message" role="status">Press Play or Ctrl + Enter to hear the score</p><span id="connect">Connect AI: coming soon</span></div>
 </section>
 <section class="player">
   <div id="views" role="group" aria-label="View"><button data-view="record" aria-pressed="true">Record</button><button data-view="notes" aria-pressed="false">Notes</button></div>

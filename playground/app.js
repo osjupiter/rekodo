@@ -344,7 +344,7 @@ function handle(line, name, at, limits, place, keys) {
 }
 const percent = px => px / document.body.clientWidth * 100, sliders = $('controls'), left = document.querySelector('.score')
 handle($('split'), 'split', () => percent(left.offsetWidth), () => [percent(360), 100 - percent(320)], e => percent(e.clientX), { ArrowLeft: -2, ArrowRight: 2 })
-handle($('rows'), 'sliders', () => sliders.offsetHeight, () => [14, Math.min(sliders.scrollHeight, sliders.offsetHeight + $('editor').offsetHeight - 160)], e => -e.clientY, { ArrowUp: 24, ArrowDown: -24 })
+handle($('rows'), 'sliders', () => sliders.offsetHeight, () => [21, Math.min(sliders.scrollHeight + 1, sliders.offsetHeight + $('editor').offsetHeight - 160)], e => -e.clientY, { ArrowUp: 24, ArrowDown: -24 })
 
 // ----- Editor -----
 const isOwn = file => String(file).startsWith('own '), TITLE = /(@title\b[ \t]*)(.*?)[ \t]*(?=@|\*\/|\n|$)/, titleIn = score => score.match(TITLE)?.[2] || undefined, nameOf = file => isOwn(file) ? titleIn(edits.get(file)) ?? 'Untitled' : songs.find(x => x.file === file).name
@@ -378,7 +378,6 @@ async function addFiles(files) {
 const box = $('editor'), hasFiles = e => e.dataTransfer?.types.includes('Files')
 box.ondragover = e => { if (hasFiles(e)) { e.preventDefault(); box.classList.add('dropping') } }; box.ondragleave = e => { if (!box.contains(e.relatedTarget)) box.classList.remove('dropping') }
 box.ondrop = e => { box.classList.remove('dropping'); if (hasFiles(e)) { e.preventDefault(); addFiles(e.dataTransfer.files) } }
-$('add').onclick = () => $('file').click(); $('file').onchange = async e => { const files = [...e.target.files]; e.target.value = ''; await addFiles(files) }
 
 // ----- Start -----
 const halt = () => { silence(); rest = 0; showPosition(); draw() }
