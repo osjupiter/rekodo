@@ -76,12 +76,19 @@ const position = () => playing ? (ac.currentTime - playing.t0) % length : 0
 function silence(fade = .02) {
   if (waiting) { waiting = false; ac.resume() }
   if (!playing) return
-  const { source, gain } = playing; rest = position(); gain.gain.setTargetAtTime(0, ac.currentTime, fade / 3); source.stop(playing.buffer.freeAt = ac.currentTime + fade * 2); playing = null; $('stop').disabled = true
+  const { source, gain } = playing; rest = position(); gain.gain.setTargetAtTime(0, ac.currentTime, fade / 3); source.stop(playing.buffer.freeAt = ac.currentTime + fade * 2); playing = null; showPlay()
 }
 const voice = buffer => { const source = ac.createBufferSource(), gain = ac.createGain(); source.buffer = buffer; source.loop = true; source.loopEnd = length; source.connect(gain).connect(ac.destination); return { source, gain, buffer } }
 function start(buffer, from) {
   silence(); const v = voice(buffer), t = ac.currentTime; v.gain.gain.setValueAtTime(0, t); v.gain.gain.linearRampToValueAtTime(1, t + .01); v.source.start(0, from)
-  playing = { ...v, t0: t - from }; last = { ...last, buffer }; $('stop').disabled = false
+  playing = { ...v, t0: t - from }; last = { ...last, buffer }; showPlay()
+}
+// One button plays and stops. While a song plays, an edit in the score is heard only after it is played again, so Update appears for that
+let edited = false
+function showPlay() {
+  const b = $('play'), on = !!playing; b.disabled = working && !on
+  if (b.classList.contains('on') !== on) { b.classList.toggle('on', on); b.textContent = on ? 'Stop' : 'Play'; b.title = on ? 'Ctrl + .' : 'Ctrl + Enter' }
+  $('update').hidden = !(on && edited && editor.text !== (working ? running : last.text))
 }
 // Swap in a more complete render of the same song, to the sample
 function carryOn(buffer) { const t = ac.currentTime + .06, p = (t - playing.t0) % length, v = voice(buffer); v.source.start(t, p); playing.source.stop(playing.buffer.freeAt = t); playing = { ...v, t0: t - p } }
@@ -146,8 +153,8 @@ function isNew(old, text) {
 /** Renders the score. Plays it while it renders, unless `silent`. What is playing goes on from the same position, unless this is another song */
 async function play(from = 0, silent = false) {
   ac ??= new AudioContext({ sampleRate: 48000 }); if (!waiting && !silent) ac.resume()
-  if (working) { again = true; return }
-  working = true; $('play').disabled = true; if (share !== null) busy('Rendering', 0); else busy(hasRenderer ? 'Reading the score' : 'Loading the renderer')
+  edited = false; if (working) { again = true; return showPlay() }
+  working = true; showPlay(); if (share !== null) busy('Rendering', 0); else busy(hasRenderer ? 'Reading the score' : 'Loading the renderer')
   const began = performance.now(), text = editor.text, score = editor.score, song = opened, restart = last && (last.song !== song || isNew(last.text, text)), before = notes, seconds = () => `${((performance.now() - began) / 1000).toFixed(1)} s`
   // Render the bars just ahead of what is playing, swap them in, then do the rest. A small edit is done in one go.
   // Only when the rest would not be ready in time does it go in more steps, because each step costs the same again for starting up
@@ -185,7 +192,7 @@ async function play(from = 0, silent = false) {
     const fits = n => { const l = notes.filter(x => !isDone(x) && wrap(x.t - next, bars) < n + 1); return guess(Math.min(left, l.length), Math.min(toCome, new Set(l.map(key).filter(k => !known.has(k))).size)) < time }
     size *= before.length ? 3 : [4, 3, 2].find(k => fits(size * k)) ?? 2
   }
-  working = false; running = null; $('play').disabled = false
+  working = false; running = null; showPlay()
   if (again || jumped && !complete) { again = false; return play(0, silent) }
   idle(); return !failed
 }
@@ -217,7 +224,7 @@ document.addEventListener('pointerdown', e => { if (!e.target.closest('.menu')) 
 let inNotes = false
 const roll = createRoll($('roll'), { position: () => length && (playing || rest) ? shown() / length * bars : null, jump: b => jump(b / bars * length), picked: showPicked })
 function showPicked() { const s = roll.summary; $('picked-text').textContent = s || 'Click a note, drag over some bars, or click a name on the left'; $('unpick').hidden = !s }
-function view(name) { inNotes = name === 'notes'; for (const b of $('views').children) b.setAttribute('aria-pressed', b.dataset.view === name); $('record').hidden = inNotes; $('roll-view').hidden = !inNotes; tip(null, null); showPicked(); fitDisc(); drawRecord() }
+function view(name) { inNotes = name === 'notes'; $('views').parentNode.classList.toggle('notes', inNotes); for (const b of $('views').children) b.setAttribute('aria-pressed', b.dataset.view === name); $('record').hidden = inNotes; $('roll-view').hidden = !inNotes; tip(null, null); showPicked(); fitDisc(); drawRecord() }
 $('views').onclick = e => { const name = e.target.dataset.view; if (name) { view(name); remember('view', name) } }
 $('unpick').onclick = () => roll.clear(); $('zoom-in').onclick = () => roll.zoom(.7); $('zoom-out').onclick = () => roll.zoom(1 / .7)
 new ResizeObserver(() => { const e = $('roll'), ratio = Math.min(devicePixelRatio, 2), { clientWidth: w, clientHeight: h } = e; if (w) { e.width = w * ratio; e.height = h * ratio; roll.resize(w, h, ratio) } }).observe($('roll'))
@@ -305,18 +312,21 @@ canvas.onclick = e => { if (pulled) return; if (!length) return play(); jump(tim
 
 // ----- Sliders in the score: slider(value, min, max, step) // label -----
 const SLIDER = /(?:(?:const|let)\s+([^\s=]+)\s*=\s*)?\bslider\(\s*(-?[\d.]+)\s*(?:,\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*(?:,\s*(-?[\d.]+)\s*)?)?\)(?:[ \t]*\/\/[ \t]*(.*))?/g
-let shape, replayTimer, saveTimer
+let shape, replayTimer, saveTimer, quiet = false
+// Changes the score from a control of the page. These need no Update: a slider plays by itself, and a title is not heard
+const change = (...edit) => { quiet = true; editor.replace(...edit); quiet = false }
+const slide = (n, v) => { n.value = v; n.style.setProperty('--at', (n.value - n.min) / (n.max - n.min || 1)) }
 // Nothing to do if this is what is playing, or what is being rendered right now
 const upToDate = () => working ? running === editor.text && !again : complete && last?.text === editor.text
 const replay = () => { movedAt = performance.now(); clearTimeout(replayTimer); if (playing) replayTimer = setTimeout(() => { if (!upToDate()) play() }, 90) }
 function drawControls() {
   const l = [...editor.text.matchAll(SLIDER)], k = JSON.stringify(l.map(x => [x[1], ...x.slice(3)]))
-  if (k === shape) return l.forEach((x, i) => { const n = $('controls').querySelectorAll('input')[i]; if (+n.value !== +x[2]) { n.value = x[2]; n.parentNode.lastChild.value = x[2] } })
+  if (k === shape) return l.forEach((x, i) => { const n = $('controls').querySelectorAll('input')[i]; if (+n.value !== +x[2]) { slide(n, x[2]); n.parentNode.lastChild.value = x[2] } })
   shape = k
   $('controls').replaceChildren(...l.map((x, i) => {
     const b = document.createElement('label'), t = document.createElement('span'), n = document.createElement('input'), o = document.createElement('output'), low = +(x[3] ?? 0), high = +(x[4] ?? 1)
-    t.textContent = x[6]?.trim() || x[1] || `slider ${i + 1}`; Object.assign(n, { type: 'range', min: low, max: high, step: x[5] ?? (high - low) / 1000 }); n.value = x[2]; o.value = x[2]
-    n.oninput = () => { const y = [...editor.text.matchAll(SLIDER)][i], open = y[0].indexOf('slider(') + 7, a = y.index + open + y[0].slice(open).search(/\S/), v = String(+n.value).replace(/^(-?)0\./, '$1.'); editor.replace(a, a + y[2].length, v); o.value = v; replay() }
+    t.textContent = x[6]?.trim() || x[1] || `slider ${i + 1}`; Object.assign(n, { type: 'range', min: low, max: high, step: x[5] ?? (high - low) / 1000 }); slide(n, x[2]); o.value = x[2]
+    n.oninput = () => { const y = [...editor.text.matchAll(SLIDER)][i], open = y[0].indexOf('slider(') + 7, a = y.index + open + y[0].slice(open).search(/\S/), v = String(+n.value).replace(/^(-?)0\./, '$1.'); slide(n, n.value); change(a, a + y[2].length, v); o.value = v; replay() }
     n.onpointerdown = () => { held = true }; n.onpointerup = n.onpointercancel = () => { held = false }
     b.append(t, n, o); return b
   }))
@@ -332,6 +342,7 @@ note("c3 e3 g3 c4").s("sawtooth").lpf(800).gain(.5)
 `
 const editor = createEditor($('score'), $('paint'), () => {
   drawControls(); showTitle(); clearTimeout(saveTimer); if (!loaded) return
+  if (!quiet) edited = true; showPlay()
   if ($('song').value !== loaded) { keep(); listSongs(loaded); remember('last', loaded) } // the first edit of the original
   saveTimer = setTimeout(keep, 400)
 })
@@ -357,7 +368,7 @@ $('add').onclick = () => $('file').click(); $('file').onchange = async e => { co
 
 // ----- Start -----
 const halt = () => { silence(); rest = 0; showPosition(); draw() }
-$('play').onclick = () => play(); $('stop').onclick = halt
+$('play').onclick = () => playing ? halt() : play(); $('update').onclick = () => { play(); $('score').focus() }
 new ResizeObserver(() => { if (fitDisc()) drawRecord() }).observe(canvas)
 matchMedia('(prefers-color-scheme: dark)').onchange = () => { colours.clear(); drawRecord() }; document.fonts.ready.then(drawRecord)
 const songs = await fetch('./songs.json').then(r => r.json()); for (const { file } of songs) { const score = await recall(file); if (score != null) edits.set(file, score) }
@@ -373,7 +384,7 @@ async function open() {
   if (saveTimer) keep()
   const picked = $('song').value, file = picked.replace('./', ''); loaded = null; remember('last', picked)
   const text = picked === file ? edits.get(file) : await fetch(picked, { cache: 'no-cache' }).then(r => r.text()); if ($('song').value !== picked) return
-  editor.score = text; loaded = file; opened++; roll.clear(); $('delete').hidden = $('titled').hidden = !isOwn(file); showTitle(); notes = []; whole = null; clearTimeout(replayTimer)
+  editor.score = text; loaded = file; opened++; roll.clear(); $('titled').hidden = !isOwn(file); showTitle(); notes = []; whole = null; clearTimeout(replayTimer)
   if (playing || working) play() // the song before goes on until this one can start
   else { complete = false; length = bars = rest = 0; last = null; $('now').value = '0:00'; drawRecord() }
   prepare()
@@ -387,7 +398,7 @@ $('new').onclick = () => { if (saveTimer) keep(); const names = new Set(songs.ma
 function showTitle() { const e = $('title'), name = titleIn(editor.text) ?? ''; if (document.activeElement !== e && e.value !== name) e.value = name }
 $('title').oninput = () => {
   const name = $('title').value.replace(/@|\*\//g, ' ').replace(/\s+/g, ' ').trim(), m = editor.text.match(TITLE)
-  if (m) { const a = m.index + m[1].length; editor.replace(a, a + m[2].length, /\s$/.test(m[1]) ? name : ' ' + name) } else editor.replace(0, 0, `// @title ${name}\n`)
+  if (m) { const a = m.index + m[1].length; change(a, a + m[2].length, /\s$/.test(m[1]) ? name : ' ' + name) } else change(0, 0, `// @title ${name}\n`)
 }
 $('title').onblur = showTitle; $('title').onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); if (e.ctrlKey || e.metaKey) play(); else $('score').focus() } }
 $('delete').onclick = () => {
