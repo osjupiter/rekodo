@@ -27,6 +27,9 @@ async function cipher(key) {
   }
 }
 
+// What the AI can read about sounds. Through the page, because many AIs can reach nothing but the relay
+const DOCS = { 'samples.md': 'How to choose sounds: instruments and drum kits by name, with code to paste and their licenses', 'sound-index.md': 'Every sound name there is' }
+
 // ----- The text to paste -----
 const script = ({ relay, room, key }) => `#!/bin/sh
 # Talks to an open rekodo page. The relay in between only sees encrypted data. This file holds the key
@@ -34,13 +37,13 @@ ROOM=${room}
 KEY=${key}
 RELAY=${relay}
 set -u; umask 077; LC_ALL=C; export LC_ALL
-case "\${1-} $#" in 'get 2'|'full 2'|'put 2'|'new 2'|'where 1') ;; *) echo 'Usage: sh rekodo.sh get|full|put|new song.js, or: sh rekodo.sh where'; exit 2;; esac
+case "\${1-} $#" in 'get 2'|'full 2'|'put 2'|'new 2'|'where 1'|'doc 1'|'doc 2') ;; *) echo 'Usage: sh rekodo.sh get|full|put|new song.js, sh rekodo.sh where, or: sh rekodo.sh doc [NAME]'; exit 2;; esac
 here=$(cd "$(dirname "$0")" && pwd) && t=$(mktemp -d) || exit 1; trap 'rm -rf "$t"' EXIT
 part() { printf %s "$KEY$1" | openssl dgst -sha256 -r | cut -c1-64; }
 IN=$(part in); OUT=$(part out); ENC=$(part enc); export ENC
 mark() { { printf %s "$IN$1"; cat "$2"; } | openssl dgst -sha256 -binary | { printf %s "$OUT"; cat; } | openssl dgst -sha256 -r | cut -c1-64; }
 aes() { openssl enc -aes-256-cbc -md sha256 -pbkdf2 -iter 10000 -pass env:ENC "$@"; }
-case $1 in put|new) { echo "$1 $(cat "$here/version" 2>/dev/null)"; cat "$2"; } > "$t/ask" || exit 1;; *) echo "$1" > "$t/ask";; esac
+case $1 in put|new) { echo "$1 $(cat "$here/version" 2>/dev/null)"; cat "$2"; } > "$t/ask" || exit 1;; doc) echo "doc$([ $# = 1 ] || echo " $(basename "$2")")" > "$t/ask";; *) echo "$1" > "$t/ask";; esac
 aes -in "$t/ask" -out "$t/box" || exit 1; m=$(mark "ask$ROOM" "$t/box")
 code=$({ printf %s "$m"; cat "$t/box"; } | curl -sS -m 100 -o "$t/back" -w '%{http_code}' -H 'Content-Type: application/octet-stream' --data-binary @- "$RELAY/r/$ROOM") || { echo "Could not reach the relay. In a sandbox, network access to $RELAY has to be allowed"; exit 1; }
 [ "$code" = 200 ] || { echo "The relay answered $code: $(head -c 300 "$t/back")"; exit 1; }
@@ -48,7 +51,7 @@ tail -c +65 "$t/back" > "$t/box"; [ "$(head -c 64 "$t/back")" = "$(mark "say$ROO
 aes -d -in "$t/box" -out "$t/say" || exit 1
 sed '/^$/q' "$t/say" > "$t/head"; sed -n 's/^version //p' "$t/head" > "$here/version"; sed '/^version /d; /^$/d' "$t/head"
 grep -q '^ok' "$t/head" || exit 1
-case $1 in get|full) sed '1,/^$/d' "$t/say" > "$2" && echo "Wrote $2";; esac
+case "$1 $#" in 'get 2'|'full 2'|'doc 2') sed '1,/^$/d' "$t/say" > "$2" && echo "Wrote $2";; esac
 `
 const pasteText = link => `You can read and change the Strudel score that is open in my rekodo page, and I hear it right away.
 
@@ -62,6 +65,9 @@ const pasteText = link => `You can read and change the Strudel score that is ope
    Tells you what is playing and which notes I have selected, with their bars, sounds and pitches. Run it when I say something like "here" or "these notes". get says it too.
 5. sh rekodo.sh new song.js
    Adds song.js as a new song and plays it, instead of changing the open one. A line like // @title My song names it.
+6. sh rekodo.sh doc
+   Lists what you can read about writing for rekodo. With a name from the list, as in sh rekodo.sh doc samples.md, it writes that one to a file here.
+   Read samples.md before you write a new song or choose an instrument. Plain waveforms such as sawtooth sound thin where a real instrument is meant.
 
 - The first time, the page asks me whether you may connect. Before your first command, tell me to press Connect there. The command waits for that.
 - Something like ⟦mp3 11 KB #3⟧ in the score is a recording that stays in the page. Keep it as it is. "full" instead of "get" writes the recordings out as text, which can be very long.
@@ -165,7 +171,15 @@ export function connectAI(page) {
       tell(`Connected. The AI read the score at ${time}`); return reply(mark, ['ok', version(), ...now()], text)
     }
     // No new version here: the AI has not seen the score again, so an edit made since must still stop its next put
-    if (command === 'where') return reply(mark, ['ok', known?.text === page.text ? `version ${known.version}` : 'The score has changed since you last read it', ...now()])
+    const same = known?.text === page.text ? `version ${known.version}` : 'The score has changed since you last read it'
+    if (command === 'where') return reply(mark, ['ok', same, ...now()])
+    if (command === 'doc') {
+      const list = Object.entries(DOCS).map(([name, about]) => `${name}: ${about}`)
+      if (!given) return reply(mark, ['ok', same, ...list])
+      if (!Object.hasOwn(DOCS, given)) return reply(mark, ['error', same, `There is no ${given}. There are:`, ...list])
+      const text = await fetch(`https://raw.githubusercontent.com/osjupiter/rekodo/main/docs/${given}`, { signal: AbortSignal.timeout(20e3) }).then(r => r.ok ? r.text() : null).catch(() => null)
+      return text === null ? reply(mark, ['error', same, `Could not load ${given}. Try again in a moment`]) : reply(mark, ['ok', same], text)
+    }
     if (command !== 'put' && command !== 'new') return reply(mark, ['error', `There is no command ${command}`])
     if (!score.trim()) return reply(mark, ['error', 'The score is empty'])
     if (command === 'new' && given !== known?.version) return reply(mark, ['error', 'Run get once more first, then new'])

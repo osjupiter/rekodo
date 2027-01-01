@@ -47,6 +47,7 @@ Then ask for what you want to hear. You can also select notes in the page and sa
 | `edit_score` | Changes parts of it |
 | `replace_score` | Replaces all of it |
 | `new_song` | Adds a new song |
+| `doc` | What to read about writing for rekodo, such as the guide to sounds |
 | `where` | What is playing, and which notes are selected |
 
 - It is one file without any packages. It runs no commands, reads and writes no files, and only talks to the relay.
