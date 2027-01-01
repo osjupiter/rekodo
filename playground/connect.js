@@ -90,9 +90,13 @@ export function connectAI(page) {
   const tell = text => { note = text; draw() }
   $('ai-button').onclick = () => { show($('ai-panel').hidden); if (!$('ai-panel').hidden && !link && !checking && !note) begin(); else draw() }
   $('ai-start').onclick = begin
+  // A click outside or Escape closes the panel, but not while it waits for an answer
+  const leave = () => { if ($('ai-panel').hidden || checking || permission) return false; show(false); return true }
+  document.addEventListener('pointerdown', e => { if (!e.target.closest('#ai')) leave() })
+  $('ai').addEventListener('keydown', e => { if (e.key === 'Escape' && leave()) $('ai-button').focus() })
   $('ai-copy').onclick = async () => { const text = pasteText(link); try { await navigator.clipboard.writeText(text); $('ai-copy').textContent = 'Copied' } catch { $('ai-text').focus(); $('ai-text').select(); $('ai-copy').textContent = 'Press Ctrl + C' } setTimeout(() => { $('ai-copy').textContent = 'Copy' }, 2000) }
   $('ai-cut').onclick = () => { socket?.close(4000); end('Disconnected. The text you pasted no longer works.') }
-  $('ai-yes').onclick = () => { link.allowed = true; keep(); permission?.ok(true); permission = null; tell('') }
+  $('ai-yes').onclick = () => { link.allowed = true; keep(); permission?.ok(true); permission = null; show(false); $('ai-button').focus(); tell('') }
   $('ai-no').onclick = () => { permission?.ok(false); permission = null; tell('Refused'); setTimeout(() => { socket?.close(4000); end('Refused. The text you pasted no longer works.') }, 300) } // let the answer out first
 
   // ----- A new room -----
