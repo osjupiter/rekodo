@@ -8,7 +8,7 @@ const LIMITS = {
   awayMinutes: 30,    // a room stays while its page is open, and this long after the page was last there
   lifeMinutes: 480,   // it ends after this long in any case
   messageMB: 2,       // one score, or one answer
-  perMinute: 10,      // messages in one room
+  perMinute: 30,      // messages in one room
   totalMB: 50,        // everything that may pass through one room, both ways
   answerSeconds: 90,  // how long curl waits for the page
   waitMinutes: 60,    // all the waiting for answers in one room. Cloudflare counts the time a room is awake, and a page that never answers keeps it awake

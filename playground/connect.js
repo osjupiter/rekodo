@@ -37,13 +37,13 @@ ROOM=${room}
 KEY=${key}
 RELAY=${relay}
 set -u; umask 077; LC_ALL=C; export LC_ALL
-case "\${1-} $#" in 'get 2'|'full 2'|'put 2'|'new 2'|'where 1'|'doc 1'|'doc 2') ;; *) echo 'Usage: sh rekodo.sh get|full|put|new song.js, sh rekodo.sh where, or: sh rekodo.sh doc [NAME]'; exit 2;; esac
+case "\${1-} $#" in 'get 2'|'full 2'|'put 2'|'new 2'|'where 1'|'doc 1'|'doc 2'|'seek 2'|'loop 1'|'loop 3'|'list 1'|'open 2') ;; *) echo 'Usage: sh rekodo.sh get|full|put|new song.js, or: sh rekodo.sh where | seek BAR | loop [FIRST LAST] | list | open SONG | doc [NAME]'; exit 2;; esac
 here=$(cd "$(dirname "$0")" && pwd) && t=$(mktemp -d) || exit 1; trap 'rm -rf "$t"' EXIT
 part() { printf %s "$KEY$1" | openssl dgst -sha256 -r | cut -c1-64; }
 IN=$(part in); OUT=$(part out); ENC=$(part enc); export ENC
 mark() { { printf %s "$IN$1"; cat "$2"; } | openssl dgst -sha256 -binary | { printf %s "$OUT"; cat; } | openssl dgst -sha256 -r | cut -c1-64; }
 aes() { openssl enc -aes-256-cbc -md sha256 -pbkdf2 -iter 10000 -pass env:ENC "$@"; }
-case $1 in put|new) { echo "$1 $(cat "$here/version" 2>/dev/null)"; cat "$2"; } > "$t/ask" || exit 1;; doc) echo "doc$([ $# = 1 ] || echo " $(basename "$2")")" > "$t/ask";; *) echo "$1" > "$t/ask";; esac
+case $1 in put|new) { echo "$1 $(cat "$here/version" 2>/dev/null)"; cat "$2"; } > "$t/ask" || exit 1;; doc) echo "doc$([ $# = 1 ] || echo " $(basename "$2")")" > "$t/ask";; *) echo "$*" > "$t/ask";; esac
 aes -in "$t/ask" -out "$t/box" || exit 1; m=$(mark "ask$ROOM" "$t/box")
 code=$({ printf %s "$m"; cat "$t/box"; } | curl -sS -m 100 -o "$t/back" -w '%{http_code}' -H 'Content-Type: application/octet-stream' --data-binary @- "$RELAY/r/$ROOM") || { echo "Could not reach the relay. In a sandbox, network access to $RELAY has to be allowed"; exit 1; }
 [ "$code" = 200 ] || { echo "The relay answered $code: $(head -c 300 "$t/back")"; exit 1; }
@@ -65,7 +65,11 @@ const pasteText = link => `You can read and change the Strudel score that is ope
    Tells you what is playing and which notes I have selected, with their bars, sounds and pitches. Run it when I say something like "here" or "these notes". get says it too.
 5. sh rekodo.sh new song.js
    Adds song.js as a new song and plays it, instead of changing the open one. A line like // @title My song names it.
-6. sh rekodo.sh doc
+6. sh rekodo.sh seek 13
+   Plays from bar 13. sh rekodo.sh loop 13 20 repeats bars 13 to 20, and sh rekodo.sh loop without numbers ends that. After a change, go to the bars you changed, so that I hear them right away.
+7. sh rekodo.sh list
+   Lists my songs with numbers. sh rekodo.sh open 3 opens one by its number or name. Get it before you change it.
+8. sh rekodo.sh doc
    Lists what you can read about writing for rekodo. With a name from the list, as in sh rekodo.sh doc samples.md, it writes that one to a file here.
    Read samples.md before you write a new song or choose an instrument. Plain waveforms such as sawtooth sound thin where a real instrument is meant.
 
@@ -83,7 +87,7 @@ ${script(link)}\`\`\`
 const codeText = ({ room, key }) => `Connect to my rekodo page with the code rekodo:${room}:${key}
 If you have no rekodo tools yet, run \`npx -y github:osjupiter/rekodo setup\` and follow what it prints.`
 
-/** page: { title, text, score, put(text), add(text), missing(text), render(), rendering(), where(), selection(), changed() }. render() waits until the song is done, or plays and takes longer, and returns { error } or { done } */
+/** page: { title, text, score, put(text), add(text), missing(text), render(), rendering(), go(first, last), unloop(), songs(), open(id), where(), selection(), changed() }. render() waits until the song is done, or plays and takes longer, and returns { error } or { done } */
 export function connectAI(page) {
   if (!RELAY) return
   let link = null, code, socket = null, alive = 0, tries = 0, retry, known = null, permission = null, note = '', checking = null
@@ -155,13 +159,16 @@ export function connectAI(page) {
   const now = () => [`Song: ${page.title}`, page.where(), ...[page.rendering()].filter(Boolean), page.selection() || 'No notes are selected']
   const late = (promise, value) => new Promise(ok => { const t = setTimeout(ok, PATIENCE, value); promise.then(x => { clearTimeout(t); ok(x) }) })
   const allowed = () => { if (link.allowed) return true; if (!permission) { permission = {}; permission.answer = new Promise(ok => { permission.ok = ok }); show(true); tell('') } return permission.answer }
+  // The relay refuses more than this in a minute, and says so, but then it is too late to plan
+  let came = []; const messages = () => { came = came.filter(t => t > Date.now() - 60e3); return Math.max(0, (link?.perMinute ?? 0) - came.length) }
   async function answer(s, data) {
     const { room, messageMB } = link, { lock, unlock } = code, opened = await unlock(`ask${room}`, data.subarray(8)).catch(() => null)
-    const reply = async (mark, lines, score) => { const text = [...lines, '', score ?? ''].join('\n'), box = await lock(`say${room}${mark}`, text); if (s.readyState === 1) s.send(join(data.subarray(0, 8), box)) }
+    const reply = async (mark, lines, score) => { const left = messages(), text = [...lines, ...left <= 5 ? [`${left} more messages this minute`] : [], '', score ?? ''].join('\n'), box = await lock(`say${room}${mark}`, text); if (s.readyState === 1) s.send(join(data.subarray(0, 8), box)) }
+    came.push(Date.now())
     // Without the key there is nothing to say, not even that it was wrong. The script notices that the mark does not fit
     if (!link) return
     if (!opened) { if (s.readyState === 1) s.send(data.slice(0, 8)); return }
-    const [message, mark] = opened, at = message.indexOf('\n'), [command, given] = message.slice(0, at).split(' '), score = message.slice(at + 1).replace(/\r\n?/g, '\n')
+    const [message, mark] = opened, at = message.indexOf('\n'), line = message.slice(0, at), [command, given, last] = line.split(' '), score = message.slice(at + 1).replace(/\r\n?/g, '\n')
     const yes = await late(Promise.resolve(allowed()), null)
     if (yes === null) return reply(mark, ['error', 'Nobody has pressed Connect on the page yet. Ask for it, then run this again'])
     if (!yes) return reply(mark, ['error', 'The person at the page refused the connection'])
@@ -173,6 +180,19 @@ export function connectAI(page) {
     // No new version here: the AI has not seen the score again, so an edit made since must still stop its next put
     const same = known?.text === page.text ? `version ${known.version}` : 'The score has changed since you last read it'
     if (command === 'where') return reply(mark, ['ok', same, ...now()])
+    if (command === 'seek' || command === 'loop') {
+      const isBar = x => /^[1-9]\d{0,4}$/.test(x), loops = command === 'loop'
+      if (loops && !given) { page.unloop(); return reply(mark, ['ok', same, page.where()]) }
+      if (!isBar(given) || loops && (!isBar(last) || +last < +given)) return reply(mark, ['error', same, loops ? 'Give the first and the last bar, as in loop 13 20' : 'Give a bar, as in seek 13'])
+      const wrong = await late(page.go(+given, loops ? +last : undefined), 'It is still rendering that part'); return reply(mark, [wrong ? 'error' : 'ok', same, wrong || page.where()])
+    }
+    if (command === 'list') return reply(mark, ['ok', same, ...page.songs().map((x, i) => `${i + 1}. ${x.name}${x.open ? ' (open now)' : ''}`)])
+    if (command === 'open') {
+      const name = line.slice(5).trim(), songs = page.songs(), found = /^\d+$/.test(name) && songs[name - 1] ? [songs[name - 1]] : songs.filter(x => x.name === name)
+      if (found.length !== 1) return reply(mark, ['error', same, found.length ? `There are ${found.length} songs called ${name}. Use the number from list` : `There is no song ${name}. list has them all`])
+      if (!found[0].open) { known = null; await page.open(found[0].id) }
+      tell(`Connected. The AI opened “${page.title}” at ${time}`); return reply(mark, ['ok', found[0].open ? same : '', `Opened ${page.title}. Get it before you change it`, page.where()].filter(Boolean))
+    }
     if (command === 'doc') {
       const list = Object.entries(DOCS).map(([name, about]) => `${name}: ${about}`)
       if (!given) return reply(mark, ['ok', same, ...list])
