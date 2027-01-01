@@ -73,16 +73,22 @@ let waiting = false, dragged = null, jumped = false, rest = 0, last, whole, clea
 // Has the sound at this second been rendered yet?
 const isReady = t => complete || wrap(t / length * bars - ready[0], bars) < ready[1]
 // If playback catches up with the render, hold it until the next part is done. If an error stopped the render, there is no next part
-setInterval(() => { if (!playing || waiting || isReady(position() + .25)) return; if (!working) return halt(); waiting = true; ac.suspend(); say('Still rendering this part. It plays as soon as it is ready') }, 60)
-const position = () => playing ? (ac.currentTime - playing.t0) % length : 0
+setInterval(() => { if (!playing || waiting || isReady(placeAt(ac.currentTime + .25))) return; if (!working) return halt(); waiting = true; ac.suspend(); say('Still rendering this part. It plays as soon as it is ready') }, 60)
+// Bars that play over and over, as [first, last] counted from 1. null: the whole song does
+let region = null
+const edges = () => region ? [(region[0] - 1) / bars * length, region[1] / bars * length] : [0, length], isIn = (t, [a, z]) => t >= a && t < z - .005
+/** Where the needle is at a time of the audio clock */
+const placeAt = t => { const x = t - playing.t0, [a, z] = playing.span; return x < z ? x : a + (x - a) % (z - a) }
+const position = () => playing ? placeAt(ac.currentTime) : 0
 function silence(fade = .02) {
   if (waiting) { waiting = false; ac.resume() }
   if (!playing) return
   const { source, gain } = playing; rest = position(); gain.gain.setTargetAtTime(0, ac.currentTime, fade / 3); source.stop(playing.buffer.freeAt = ac.currentTime + fade * 2); playing = null; showPlay()
 }
-const voice = buffer => { const source = ac.createBufferSource(), gain = ac.createGain(); source.buffer = buffer; source.loop = true; source.loopEnd = length; source.connect(gain).connect(ac.destination); return { source, gain, buffer } }
+const voice = buffer => { const source = ac.createBufferSource(), gain = ac.createGain(), span = edges(); source.buffer = buffer; source.loop = true; [source.loopStart, source.loopEnd] = span; source.connect(gain).connect(ac.destination); return { source, gain, buffer, span } }
 function start(buffer, from) {
-  silence(); const v = voice(buffer), t = ac.currentTime; v.gain.gain.setValueAtTime(0, t); v.gain.gain.linearRampToValueAtTime(1, t + .01); v.source.start(0, from)
+  silence(); const v = voice(buffer), t = ac.currentTime; if (!isIn(from, v.span)) from = v.span[0]
+  v.gain.gain.setValueAtTime(0, t); v.gain.gain.linearRampToValueAtTime(1, t + .01); v.source.start(0, from)
   playing = { ...v, t0: t - from }; last = { ...last, buffer }; showPlay()
 }
 // One button plays and stops. While a song plays, an edit in the score is heard only after it is played again, so Update appears for that
@@ -93,7 +99,7 @@ function showPlay() {
   $('update').hidden = !(on && edited && editor.text !== (working ? running : last.text))
 }
 // Swap in a more complete render of the same song, to the sample
-function carryOn(buffer) { const t = ac.currentTime + .06, p = (t - playing.t0) % length, v = voice(buffer); v.source.start(t, p); playing.source.stop(playing.buffer.freeAt = t); playing = { ...v, t0: t - p } }
+function carryOn(buffer) { const t = ac.currentTime + .06, p = placeAt(t), v = voice(buffer); v.source.start(t, p); playing.source.stop(playing.buffer.freeAt = t); playing = { ...v, t0: t - p } }
 
 // A song takes 0.4 MB per second, so buffers are used again as soon as nothing plays them, instead of leaving them to the garbage collector
 const pool = []
@@ -171,6 +177,7 @@ async function play(from = 0, silent = false) {
     if (d.error) { outcome = { error: d.error.replace(/^song\.js: /, '').replace(/^line (\d+)/, (_, n) => `line ${editor.lineOf(+n)}`).replace(/^l/, 'L') }; say(outcome.error, true); failed = true; break }
     const buffer = toBuffer(d.channels), m = d.log.match(/(\d+) bars, (\d+) notes, (\d+) rendered/), old = length, p = position(), more = /\d+ left/.test(d.log), wasComplete = complete && !restart
     bars = +m[1]; length = buffer.duration; complete = !more; ready = [bar, span]; last = { buffer, text, song }
+    if (region?.[1] > bars) setRegion(region[0] > bars ? null : [region[0], bars])
     if (quiet) rest = 0
     else if (first) { start(buffer, (playing ? old && !restart ? p : 0 : old ? from : 0) % length); heard = seconds() }
     else if (playing) carryOn(buffer)
@@ -181,7 +188,7 @@ async function play(from = 0, silent = false) {
     drawRecord()
     // `again` means that this was still the score before
     if (more && !again) { outcome = { done: `${count(bars, 'bar')} with ${count(+m[2], 'note')}. The first part is ready after ${seconds()}, and the rest is still rendering` }; soon ??= setTimeout(settle, 3000) }
-    if (waiting && isReady(position() + .25)) { waiting = false; ac.resume() }
+    if (waiting && isReady(placeAt(ac.currentTime + .25))) { waiting = false; ac.resume() }
     if (waiting) say('Still rendering this part. It plays as soon as it is ready')
     else if (more) say(before.length ? `This part was updated in ${heard}. Rendering the rest` : `Started playing after ${heard}. Rendering the rest`)
     else {
@@ -300,8 +307,13 @@ function drawSeek() {
   const p = x => `${(x / bars * 100).toFixed(2)}%`, a = wrap(ready[0], bars), z = a + ready[1], on = 'color-mix(in srgb, var(--ink) 75%, transparent)', off = 'var(--line)'
   $('seek').style.setProperty('--ready', !length ? off : complete ? on : z > bars ? `linear-gradient(90deg, ${on} ${p(z - bars)}, ${off} 0 ${p(a)}, ${on} 0)` : `linear-gradient(90deg, ${off} ${p(a)}, ${on} 0 ${p(z)}, ${off} 0)`); showPosition()
 }
-/** Plays from a second. If that part is not rendered yet, renders it first */
+function setRegion(r) { region = r; $('unloop').hidden = !r; if (r) $('unloop').textContent = `Stop looping ${r[0] === r[1] ? `bar ${r[0]}` : `bars ${r[0]} to ${r[1]}`}` }
+/** Loops some bars, or nothing with null. What plays goes on if it is in there */
+function loop(r) { setRegion(r); if (!playing) return; if (isIn(position(), edges()) && !waiting) carryOn(playing.buffer); else jump(edges()[0]) }
+$('unloop').onclick = () => loop(null)
+/** Plays from a second. If that part is not rendered yet, renders it first. Outside the bars that loop, it ends the loop */
 function jump(t) {
+  if (region && !isIn(t, edges())) setRegion(null)
   dragged = null; t = Math.min(Math.max(t, 0), length - .01); rest = t
   if (!playing && (!last || last.text !== editor.text)) return working ? showPosition() : play(t)
   start(playing?.buffer ?? last.buffer, t); showPosition(); if (!isReady(t + .25)) { jumped = true; if (!working) play() }
@@ -410,7 +422,7 @@ async function open() {
   if (saveTimer) keep()
   const picked = $('song').value, file = picked.replace('./', ''); loaded = null; remember('last', picked)
   const text = picked === file ? edits.get(file) : await fetch(picked, { cache: 'no-cache' }).then(r => r.text()); if ($('song').value !== picked) return
-  editor.score = text; loaded = file; opened++; roll.clear(); $('titled').hidden = !isOwn(file); showTitle(); notes = []; whole = null; clearTimeout(replayTimer)
+  editor.score = text; loaded = file; opened++; setRegion(null); roll.clear(); $('titled').hidden = !isOwn(file); showTitle(); notes = []; whole = null; clearTimeout(replayTimer)
   if (playing || working) play() // the song before goes on until this one can start
   else { complete = false; length = bars = rest = 0; last = null; $('now').value = '0:00'; drawRecord() }
   if (!fromElsewhere) prepare()
@@ -457,6 +469,14 @@ ai = connectAI({
   missing(text) { const [x] = editor.unknown(text); return x && `Line ${x[1]}: this page has no recording ${x[0]}. Keep the ones that get gave you` },
   selection: () => { const s = roll.describe(); return s && last?.text !== editor.text ? `${s}\n(The score was edited after that render)` : s }, changed: showPicked,
   render: () => new Promise(ok => { settled.push(ok); play() }),
+  /** Plays from a bar, or loops bars. Returns what is wrong, or nothing */
+  async go(first, last) {
+    if (!length || working && !playing) { const r = await this.render(); if (r.error) return r.error }
+    if (first > bars || last > bars) return `The song has ${count(bars, 'bar')}`
+    const t = (first - 1) / bars * length; if (last) setRegion([first, last]); else if (region && !isIn(t, edges())) setRegion(null)
+    if (playing) jump(t); else return (await new Promise(ok => { settled.push(ok); play(t) })).error
+  },
+  unloop: () => loop(null), songs: () => [...$('song').options].map(o => ({ name: o.text, id: o.value, open: o.selected })), open(id) { $('song').value = id; return open() },
   rendering: () => working ? 'The song is still rendering' : outcome.error ? `The last render stopped with an error. ${outcome.error}` : '',
-  where: () => !playing ? 'Nothing is playing' : isSilent() ? 'The page is ready to play, but the browser stays silent until someone clicks on it' : `Playing ${barBeat(position())} of ${count(bars, 'bar')}`,
+  where: () => !playing ? 'Nothing is playing' : isSilent() ? 'The page is ready to play, but the browser stays silent until someone clicks on it' : `Playing ${barBeat(position())} of ${count(bars, 'bar')}${region ? `, looping bars ${region[0]} to ${region[1]}` : ''}`,
 })

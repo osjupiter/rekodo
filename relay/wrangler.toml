@@ -28,7 +28,7 @@ tag = "v1"
 new_sqlite_classes = ["Room"]
 
 # For one address, per minute. Without these two the relay runs with no such limit and says nothing about it.
-# MESSAGES is well above the 10 a minute of one room, because people who use the same cloud AI can share an address
+# MESSAGES is well above the 30 a minute of one room, because people who use the same cloud AI can share an address
 [[ratelimits]]
 name = "NEW_ROOMS"
 namespace_id = "8701"
@@ -37,7 +37,7 @@ simple = { limit = 5, period = 60 }
 [[ratelimits]]
 name = "MESSAGES"
 namespace_id = "8702"
-simple = { limit = 60, period = 60 }
+simple = { limit = 120, period = 60 }
 
 # The addresses of rooms would be in the logs, so keep none
 [observability]

@@ -35,7 +35,7 @@
         <button id="ai-start">New room</button>
         <div id="ai-check" hidden></div>
         <div id="ai-ask" hidden>
-          <p>An AI wants to connect. It can read, change and play the score, and have this page load sounds from the web.</p>
+          <p>An AI wants to connect. It can see, change and play all the songs in this page, and have it load sounds from the web.</p>
           <button id="ai-yes">Connect</button> <button id="ai-no">Refuse</button>
         </div>
         <div id="ai-link" hidden>
@@ -75,6 +75,7 @@
   </div>
   <div id="busy" role="progressbar" aria-label="Rendering" aria-valuemin="0" aria-valuemax="100"></div>
   <div id="where"><output id="now">0:00</output><div><input id="seek" type="range" min="0" max="1" step="any" value="0" disabled aria-label="Position"></div><span id="end">0:00</span></div>
+  <button id="unloop" hidden></button>
   <div id="tip" hidden></div>
   <ul id="names" aria-label="Sounds"></ul>
   <p id="source"><a href="https://github.com/osjupiter/rekodo">Source code</a> (AGPL-3.0-or-later)</p>
