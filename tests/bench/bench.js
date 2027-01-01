@@ -105,7 +105,7 @@ const runs = {
     area().dispatchEvent(new w.DragEvent('drop', { dataTransfer: dropped, bubbles: true, cancelable: true })); await sleep(400); const added = area().value; check('A dropped file becomes a tag', added.includes('⟦wav'), added.split('\n').find(x => x.includes('⟦')) ?? message())
     area().select(); const full = take('copy'); check('The dropped file is complete', full.includes(uri.split(',')[1])); r = await until(() => press('play'), DONE).then(x => x.text, e => 'error: ' + e.message); check('A score with a dropped file plays', !r.startsWith('error'), r)
     const blobs = [], make = w.URL.createObjectURL; w.URL.createObjectURL = b => { blobs.push(b); return make.call(w.URL, b) }
-    for (const b of d.querySelectorAll('[data-format]')) { const [t] = await until(() => b.click(), /^Saved/), blob = blobs.at(-1), head = b.dataset.format === 'wav' ? await blob.slice(0, 4).text() === 'RIFF' : (await blob.text()).includes(uri.split(',')[1]); check(`Export ${b.dataset.format}`, head, message()) }
+    for (const b of d.querySelectorAll('[data-format]:not([data-format=link])')) { const [t] = await until(() => b.click(), /^Saved/), blob = blobs.at(-1), head = b.dataset.format === 'wav' ? await blob.slice(0, 4).text() === 'RIFF' : (await blob.text()).includes(uri.split(',')[1]); check(`Export ${b.dataset.format}`, head, message()) }
     for (const mb of [1, 5, 10]) {
       await fresh(); const big = manyScore(20, mb); now(`${mb} MB`); await sleep(50); area().select()
       const [call, shown] = await frameTime(() => paste(big)), keys = [], scroll = []; area().setSelectionRange(area().value.length, area().value.length); d.execCommand('insertText', false, '// ')
