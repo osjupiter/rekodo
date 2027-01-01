@@ -11,7 +11,7 @@
 :focus-visible { outline: 3px solid var(--ink); outline-offset: 2px }
 body { margin: 0; min-height: 100dvh; display: grid; grid-template: auto minmax(0, 1fr) / clamp(360px, var(--split, 50%), 100% - 320px) minmax(0, 1fr); background: var(--ground); color: var(--ink); font: 500 16px/1.55 'Zen Kaku Gothic New', system-ui, sans-serif; overflow-x: clip }
 header { display: contents }
-.songs, .tools { display: flex; gap: 8px; align-items: center; min-height: 72px; padding: 14px 20px } .songs { grid-area: 1 / 1; container-type: inline-size; background: var(--top) } .tools { grid-area: 1 / 2 } .score { grid-area: 2 / 1 } .player { grid-area: 2 / 2 }
+.songs, .tools { display: flex; gap: 8px; align-items: center; min-height: 72px; padding: 14px 20px } .songs { grid-area: 1 / 1; container-type: inline-size; background: var(--top) } .tools { grid-area: 1 / 2; position: relative; z-index: 3; container-type: inline-size } .score { grid-area: 2 / 1 } .player { grid-area: 2 / 2 }
 h1 { flex: none; margin: 0 8px 0 0; line-height: 0 } h1 img { height: 40px; width: auto }
 /* Only Play has a colour of its own. The other buttons are words, with a tint under the pointer */
 button, select, #github { font: inherit; font-weight: 700; min-height: 44px; padding: 0 12px; border: 0; border-radius: 6px; background: none; color: inherit; cursor: pointer }
@@ -43,10 +43,12 @@ pre b { color: var(--ink); background: var(--line); border-radius: 4px }
 input[type=range] { -webkit-appearance: none; appearance: none; width: 100%; height: 32px; margin: 0; background: none; cursor: grab } input[type=range]:active { cursor: grabbing }
 #controls input::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(90deg, var(--knob) calc(7px + (100% - 14px) * var(--at)), var(--line) 0) } #controls input::-moz-range-track { height: 4px; border-radius: 2px; background: linear-gradient(90deg, var(--knob) calc(7px + (100% - 14px) * var(--at)), var(--line) 0) }
 #controls input::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; margin-top: -5px; border: 0; border-radius: 50%; background: var(--knob) } #controls input::-moz-range-thumb { width: 14px; height: 14px; border: 0; border-radius: 50%; background: var(--knob) }
-.foot { position: relative; display: flex; gap: 20px; align-items: center; padding: 12px 20px; border-top: 1px solid var(--line) } #message { flex: 1; margin: 0; overflow-wrap: anywhere } #message.error { color: var(--red); font-weight: 700 }
-/* The panel opens upwards, over the score, and is never wider than it */
-#ai { flex: none } #ai-button.on, #ai-yes, #ai-copy { background: var(--red); color: var(--on-red) } :is(#ai-button.on, #ai-yes, #ai-copy):hover { background: color-mix(in srgb, var(--red), #000 16%) }
-#ai-panel { position: absolute; z-index: 3; right: 20px; bottom: calc(100% + 6px); width: min(420px, 100% - 40px); padding: 14px 16px; border-radius: 6px; background: var(--paper); box-shadow: 0 0 0 1px var(--line), 0 8px 24px #0005; font-size: 15px } #ai-panel p { margin: 0 0 10px; overflow-wrap: anywhere }
+.foot { display: flex; gap: 20px; align-items: baseline; padding: 12px 20px; border-top: 1px solid var(--line) } #message { flex: 1; margin: 0; overflow-wrap: anywhere } #message.error { color: var(--red); font-weight: 700 }
+/* Connect AI. The ring is filled while an AI is connected. Red is for Play, and for an AI that waits for an answer */
+#ai { flex: none; position: relative } #ai-button, #export { white-space: nowrap } #ai-button { background: var(--tint) } #ai-button:hover { background: color-mix(in srgb, currentColor 20%, transparent) }
+#ai-button::before { content: ''; display: inline-block; width: 12px; height: 12px; margin-right: 8px; vertical-align: -1px; border: 2.5px solid; border-radius: 50% } #ai-button.on::before, #ai-button.asks::before { background: currentColor }
+#ai-button.asks, #ai-yes, #ai-copy { background: var(--red); color: var(--on-red) } :is(#ai-button.asks, #ai-yes, #ai-copy):hover { background: color-mix(in srgb, var(--red), #000 16%) }
+#ai-panel { position: absolute; right: 0; top: calc(100% + 6px); width: min(420px, 100vw - 40px); padding: 14px 16px; border-radius: 6px; background: var(--paper); color: var(--ink); box-shadow: 0 0 0 1px var(--line), 0 8px 24px #0005; font-size: 15px } #ai-panel p { margin: 0 0 10px; overflow-wrap: anywhere }
 #ai-kinds { margin: 0 0 6px -14px } #ai-panel a { color: inherit; text-underline-offset: 3px }
 #ai-text { display: block; width: 100%; height: 130px; margin: 0 0 10px; padding: 8px; border: 1px solid var(--line); border-radius: 4px; background: none; color: var(--ink); font: 400 13px/1.5 var(--code); resize: vertical } #ai-check iframe { display: block; width: 100%; height: 72px; border: 0 }
 
@@ -65,6 +67,8 @@ canvas { width: var(--wide); aspect-ratio: 1; border-radius: 50%; touch-action: 
 #names { display: flex; flex-wrap: wrap; gap: 4px 14px; justify-content: center; align-content: flex-start; width: min(100%, max(var(--wide), 530px)); min-height: 72px; margin: 8px 0 0; padding: 0; list-style: none; font-size: 13.5px } #names i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; box-shadow: 0 0 0 1.5px #17120a }
 #source { margin: auto 0 0; font-size: 13px; color: var(--soft) } #source a { color: inherit; text-underline-offset: 3px }
 @container (max-width: 480px) { h1 { margin-right: 0 } h1 img { height: 32px } }
+/* When the bar gets short: the source is linked at the bottom too, and the ring says enough */
+@container (max-width: 450px) { #github { display: none } } @container (max-width: 390px) { #ai-button span { display: none } }
 /* The lines between the areas can be dragged. The larger part of each lies where no scroll bar is */
 .handle { position: relative; z-index: 1; touch-action: none; user-select: none; -webkit-user-select: none; outline: none }
 .handle::before, .handle::after { content: ''; position: absolute; background: var(--ink); transition: opacity .15s } .handle::before { opacity: 0 } .handle::after { opacity: .3; border-radius: 2px }
@@ -74,6 +78,7 @@ canvas { width: var(--wide); aspect-ratio: 1; border-radius: 50%; touch-action: 
 @media (max-width: 760px) {
   body { grid-template: auto auto auto / minmax(0, 1fr) } .player { grid-area: 2 / 1 } .score { grid-area: 3 / 1 } .handle { display: none } #controls { max-height: 36vh } .editor { min-height: 60dvh } .player { --wide: min(100%, max(280px, 52dvh)) }
   header { display: grid; grid-template-columns: auto auto minmax(64px, 1fr) auto; gap: 4px 0; align-items: center; padding: 14px 20px 8px } .songs, .tools { display: contents }
-  h1 { grid-area: 1 / 1 / 2 / 3; margin: 0 } h1 img { height: 32px } .menu { grid-area: 1 / 3; justify-self: end } #github { grid-area: 1 / 4 } .pick { grid-area: 2 / 1; margin-left: -12px } #new { grid-area: 2 / 2 } #play { grid-area: 2 / 3 / 3 / 5; justify-self: end; margin: 0 }
+  h1 { grid-area: 1 / 1 / 2 / 3; margin: 0 } h1 img { height: 32px } header { position: relative; z-index: 3 } #ai { position: static; grid-area: 1 / 3; justify-self: end } #ai-panel { right: 20px; top: 100% } .menu { grid-area: 1 / 4 } #github { display: none } .pick { grid-area: 2 / 1; margin-left: -12px } #new { grid-area: 2 / 2 } #play { grid-area: 2 / 3 / 3 / 5; justify-self: end; margin: 0 }
 }
+@media (max-width: 460px) { #ai-button span { display: none } }
 @media (prefers-reduced-motion: reduce) { #busy { transition: none } }
