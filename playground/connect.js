@@ -1,0 +1,172 @@
+// Connect AI: an AI that has only sh, curl and openssl reads the score in this page, sends a changed one, and gets the result back.
+// A relay (relay/worker.js) passes the messages on. They are encrypted with a key that is made here, and only the pasted text carries it
+// Only these two pages may use it, so a copy of the playground somewhere else has no button
+const RELAY = ['localhost', '127.0.0.1'].includes(location.hostname) ? `http://${location.hostname}:8787` : location.origin === 'https://osjupiter.github.io' ? 'https://rekodo-relay.osjupiter.workers.dev' : ''
+const $ = id => document.getElementById(id), KEPT = 'connect-ai', PATIENCE = 75e3 // answer before the relay gives up at 90 s
+
+// ----- Encryption -----
+// Everything here has to be possible with the openssl command as well, from LibreSSL on a Mac to the one in Git for Windows. It has no AES-GCM,
+// so messages are AES-256-CBC with an authentication code over the result. The code is built like HMAC: hash(out + hash(in + message)), where `in` and `out` are
+// independent keys that fill one 64-byte block of SHA-256 each. `openssl dgst -hmac` would show the key to every process on the machine
+const utf8 = s => new TextEncoder().encode(s), hex = b => Array.from(new Uint8Array(b), x => x.toString(16).padStart(2, '0')).join(''), random = n => hex(crypto.getRandomValues(new Uint8Array(n)))
+const join = (...parts) => { const l = parts.map(x => typeof x === 'string' ? utf8(x) : new Uint8Array(x)), o = new Uint8Array(l.reduce((a, x) => a + x.length, 0)); let at = 0; for (const x of l) { o.set(x, at); at += x.length } return o }
+const hash = b => crypto.subtle.digest('SHA-256', b), MARK = 64, SALTED = 'Salted__'
+async function cipher(key) {
+  const part = async name => hex(await hash(utf8(key + name))), [within, out, password] = await Promise.all(['in', 'out', 'enc'].map(part)), base = await crypto.subtle.importKey('raw', utf8(password), 'PBKDF2', false, ['deriveBits'])
+  // The same as openssl enc -aes-256-cbc -md sha256 -pbkdf2 -iter 10000
+  const aes = async (salt, use) => { const b = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: 10000 }, base, 384); return [{ name: 'AES-CBC', iv: b.slice(32) }, await crypto.subtle.importKey('raw', b.slice(0, 32), 'AES-CBC', false, [use])] }
+  // `about` says which way a message goes, in which room and to which question, so one cannot be passed off as another
+  const mark = async (about, box) => hex(await hash(join(out, await hash(join(within, about, box)))))
+  return {
+    async lock(about, text) { const salt = crypto.getRandomValues(new Uint8Array(8)), box = join(SALTED, salt, await crypto.subtle.encrypt(...await aes(salt, 'encrypt'), utf8(text))); return join(await mark(about, box), box) },
+    /** Returns [text, mark], or null if this was not made with the key */
+    async unlock(about, message) {
+      const given = new TextDecoder().decode(message.subarray(0, MARK)), box = message.subarray(MARK); if (await mark(about, box) !== given) return null
+      return [new TextDecoder().decode(await crypto.subtle.decrypt(...await aes(box.slice(8, 16), 'decrypt'), box.slice(16))), given]
+    },
+  }
+}
+
+// ----- The text to paste -----
+const script = ({ relay, room, key }) => `#!/bin/sh
+# Talks to an open rekodo page. The relay in between only sees encrypted data. This file holds the key
+ROOM=${room}
+KEY=${key}
+RELAY=${relay}
+set -u; umask 077; LC_ALL=C; export LC_ALL
+case "\${1-} $#" in 'get 2'|'full 2'|'put 2'|'new 2'|'where 1') ;; *) echo 'Usage: sh rekodo.sh get|full|put|new song.js, or: sh rekodo.sh where'; exit 2;; esac
+here=$(cd "$(dirname "$0")" && pwd) && t=$(mktemp -d) || exit 1; trap 'rm -rf "$t"' EXIT
+part() { printf %s "$KEY$1" | openssl dgst -sha256 -r | cut -c1-64; }
+IN=$(part in); OUT=$(part out); ENC=$(part enc); export ENC
+mark() { { printf %s "$IN$1"; cat "$2"; } | openssl dgst -sha256 -binary | { printf %s "$OUT"; cat; } | openssl dgst -sha256 -r | cut -c1-64; }
+aes() { openssl enc -aes-256-cbc -md sha256 -pbkdf2 -iter 10000 -pass env:ENC "$@"; }
+case $1 in put|new) { echo "$1 $(cat "$here/version" 2>/dev/null)"; cat "$2"; } > "$t/ask" || exit 1;; *) echo "$1" > "$t/ask";; esac
+aes -in "$t/ask" -out "$t/box" || exit 1; m=$(mark "ask$ROOM" "$t/box")
+code=$({ printf %s "$m"; cat "$t/box"; } | curl -sS -m 100 -o "$t/back" -w '%{http_code}' -H 'Content-Type: application/octet-stream' --data-binary @- "$RELAY/r/$ROOM") || { echo "Could not reach the relay. In a sandbox, network access to $RELAY has to be allowed"; exit 1; }
+[ "$code" = 200 ] || { echo "The relay answered $code: $(head -c 300 "$t/back")"; exit 1; }
+tail -c +65 "$t/back" > "$t/box"; [ "$(head -c 64 "$t/back")" = "$(mark "say$ROOM$m" "$t/box")" ] || { echo 'The page could not read this, or the answer is not from the page. This script may belong to an older room'; exit 1; }
+aes -d -in "$t/box" -out "$t/say" || exit 1
+sed '/^$/q' "$t/say" > "$t/head"; sed -n 's/^version //p' "$t/head" > "$here/version"; sed '/^version /d; /^$/d' "$t/head"
+grep -q '^ok' "$t/head" || exit 1
+case $1 in get|full) sed '1,/^$/d' "$t/say" > "$2" && echo "Wrote $2";; esac
+`
+const pasteText = link => `You can read and change the Strudel score that is open in my rekodo page, and I hear it right away.
+
+1. Save the script at the end as rekodo.sh in a new folder outside any repository. It holds the key to my page, so don't commit it or send it anywhere.
+2. sh rekodo.sh get song.js
+   Writes the current score to song.js and tells you what is playing.
+3. Change song.js, then: sh rekodo.sh put song.js
+   The page plays it. You get "ok", or "error" with the line number. Fix errors and put again.
+4. sh rekodo.sh where
+   Tells you what is playing and which notes I have selected, with their bars, sounds and pitches. Run it when I say something like "here" or "these notes". get says it too.
+5. sh rekodo.sh new song.js
+   Adds song.js as a new song and plays it, instead of changing the open one. A line like // @title My song names it.
+
+- The first time, I have to press Connect on the page. Your command waits for that.
+- Something like ⟦mp3 11 KB #3⟧ in the score is a recording that stays in the page. Keep it as it is. "full" instead of "get" writes the recordings out as text, which can be very long.
+- If put says that the score has changed, I edited it. Get it again under another name and make your change in that one.
+- It needs sh, curl and openssl. On Windows, run it with Git Bash, which has all three.
+- It works while my page is open, until ${new Date(link.end).toLocaleTimeString('en', { hour: '2-digit', minute: '2-digit', timeZoneName: 'short' })} at the latest. At most ${link.perMinute} messages a minute, and ${link.messageMB} MB each.
+
+\`\`\`sh
+${script(link)}\`\`\`
+`
+
+/** page: { title, text, score, put(text), add(text), missing(text), render(), where(), selection(), changed() }. render() waits for the whole song and returns { error } or { done } */
+export function connectAI(page) {
+  if (!RELAY) return
+  let link = null, code, socket = null, alive = 0, tries = 0, retry, known = null, permission = null, note = '', checking = null
+  $('ai').hidden = false
+  const keep = () => { try { link ? sessionStorage.setItem(KEPT, JSON.stringify(link)) : sessionStorage.removeItem(KEPT) } catch {} }
+
+  // ----- The panel -----
+  const show = open => { $('ai-panel').hidden = !open; $('ai-button').setAttribute('aria-expanded', open) }
+  function draw() {
+    const asking = !!permission, on = socket?.readyState === 1
+    $('ai-check').hidden = !checking; $('ai-ask').hidden = !asking; $('ai-note').hidden = asking; $('ai-link').hidden = !link || asking; $('ai-start').hidden = !!link || !!checking
+    $('ai-button').textContent = asking ? 'AI wants to connect' : link?.allowed && on ? 'AI connected' : 'Connect AI'; $('ai-button').classList.toggle('on', asking || !!link?.allowed && on)
+    $('ai-note').textContent = link && !on ? 'Connecting to the relay' : note || (checking ? 'Checking that you are a person' : !link ? 'Your AI can read and change the score in this page. It only needs curl and openssl, no account.' : link.allowed ? 'Connected. Waiting for the AI' : 'Copy this text and paste it to your AI. Whoever has it can use this page until you disconnect.'); page.changed()
+  }
+  const tell = text => { note = text; draw() }
+  $('ai-button').onclick = () => { show($('ai-panel').hidden); if (!$('ai-panel').hidden && !link && !checking && !note) begin(); else draw() }
+  $('ai-start').onclick = begin
+  $('ai-copy').onclick = async () => { const text = pasteText(link); try { await navigator.clipboard.writeText(text); $('ai-copy').textContent = 'Copied' } catch { $('ai-text').focus(); $('ai-text').select(); $('ai-copy').textContent = 'Press Ctrl + C' } setTimeout(() => { $('ai-copy').textContent = 'Copy' }, 2000) }
+  $('ai-cut').onclick = () => { socket?.close(4000); end('Disconnected. The text you pasted no longer works.') }
+  $('ai-yes').onclick = () => { link.allowed = true; keep(); permission?.ok(true); permission = null; tell('') }
+  $('ai-no').onclick = () => { permission?.ok(false); permission = null; tell('Refused'); setTimeout(() => { socket?.close(4000); end('Refused. The text you pasted no longer works.') }, 300) } // let the answer out first
+
+  // ----- A new room -----
+  function begin() {
+    note = ''; const frame = checking = document.createElement('iframe'); frame.title = 'Check that you are a person'; frame.src = `${RELAY}/new?for=${encodeURIComponent(location.origin)}`; $('ai-check').replaceChildren(frame); draw()
+    const stop = text => { removeEventListener('message', hear); $('ai-check').replaceChildren(); checking = null; tell(text) }
+    const hear = ({ source, origin, data }) => {
+      if (source !== frame.contentWindow || origin !== RELAY) return
+      if (data.here) { frame.here = true; return }
+      if (!data.made) return stop(data.error)
+      link = { ...data.made, relay: RELAY, key: random(32), allowed: false }; stop(''); start()
+    }
+    addEventListener('message', hear) // a frame that could not be loaded says nothing
+    setTimeout(() => { if (checking === frame && !frame.here) stop('Could not reach the relay') }, 15e3)
+  }
+  async function start() { keep(); code = await cipher(link.key); $('ai-text').value = pasteText(link); draw(); open() }
+  /** Forgets the key, so that nothing sent to this room can be read any more */
+  function end(why) { clearTimeout(retry); link = code = known = null; socket = null; permission?.ok(false); permission = null; keep(); $('ai-text').value = ''; tell(why) }
+
+  // ----- The connection -----
+  function open() {
+    clearTimeout(retry); if (!link) return
+    const s = socket = new WebSocket(`${RELAY.replace(/^http/, 'ws')}/r/${link.room}/page`, ['rekodo', link.ticket]); s.binaryType = 'arraybuffer'
+    s.onopen = () => { alive = Date.now(); tries = 0; draw() }
+    s.onmessage = ({ data }) => { alive = Date.now(); if (typeof data !== 'string') answer(s, new Uint8Array(data)) }
+    s.onclose = e => {
+      if (socket !== s) return
+      // The relay says why it closed the room for good. Anything else is a lost connection
+      if (e.code >= 4000) return end(`${e.reason || 'The connection was closed'}. Press the button for a new room.`)
+      draw(); retry = setTimeout(open, Math.min(30e3, 1000 * 2 ** tries++))
+    }
+  }
+  // A dead connection can look open for minutes, so ask now and then. This also keeps routers from dropping it
+  setInterval(() => { if (socket?.readyState !== 1) return; if (Date.now() - alive > 150e3) { const s = socket; socket = null; s.close(); return open() } socket.send('ping') }, 30e3)
+  addEventListener('online', () => { if (link && socket?.readyState !== 1) open() })
+
+  // ----- Messages from the AI -----
+  // A version stands for the score as the AI last saw it. A put needs the newest one, so it cannot write over an edit made here, and a recorded put cannot be played back
+  const version = () => { known = { version: random(8), text: page.text }; return `version ${known.version}` }
+  const now = () => [`Song: ${page.title}`, page.where(), page.selection() || 'No notes are selected']
+  const late = (promise, value) => new Promise(ok => { const t = setTimeout(ok, PATIENCE, value); promise.then(x => { clearTimeout(t); ok(x) }) })
+  const allowed = () => { if (link.allowed) return true; if (!permission) { permission = {}; permission.answer = new Promise(ok => { permission.ok = ok }); show(true); tell('') } return permission.answer }
+  async function answer(s, data) {
+    const { room, messageMB } = link, { lock, unlock } = code, opened = await unlock(`ask${room}`, data.subarray(8)).catch(() => null)
+    const reply = async (mark, lines, score) => { const text = [...lines, '', score ?? ''].join('\n'), box = await lock(`say${room}${mark}`, text); if (s.readyState === 1) s.send(join(data.subarray(0, 8), box)) }
+    // Without the key there is nothing to say, not even that it was wrong. The script notices that the mark does not fit
+    if (!link) return
+    if (!opened) { if (s.readyState === 1) s.send(data.slice(0, 8)); return }
+    const [message, mark] = opened, at = message.indexOf('\n'), [command, given] = message.slice(0, at).split(' '), score = message.slice(at + 1).replace(/\r\n?/g, '\n')
+    const yes = await late(Promise.resolve(allowed()), null)
+    if (yes === null) return reply(mark, ['error', 'Nobody has pressed Connect on the page yet. Ask for it, then run this again'])
+    if (!yes) return reply(mark, ['error', 'The person at the page refused the connection'])
+    const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    if (command === 'get' || command === 'full') {
+      const text = command === 'full' ? page.score : page.text, size = utf8(text).length; if (size > messageMB * 1e6 - 1000) return reply(mark, ['error', `The score is ${(size / 1e6).toFixed(1)} MB, over the limit of ${messageMB} MB. ${command === 'full' ? 'Use get, which leaves the recordings out' : ''}`])
+      tell(`Connected. The AI read the score at ${time}`); return reply(mark, ['ok', version(), ...now()], text)
+    }
+    // No new version here: the AI has not seen the score again, so an edit made since must still stop its next put
+    if (command === 'where') return reply(mark, ['ok', known?.text === page.text ? `version ${known.version}` : 'The score has changed since you last read it', ...now()])
+    if (command !== 'put' && command !== 'new') return reply(mark, ['error', `There is no command ${command}`])
+    if (!score.trim()) return reply(mark, ['error', 'The score is empty'])
+    if (command === 'new' && given !== known?.version) return reply(mark, ['error', 'Run get once more first, then new'])
+    if (command === 'put' && (!known || given !== known.version || page.text !== known.text)) return reply(mark, ['error', 'The score in the page has changed since you last read it, or you have not read it yet. Get it again and make your change in that one'])
+    const gone = page.missing(score); if (gone) return reply(mark, ['error', version(), gone])
+    known = null; if (command === 'new') await page.add(score); else page.put(score); const sent = page.text
+    tell(command === 'new' ? `Connected. The AI added “${page.title}” at ${time}` : `Connected. The AI changed the score at ${time}. Ctrl + Z in the score takes it back`)
+    const r = await late(page.render(), { done: 'It is still rendering. No errors so far' })
+    if (page.text !== sent) return reply(mark, ['ok', 'The person changed the score again before this was done, so get it again'])
+    return reply(mark, [r.error ? 'error' : 'ok', version(), r.error ?? r.done, `${r.error ? 'What the page had before goes on. ' : ''}${page.where()}`])
+  }
+
+  // Back after a reload
+  try { link = JSON.parse(sessionStorage.getItem(KEPT)) } catch {}
+  if (link?.relay === RELAY && link.end > Date.now()) start(); else { link = null; keep(); draw() }
+  return { get connected() { return !!link?.allowed && socket?.readyState === 1 } }
+}
+editor.js

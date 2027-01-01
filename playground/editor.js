@@ -91,7 +91,17 @@ export function createEditor(area, layer, onChange) {
     /** The complete score, with every byte */
     get score() { return expand(area.value) },
     set score(text) { bytes.clear(); ids.clear(); area.value = collapse(text); area.setSelectionRange(0, 0); past = []; future = []; last = [0, 0]; current = { text: area.value, at: last }; area.scrollTop = area.scrollLeft = 0; draw(); onChange() },
-    insert,
+    insert, expand,
+    /** Puts another version of this score in its place. Unlike setting `score`, it can be undone */
+    update(text) { const top = area.scrollTop; area.setRangeText(collapse(text), 0, area.value.length, 'preserve'); area.scrollTop = top; record('update'); changed() },
+    /** The line on screen for a line of the complete score. A recording can take up many lines there, and is one tag here */
+    lineOf(line) {
+      let hidden = 0
+      for (const m of area.value.matchAll(TAG)) { const tag = area.value.slice(0, m.index).split('\n').length + hidden; if (tag >= line) break; hidden += Math.min(line - tag, (bytes.get(+m[1]) ?? '').split('\n').length - 1) }
+      return line - hidden
+    },
+    /** Tags in this text that stand for no recording, as [tag, line] */
+    unknown: text => [...text.matchAll(TAG)].filter(m => !bytes.has(+m[1])).map(m => [m[0], text.slice(0, m.index).split('\n').length]),
     replace(a, z, text) { const top = area.scrollTop; area.setRangeText(text, a, z, 'preserve'); area.scrollTop = top; record('slider'); changed() },
     /** Adds an audio file. If the score already mentions it by name, the bytes go there */
     addAudio(fileName, uri) {

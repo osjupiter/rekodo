@@ -1,8 +1,10 @@
-// The note view: the grooves of the record laid out side by side, to pick notes in.
+// The note view: the grooves of the record laid out side by side, to pick notes in. What is picked is told to the AI, so that "make this lower" means something.
 // Every sound has a lane, in the order and colours of the record. Higher notes are higher in their lane
+const NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'], pitchName = p => NAMES[(Math.round(p) % 12 + 12) % 12] + (Math.floor(Math.round(p) / 12) - 1)
 const RULER = 22, LABELS = 92, BEATS = 4, NEAR = 5, SHORTEST = 2 // pixels a note is wide at least
 const clamp = (x, low, high) => Math.min(Math.max(x, low), Math.max(low, high)), key = x => `${x.t.toFixed(6)} ${x.sound} ${x.pitch}`
 const many = (n, word) => `${n.toLocaleString('en')} ${word}${n === 1 ? '' : 's'}`, hasPitch = x => Number.isFinite(x.pitch)
+const beat = t => { const b = t * BEATS + 1e-6, n = Math.floor(b / BEATS); return `bar ${n + 1}, beat ${+(b - n * BEATS + 1).toFixed(2)}` }
 
 /** song: { position() in bars or null, jump(bar), picked() } */
 export function createRoll(canvas, song) {
@@ -103,5 +105,13 @@ export function createRoll(canvas, song) {
     },
     /** One line for the page, or '' */
     get summary() { return chosen.size ? `${many(chosen.size, 'note')} in ${inBars()}` : box ? `An empty place in ${inBars()}` : '' },
+    /** All of it for the AI, or '' */
+    describe(most = 60) {
+      if (!chosen.size && !box) return ''
+      if (!chosen.size) return `Selected in the page: an empty place from ${beat(box.a)} to the end of ${beat(box.z - 1 / BEATS)}, on ${lanes.slice(box.top, box.bottom + 1).join(' and ')}`
+      const l = [...chosen].sort((p, q) => p.t - q.t), length = n => +(n.n * BEATS).toFixed(3)
+      return [`Selected in the page: ${many(l.length, 'note')} in ${inBars()}`,
+        ...l.slice(0, most).map(n => `  ${beat(n.t)}: ${n.sound}${hasPitch(n) ? ` ${pitchName(n.pitch)}` : ''}, ${length(n)} ${length(n) === 1 ? 'beat' : 'beats'} long`), ...l.length > most ? [`  and ${l.length - most} more`] : []].join('\n')
+    },
   }
 }

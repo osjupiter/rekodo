@@ -44,7 +44,22 @@
   <div class="editor" id="editor"><pre aria-hidden="true"><code id="paint"></code></pre><textarea id="score" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" aria-label="Score"></textarea><button id="update" title="Ctrl + Enter" hidden>Update</button></div>
   <div id="rows" class="handle" role="separator" aria-orientation="horizontal" aria-label="Height of the sliders" tabindex="0" title="Drag to resize, double-click to reset"></div>
   <div id="controls"></div>
-  <div class="foot"><p id="message" role="status">Press Play or Ctrl + Enter to hear the score</p><span id="connect">Connect AI: coming soon</span></div>
+  <div class="foot"><p id="message" role="status">Press Play or Ctrl + Enter to hear the score</p><div id="ai" hidden>
+    <button id="ai-button" aria-haspopup="dialog" aria-expanded="false">Connect AI</button>
+    <div id="ai-panel" role="dialog" aria-label="Connect AI" hidden>
+      <p id="ai-note" role="status"></p>
+      <button id="ai-start">New room</button>
+      <div id="ai-check" hidden></div>
+      <div id="ai-ask" hidden>
+        <p>An AI wants to connect. It can read, change and play the score, and have this page load sounds from the web.</p>
+        <button id="ai-yes">Connect</button> <button id="ai-no">Refuse</button>
+      </div>
+      <div id="ai-link" hidden>
+        <textarea id="ai-text" readonly spellcheck="false" aria-label="Text for the AI"></textarea>
+        <button id="ai-copy">Copy</button> <button id="ai-cut">Disconnect</button>
+      </div>
+    </div>
+  </div></div>
 </section>
 <section class="player">
   <div id="views" role="group" aria-label="View"><button data-view="record" aria-pressed="true">Record</button><button data-view="notes" aria-pressed="false">Notes</button></div>
