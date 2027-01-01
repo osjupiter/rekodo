@@ -39,9 +39,9 @@
           <button id="ai-yes">Connect</button> <button id="ai-no">Refuse</button>
         </div>
         <div id="ai-link" hidden>
-          <div id="ai-kinds" class="tabs" role="group" aria-label="What your AI uses"><button data-kind="agent" aria-pressed="true">For agents</button><button data-kind="mcp" aria-pressed="false">For MCP</button></div>
-          <p id="ai-agent">For an AI that can run commands. It needs only curl and openssl.</p>
-          <p id="ai-mcp" hidden>For an AI with the rekodo MCP server. <a href="https://github.com/osjupiter/rekodo/blob/main/mcp/README.md" target="_blank" rel="noopener">Set it up once</a></p>
+          <div id="ai-kinds" class="tabs" role="group" aria-label="What your AI uses"><button data-kind="agent" aria-pressed="true">For agents</button><button data-kind="mcp" aria-pressed="false">For Claude Code / Codex</button></div>
+          <p id="ai-agent">For any AI that can run commands. There is nothing to install.</p>
+          <p id="ai-mcp" hidden>Your AI adds the rekodo tools once. Also for <a href="https://github.com/osjupiter/rekodo/blob/main/mcp/README.md" target="_blank" rel="noopener">other apps with MCP servers</a>.</p>
           <textarea id="ai-text" readonly spellcheck="false" aria-label="Text for the AI"></textarea>
           <button id="ai-copy">Copy</button> <button id="ai-cut">Disconnect</button>
         </div>

@@ -73,10 +73,9 @@ const pasteText = link => `You can read and change the Strudel score that is ope
 ${script(link)}\`\`\`
 `
 
-// For an AI that has the MCP server in mcp/, which does what the script does
-const codeText = ({ room, key }) => `Connect to my rekodo page with the rekodo MCP server. The code is rekodo:${room}:${key}
-
-The page will ask me whether you may connect. Before you call connect, tell me to press Connect there.`
+// For the MCP server in mcp/, which does what the script does. An AI that does not have it yet can add it with this text
+const codeText = ({ room, key }) => `Connect to my rekodo page with the code rekodo:${room}:${key}
+If you have no rekodo tools yet, run \`npx -y github:osjupiter/rekodo setup\` and follow what it prints.`
 
 /** page: { title, text, score, put(text), add(text), missing(text), render(), rendering(), where(), selection(), changed() }. render() waits until the song is done, or plays and takes longer, and returns { error } or { done } */
 export function connectAI(page) {

@@ -30,7 +30,7 @@ const forget = () => { version = ''; text = null }
 
 /** Sends a command. Returns { ok, lines, score } */
 async function ask(command, score = '') {
-  if (!link) throw new Problem('Not connected to a page. Call connect with the code from the page. The person gets it with Connect AI, For MCP')
+  if (!link) throw new Problem('Not connected to a page. Call connect with the code from the page. The person gets it with Connect AI, For Claude Code / Codex')
   const { room, code } = link, [body, m] = code.lock(`ask${room}`, `${command}\n${score}`); let r, back
   try { r = await fetch(`${RELAY}/r/${room}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body, signal: AbortSignal.timeout(PATIENCE) }); back = Buffer.from(await r.arrayBuffer()) } catch (e) {
     forget(); if (e.name !== 'TimeoutError') throw new Problem(`Could not reach the relay at ${RELAY}`)
@@ -66,7 +66,7 @@ function applied(edits) {
 }
 const string = description => ({ type: 'string', description }), object = (properties, required = Object.keys(properties)) => ({ type: 'object', properties, required, additionalProperties: false })
 const TOOLS = [
-  { name: 'connect', title: 'Connect to a rekodo page', description: 'Connects to the rekodo page the person has open. They get the code there with Connect AI, For MCP. The first time, the page asks them whether you may connect. Tell them to press Connect there before you call this, because it waits for that.',
+  { name: 'connect', title: 'Connect to a rekodo page', description: 'Connects to the rekodo page the person has open. They get the code there with Connect AI, For Claude Code / Codex. The first time, the page asks them whether you may connect. Tell them to press Connect there before you call this, because it waits for that.',
     inputSchema: object({ code: string('The code, which looks like rekodo:…:…') }), annotations: { readOnlyHint: true, openWorldHint: true },
     async run({ code }) {
       const m = code.match(/rekodo:([0-9a-f]{48}):([0-9a-f]{64})(?![0-9a-f])/); if (!m) throw new Problem('This is not a whole code. It looks like rekodo:, 48 letters and digits, a colon, and 64 more')
@@ -106,6 +106,23 @@ function wrong(schema, x, at = 'arguments') {
   if (schema.type === 'array') return x.length < schema.minItems ? `${at} is empty` : x.map((v, i) => wrong(schema.items, v, `${at}[${i}]`)).find(Boolean)
   if (schema.type === 'object') { const extra = Object.keys(x).find(k => !Object.hasOwn(schema.properties, k)), missing = schema.required.find(k => x[k] === undefined); return extra ? `${at} has no ${extra}` : missing ? `${at} needs ${missing}` : Object.keys(x).map(k => wrong(schema.properties[k], x[k], k)).find(Boolean) }
 }
+
+// ----- rekodo-mcp setup: says how to add this server. It only prints, so whoever runs it stays in charge of the settings -----
+const SETUP = `How to add the rekodo tools. Nothing has been changed yet.
+
+1. Add the server to the app you are running in:
+   Claude Code:  claude mcp add --scope user rekodo -- npx -y github:osjupiter/rekodo
+   Codex:        codex mcp add rekodo -- npx -y github:osjupiter/rekodo
+   Other apps, in their list of MCP servers:
+                 "rekodo": { "command": "npx", "args": ["-y", "github:osjupiter/rekodo"] }
+   Use npx as it is on Windows too, without cmd /c.
+2. The tools appear only in a new session. Tell the person to restart the app and to paste the text from the rekodo page again.
+3. Then call connect with the code from that text. Before you do, tell the person to press Connect in the page.
+
+To remove it: claude mcp remove --scope user rekodo, or codex mcp remove rekodo
+More: https://github.com/osjupiter/rekodo/tree/main/mcp
+`
+if (process.argv[2] === 'setup' || process.stdin.isTTY) { process.stdout.write(SETUP); process.exit() } // in a terminal there is no AI app to talk to
 
 // ----- MCP over stdio -----
 // Clients of 2026-07-28 and later send their version with every request. Older ones start with initialize. Both are served

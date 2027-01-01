@@ -4,6 +4,8 @@ A local [MCP](https://modelcontextprotocol.io) server that lets your AI read and
 
 ## Set it up once
 
+The quickest way is to paste the text from the page to your AI. It runs `npx -y github:osjupiter/rekodo setup`, which prints these steps and changes nothing, and then adds the server. By hand:
+
 You need [Node](https://nodejs.org) 20 or newer and [git](https://git-scm.com). There is nothing to download by hand: `npx` gets the server from this repository.
 
 Claude Code:
@@ -12,19 +14,25 @@ Claude Code:
 claude mcp add --scope user rekodo -- npx -y github:osjupiter/rekodo
 ```
 
+Codex:
+
+```sh
+codex mcp add rekodo -- npx -y github:osjupiter/rekodo
+```
+
 Apps with a JSON file for MCP servers, such as Claude Desktop or Cursor:
 
 ```json
 { "mcpServers": { "rekodo": { "command": "npx", "args": ["-y", "github:osjupiter/rekodo"] } } }
 ```
 
-On Windows, if the app cannot start `npx`, use `cmd` as the command and put `/c` and `npx` before the rest.
+Use `npx` as it is on Windows too. If an app there cannot start it, use `cmd` as the command and put `/c` and `npx` before the rest, in its JSON file. Typed into Git Bash, `/c` turns into a path.
 
 This starts the newest version in the main branch. To stay with one you have looked at, add its commit: `github:osjupiter/rekodo#<commit>`. Or download [rekodo-mcp.mjs](rekodo-mcp.mjs), which is all of it, and use `node` with the full path to the file.
 
 ## Use it
 
-1. Press Connect AI in the page, choose For MCP, and press Copy.
+1. Press Connect AI in the page, choose For Claude Code / Codex, and press Copy.
 2. Paste that to your AI.
 3. Press Connect in the page.
 
@@ -46,6 +54,6 @@ Then ask for what you want to hear. You can also select notes in the page and sa
 - An edit never overwrites what you typed in the meantime. Ctrl + Z in the score takes back what the AI did.
 - There is no warranty, as the [license](../LICENSE) says (AGPL-3.0-or-later).
 
-To remove it from Claude Code: `claude mcp remove --scope user rekodo`. In other apps, take it out of the JSON file.
+To remove it: `claude mcp remove --scope user rekodo`, or `codex mcp remove rekodo`. In other apps, take it out of the JSON file.
 
 `REKODO_RELAY` sets the address of another relay, to try things out: `http://localhost:8787`.
