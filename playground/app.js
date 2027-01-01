@@ -85,7 +85,12 @@ function silence(fade = .02) {
   if (!playing) return
   const { source, gain } = playing; rest = position(); gain.gain.setTargetAtTime(0, ac.currentTime, fade / 3); source.stop(playing.buffer.freeAt = ac.currentTime + fade * 2); playing = null; showPlay()
 }
-const voice = buffer => { const source = ac.createBufferSource(), gain = ac.createGain(), span = edges(); source.buffer = buffer; source.loop = true; [source.loopStart, source.loopEnd] = span; source.connect(gain).connect(ac.destination); return { source, gain, buffer, span } }
+// How loud this device plays. It belongs to the listener, like the knob of an amplifier: the score and the WAV stay as they are.
+// Squared, because ears hear the steps of a plain factor as too small at the top and too big at the bottom
+let out; const setVolume = () => { const v = +$('volume').value; $('volume').style.setProperty('--at', v); $('waves').style.opacity = v ? 1 : 0; out?.gain.setTargetAtTime(v * v, ac.currentTime, .015) }
+function wake() { if (ac) return; ac = new AudioContext({ sampleRate: 48000 }); out = ac.createGain(); out.gain.value = (+$('volume').value) ** 2; out.connect(ac.destination) }
+$('volume').oninput = setVolume; $('volume').onchange = () => remember('volume', +$('volume').value)
+const voice = buffer => { const source = ac.createBufferSource(), gain = ac.createGain(), span = edges(); source.buffer = buffer; source.loop = true; [source.loopStart, source.loopEnd] = span; source.connect(gain).connect(out); return { source, gain, buffer, span } }
 function start(buffer, from) {
   silence(); starting = false; const v = voice(buffer), t = ac.currentTime; if (!isIn(from, v.span)) from = v.span[0]
   v.gain.gain.setValueAtTime(0, t); v.gain.gain.linearRampToValueAtTime(1, t + .01); v.source.start(0, from)
@@ -165,7 +170,7 @@ let outcome = {}, soon = null; const settled = [], hold = () => { clearTimeout(s
 /** Renders the score. Plays it while it renders, unless `silent`. What is playing goes on from the same position, unless this is another song.
     `same` goes on with what is playing instead of the score in the editor */
 async function play(from = 0, silent = false, same = false) {
-  ac ??= new AudioContext({ sampleRate: 48000 }); if (!waiting && !silent) ac.resume()
+  wake(); if (!waiting && !silent) ac.resume()
   if (!same) edited = false; hold(); if (working) { again = true; return showPlay() }
   if (!same) source = { text: editor.text, score: editor.score, song: opened, file: loaded }
   const { text, score, song } = source; if (last && last.song !== song) { setRegion(null); roll.clear(); notes = [] }
@@ -453,6 +458,7 @@ $('delete').onclick = () => {
 }
 $('song').onchange = open; const before = await recall('last'); listSongs(!before || before.startsWith('./') || edits.has(before) ? before : './' + before)
 if (await recall('view') === 'notes') view('notes')
+$('volume').value = await recall('volume') ?? 1; setVolume()
 for (const [name, v] of Object.entries(await recall('sizes') ?? {})) resize(name, v)
 // A score from a link becomes a song of its own, so it replaces nothing. It is somebody else's, so nothing of it runs or loads before Play
 async function openLink() {
@@ -496,5 +502,5 @@ ai = connectAI({
   },
   analyze, unloop: () => loop(null), songs: () => [...$('song').options].map(o => ({ name: o.text, id: o.value, open: o.selected })), async open(id) { $('song').value = id; await open(); if (isOther()) play() },
   rendering: () => working ? 'The song is still rendering' : outcome.error ? `The last render stopped with an error. ${outcome.error}` : '',
-  where: () => !playing ? 'Nothing is playing' : isSilent() ? 'The page is ready to play, but the browser stays silent until someone clicks on it' : `Playing ${barBeat(position())} of ${count(bars, 'bar')}${region ? `, looping bars ${region[0]} to ${region[1]}` : ''}`,
+  where: () => !playing ? 'Nothing is playing' : isSilent() ? 'The page is ready to play, but the browser stays silent until someone clicks on it' : `${+$('volume').value ? '' : 'The volume of the page is all the way down, so nobody hears it. '}Playing ${barBeat(position())} of ${count(bars, 'bar')}${region ? `, looping bars ${region[0]} to ${region[1]}` : ''}`,
 })

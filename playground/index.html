@@ -83,7 +83,7 @@
     <div id="picked"><span id="picked-text" role="status"></span><button id="unpick" hidden>Clear</button><button id="zoom-out" aria-label="Zoom out">−</button><button id="zoom-in" aria-label="Zoom in">+</button></div>
   </div>
   <div id="busy" role="progressbar" aria-label="Rendering" aria-valuemin="0" aria-valuemax="100"></div>
-  <div id="where"><output id="now">0:00</output><div><input id="seek" type="range" min="0" max="1" step="any" value="0" disabled aria-label="Position"></div><span id="end">0:00</span></div>
+  <div id="where"><output id="now">0:00</output><div><input id="seek" type="range" min="0" max="1" step="any" value="0" disabled aria-label="Position"></div><label id="loudness" title="Volume on this device. The score and the WAV stay as they are"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M3 9v6h4l5 5V4L7 9z" fill="currentColor"/><path id="waves" d="M15.5 8.5a5 5 0 0 1 0 7M18 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><input id="volume" type="range" min="0" max="1" step=".01" value="1" aria-label="Volume"></label><span id="end">0:00</span></div>
   <button id="unloop" hidden></button>
   <div id="tip" hidden></div>
   <ul id="names" aria-label="Sounds"></ul>
