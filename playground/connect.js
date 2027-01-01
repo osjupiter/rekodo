@@ -28,7 +28,7 @@ async function cipher(key) {
 }
 
 // What the AI can read about sounds. Through the page, because many AIs can reach nothing but the relay
-const DOCS = { 'samples.md': 'How to choose sounds: instruments and drum kits by name, with code to paste and their licenses', 'sound-index.md': 'Every sound name there is' }
+const DOCS = { 'samples.md': 'How to choose sounds: instruments and drum kits by name, with code to paste and their licenses', 'sound-index.md': 'Every sound name there is', 'mixing.md': 'How to balance a song when you cannot hear it: what the numbers of analyze mean, and what to do when it is buried, muddy, harsh or flat' }
 
 // ----- The text to paste -----
 const script = ({ relay, room, key }) => `#!/bin/sh
@@ -37,7 +37,7 @@ ROOM=${room}
 KEY=${key}
 RELAY=${relay}
 set -u; umask 077; LC_ALL=C; export LC_ALL
-case "\${1-} $#" in 'get 2'|'full 2'|'put 2'|'new 2'|'where 1'|'doc 1'|'doc 2'|'seek 2'|'loop 1'|'loop 3'|'list 1'|'open 2') ;; *) echo 'Usage: sh rekodo.sh get|full|put|new song.js, or: sh rekodo.sh where | seek BAR | loop [FIRST LAST] | list | open SONG | doc [NAME]'; exit 2;; esac
+case "\${1-} $#" in 'get 2'|'full 2'|'put 2'|'new 2'|'where 1'|'doc 1'|'doc 2'|'seek 2'|'loop 1'|'loop 3'|'list 1'|'open 2'|'analyze 1'|'analyze 3') ;; *) echo 'Usage: sh rekodo.sh get|full|put|new song.js, or: sh rekodo.sh where | seek BAR | loop [FIRST LAST] | analyze [FIRST LAST] | list | open SONG | doc [NAME]'; exit 2;; esac
 here=$(cd "$(dirname "$0")" && pwd) && t=$(mktemp -d) || exit 1; trap 'rm -rf "$t"' EXIT
 part() { printf %s "$KEY$1" | openssl dgst -sha256 -r | cut -c1-64; }
 IN=$(part in); OUT=$(part out); ENC=$(part enc); export ENC
@@ -69,7 +69,9 @@ const pasteText = link => `You can read and change the Strudel score that is ope
    Plays from bar 13. sh rekodo.sh loop 13 20 repeats bars 13 to 20, and sh rekodo.sh loop without numbers ends that. After a change, go to the bars you changed, so that I hear them right away.
 7. sh rekodo.sh list
    Lists my songs with numbers. sh rekodo.sh open 3 opens one by its number or name. Get it before you change it.
-8. sh rekodo.sh doc
+8. sh rekodo.sh analyze
+   Measures the whole song, or some bars with sh rekodo.sh analyze 13 20, because you cannot hear it. Gives JSON: lufs (loudness), peak (dB, clips above 0), low, mid and high (percent of the loudness, split at 250 and 4000 Hz) and width (0 mono, 0.5 very wide, above that the sides cancel out in mono), for the song, its parts and each sound alone. sh rekodo.sh doc mixing.md says what to make of it. Use it before you call a song done, and when I say that something is too quiet, buried, harsh or flat.
+9. sh rekodo.sh doc
    Lists what you can read about writing for rekodo. With a name from the list, as in sh rekodo.sh doc samples.md, it writes that one to a file here.
    Read samples.md before you write a new song or choose an instrument. Plain waveforms such as sawtooth sound thin where a real instrument is meant.
 
@@ -87,7 +89,7 @@ ${script(link)}\`\`\`
 const codeText = ({ room, key }) => `Connect to my rekodo page with the code rekodo:${room}:${key}
 If you have no rekodo tools yet, run \`npx -y github:osjupiter/rekodo setup\` and follow what it prints.`
 
-/** page: { title, text, score, put(text), add(text), missing(text), render(), rendering(), go(first, last), unloop(), songs(), open(id), where(), selection(), changed() }. render() waits until the song is done, or plays and takes longer, and returns { error } or { done } */
+/** page: { title, text, score, put(text), add(text), missing(text), render(), rendering(), go(first, last), analyze(first, last), unloop(), songs(), open(id), where(), selection(), changed() }. render() waits until the song is done, or plays and takes longer, and returns { error } or { done } */
 export function connectAI(page) {
   if (!RELAY) return
   let link = null, code, socket = null, alive = 0, tries = 0, retry, known = null, permission = null, note = '', checking = null
@@ -188,6 +190,10 @@ export function connectAI(page) {
       if (loops && !given) { page.unloop(); return reply(mark, ['ok', same, page.where()]) }
       if (!isBar(given) || loops && (!isBar(last) || +last < +given)) return reply(mark, ['error', same, loops ? 'Give the first and the last bar, as in loop 13 20' : 'Give a bar, as in seek 13'])
       const wrong = await late(page.go(+given, loops ? +last : undefined), 'It is still rendering that part'); return reply(mark, [wrong ? 'error' : 'ok', same, wrong || page.where()])
+    }
+    if (command === 'analyze') {
+      const n = [given, last].filter(x => x !== undefined); if (n.some(x => !/^[1-9]\d{0,4}$/.test(x)) || n.length === 1 || +last < +given) return reply(mark, ['error', same, 'Give the first and the last bar, as in analyze 13 20, or nothing for the whole song'])
+      const r = await late(page.analyze(...n.map(Number)), { error: 'Still measuring. Run this again in a moment' }); return reply(mark, r.error ? ['error', same, r.error] : ['ok', same, r])
     }
     if (command === 'list') return reply(mark, ['ok', same, ...page.songs().map((x, i) => `${i + 1}. ${x.name}${x.open ? ' (open now)' : ''}`)])
     if (command === 'open') {

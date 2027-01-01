@@ -587,6 +587,9 @@ impl Changes {
                 }
             }
         }
+        if self.dir.starts_with(NOT_KEPT) {
+            return (o, d.len());
+        }
         // The list of notes says that the mix is good. Without it, a run that is stopped halfway leaves a mix that nobody uses
         std::fs::create_dir_all(&self.dir).unwrap();
         if let Err(e) = std::fs::remove_file(&fh) {
@@ -825,6 +828,8 @@ fn add_up(o: &mut Stereo, mut x: Stereo) {
         }
     }
 }
+/// As the folder of a mix: render it from nothing and keep nothing
+pub const NOT_KEPT: &str = "cache/not_kept";
 /// One sound alone. Notes that go to a bus come out as they are before the bus
 pub fn stem(sound_dir: &str, h: &[Event], cps: f64, m: usize, dir: &str) -> Result<Stereo, String> {
     let h: Vec<Event> = h

@@ -104,6 +104,7 @@ The CLI writes a 48 kHz, 24-bit stereo WAV file. After the last bar, the file go
 | `--range BAR:COUNT` | Update only notes that start within the specified bars. Run again without this option to update the rest of the track. |
 | `--strudel FILE` | Export a Strudel score with local audio files embedded. |
 | `--notes FILE` | Write the resolved note list instead of rendering audio. |
+| `--analyze BARS` | Print loudness, peaks, balance and stereo width as JSON, for the song, its parts and each sound. Use `all`, or bars such as `9-16`. See [mixing](docs/mixing.md). |
 
 Use lowercase sound names, including the bank name where applicable, such as `sawtooth` or `rolandtr808_bd`.
 

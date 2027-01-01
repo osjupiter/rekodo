@@ -48,6 +48,7 @@ Then ask for what you want to hear. You can also select notes in the page and sa
 | `replace_score` | Replaces all of it |
 | `new_song` | Adds a new song |
 | `seek`, `loop` | Plays from a bar, or repeats some bars |
+| `analyze` | Loudness, peaks, balance and width of the song, its parts and each sound |
 | `list_songs`, `open_song` | Goes to another song |
 | `doc` | What to read about writing for rekodo, such as the guide to sounds |
 | `where` | What is playing, and which notes are selected |

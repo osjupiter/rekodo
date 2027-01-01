@@ -458,6 +458,16 @@ addEventListener('hashchange', () => { if (hasLink()) { if (saveTimer) keep(); l
 if (!hasLink() || !await openLink()) await open()
 tick()
 
+// ----- Numbers for the AI, which cannot hear -----
+/** Returns { error } or JSON: the song or some bars of it, its parts, and its sounds alone. The renderer measures them (src/analyze.rs) */
+async function analyze(first, last) {
+  if (working) await finished()
+  if (whole?.text !== editor.text || !complete) if (!await play(0, true)) return { error: outcome.error ?? 'The song did not render' }
+  if (last > bars) return { error: `The song has ${count(bars, 'bar')}` }
+  const name = title(); say('Measuring the song for your AI'); const r = await ask({ score: editor.score, bars: first ? `${first}-${last}` : 'all' }); if (r.error) return r
+  say('Measured the song for your AI'); return `{"song":${JSON.stringify(name)},${r.analysis.slice(1)}`
+}
+
 // ----- Connect AI -----
 // Browsers stay silent until the first click or key on a page. After a reload, a score from the AI can come before that
 const isSilent = () => ac?.state === 'suspended' && !waiting
@@ -476,7 +486,7 @@ ai = connectAI({
     const t = (first - 1) / bars * length; if (last) setRegion([first, last]); else if (region && !isIn(t, edges())) setRegion(null)
     if (playing) jump(t); else return (await new Promise(ok => { settled.push(ok); play(t) })).error
   },
-  unloop: () => loop(null), songs: () => [...$('song').options].map(o => ({ name: o.text, id: o.value, open: o.selected })), open(id) { $('song').value = id; return open() },
+  analyze, unloop: () => loop(null), songs: () => [...$('song').options].map(o => ({ name: o.text, id: o.value, open: o.selected })), open(id) { $('song').value = id; return open() },
   rendering: () => working ? 'The song is still rendering' : outcome.error ? `The last render stopped with an error. ${outcome.error}` : '',
   where: () => !playing ? 'Nothing is playing' : isSilent() ? 'The page is ready to play, but the browser stays silent until someone clicks on it' : `Playing ${barBeat(position())} of ${count(bars, 'bar')}${region ? `, looping bars ${region[0]} to ${region[1]}` : ''}`,
 })
