@@ -1,6 +1,8 @@
 # rekodo-relay
 
-The relay behind Connect AI. It needs a Cloudflare account and Node.
+The relay behind Connect AI. It passes encrypted messages on and cannot read them: [SECURITY.md](SECURITY.md) says how, and what that does not protect against.
+
+To run your own, you need a Cloudflare account and Node.
 
 1. In the Cloudflare dashboard, make a Turnstile widget. Its hostname is the address of the relay (`rekodo-relay.<your subdomain>.workers.dev`), not the one of the rekodo page, because the check runs in a frame of the relay's own.
 2. Put its site key in `wrangler.toml`, as `TURNSTILE_SITEKEY`.
