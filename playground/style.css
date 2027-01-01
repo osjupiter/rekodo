@@ -47,7 +47,7 @@ input[type=range] { -webkit-appearance: none; appearance: none; width: 100%; hei
 /* Connect AI. The ring is filled while an AI is connected. Red is for Play, and for an AI that waits for an answer */
 #ai { flex: none; position: relative } #ai-button, #export { white-space: nowrap } #ai-button { background: var(--tint) } #ai-button:hover { background: color-mix(in srgb, currentColor 20%, transparent) }
 #ai-button::before { content: ''; display: inline-block; width: 12px; height: 12px; margin-right: 8px; vertical-align: -1px; border: 2.5px solid; border-radius: 50% } #ai-button.on::before, #ai-button.asks::before { background: currentColor }
-#ai-button.asks, #ai-yes, #ai-copy, #ai-got { background: var(--red); color: var(--on-red) } :is(#ai-button.asks, #ai-yes, #ai-copy, #ai-got):hover { background: color-mix(in srgb, var(--red), #000 16%) }
+#ai-button.asks, #ai-yes, #ai-copy { background: var(--red); color: var(--on-red) } :is(#ai-button.asks, #ai-yes, #ai-copy):hover { background: color-mix(in srgb, var(--red), #000 16%) }
 .float { position: absolute; right: 0; top: calc(100% + 6px); width: min(420px, 100vw - 40px); padding: 14px 16px; border-radius: 6px; background: var(--paper); color: var(--ink); box-shadow: 0 0 0 1px var(--line), 0 8px 24px #0005; font-size: 15px } .float p { margin: 0 0 10px; overflow-wrap: anywhere }
 #ai-tips ul { margin: 0 0 12px; padding: 0; list-style: none } #ai-tips li button { width: 100%; margin-bottom: 4px; padding: 8px 12px; background: var(--tint); font-weight: 500; line-height: 1.35; text-align: start } #ai-tips li button:hover { background: color-mix(in srgb, currentColor 20%, transparent) }
 #ai-kinds { margin: 0 0 6px -14px } #ai-panel a { color: inherit; text-underline-offset: 3px }

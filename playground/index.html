@@ -30,15 +30,6 @@
     <button id="play" title="Ctrl + Enter">Play</button>
     <div id="ai" hidden>
       <button id="ai-button" aria-haspopup="dialog" aria-expanded="false"><span>Connect </span>AI</button>
-      <div id="ai-tips" class="float" role="dialog" aria-label="What to ask your AI" hidden>
-        <p>Connected. Now tell your AI what you want to hear:</p>
-        <ul>
-          <li><button title="Copy">Make a bossa nova in rekodo</button></li>
-          <li><button title="Copy">Make the drums in bars 5 to 8 busier, and loop them</button></li>
-          <li><button title="Copy">Make the notes I selected lower</button></li>
-        </ul>
-        <button id="ai-got">Got it</button>
-      </div>
       <div id="ai-panel" class="float" role="dialog" aria-label="Connect AI" hidden>
         <p id="ai-note" role="status"></p>
         <button id="ai-start">New room</button>
@@ -52,8 +43,17 @@
           <p id="ai-agent">For any AI that can run commands. There is nothing to install.</p>
           <p id="ai-mcp" hidden>Your AI adds the rekodo tools once. Also for <a href="https://github.com/osjupiter/rekodo/blob/main/mcp/README.md" target="_blank" rel="noopener">other apps with MCP servers</a>.</p>
           <textarea id="ai-text" readonly spellcheck="false" aria-label="Text for the AI"></textarea>
-          <button id="ai-copy">Copy</button> <button id="ai-cut">Disconnect</button>
         </div>
+        <div id="ai-tips" hidden>
+          <p>Now tell your AI what you want to hear, for example:</p>
+          <ul>
+            <li><button title="Copy">Make an acid techno track in rekodo</button></li>
+            <li><button title="Copy">Add sliders for the filter and the drums</button></li>
+            <li><button title="Copy">Make the notes I selected lower</button></li>
+            <li><button title="Copy">Check the mix and fix what is too loud or buried</button></li>
+          </ul>
+        </div>
+        <div id="ai-foot" hidden><button id="ai-copy">Copy</button> <button id="ai-again">Connect another chat</button> <button id="ai-cut">Disconnect</button></div>
       </div>
     </div>
     <div class="menu">
