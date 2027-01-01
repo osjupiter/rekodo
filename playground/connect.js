@@ -90,7 +90,8 @@ export function connectAI(page) {
   function draw() {
     const asking = !!permission, on = socket?.readyState === 1
     $('ai-check').hidden = !checking; $('ai-ask').hidden = !asking; $('ai-note').hidden = asking; $('ai-link').hidden = !link || asking; $('ai-start').hidden = !!link || !!checking
-    $('ai-button').textContent = asking ? 'AI wants to connect' : link?.allowed && on ? 'AI connected' : 'Connect AI'; $('ai-button').classList.toggle('on', asking || !!link?.allowed && on)
+    const [before, after] = asking ? ['', ' wants to connect'] : link?.allowed && on ? ['', ' connected'] : ['Connect ', ''], words = x => { const e = document.createElement('span'); e.textContent = x; return e }
+    $('ai-button').replaceChildren(words(before), 'AI', words(after)); $('ai-button').setAttribute('aria-label', `${before}AI${after}`); $('ai-button').classList.toggle('asks', asking); $('ai-button').classList.toggle('on', !asking && !!link?.allowed && on) // a narrow bar shows only "AI"
     $('ai-note').textContent = link && !on ? 'Connecting to the relay' : note || (checking ? 'Checking that you are a person' : !link ? 'Your AI can read and change the score in this page. It needs no account.' : link.allowed ? 'Connected. Waiting for the AI' : 'Copy this text and paste it to your AI. Whoever has it can use this page until you disconnect.'); page.changed()
   }
   const tell = text => { note = text; draw() }
