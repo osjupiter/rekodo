@@ -151,12 +151,12 @@ function isNew(old, text) {
   let a = 0, z = 0; while (a < most && old[a] === text[a]) a++; while (z < most - a && old.at(-1 - z) === text.at(-1 - z)) z++
   return before.filter(p => now.has(p)).length < before.length / 2 && a + z < old.length / 2
 }
-// How the last render ended, for those who wait for it
-let outcome = {}; const settled = []
+// How the last render went, for the AI. Those who wait hear of it when the song is done, or 3 seconds after the first part plays. By then the whole score has been read
+let outcome = {}, soon = null; const settled = [], hold = () => { clearTimeout(soon); soon = null }, settle = () => { hold(); settled.splice(0).forEach(ok => ok(outcome)) }
 /** Renders the score. Plays it while it renders, unless `silent`. What is playing goes on from the same position, unless this is another song */
 async function play(from = 0, silent = false) {
   ac ??= new AudioContext({ sampleRate: 48000 }); if (!waiting && !silent) ac.resume()
-  edited = false; if (working) { again = true; return showPlay() }
+  edited = false; hold(); if (working) { again = true; return showPlay() }
   working = true; showPlay(); if (share !== null) busy('Rendering', 0); else busy(hasRenderer ? 'Reading the score' : 'Loading the renderer')
   const began = performance.now(), text = editor.text, score = editor.score, song = opened, restart = last && (last.song !== song || isNew(last.text, text)), before = notes, seconds = () => `${((performance.now() - began) / 1000).toFixed(1)} s`
   // Render the bars just ahead of what is playing, swap them in, then do the rest. A small edit is done in one go.
@@ -178,6 +178,8 @@ async function play(from = 0, silent = false) {
     notes = d.notes.trim().split('\n').filter(Boolean).map(line => { const [t, n, v] = line.split('\t'), o = JSON.parse(v); return { t: +t, n: +n, sound: o.s, gain: o.gain ?? 1, pitch: o.note, later: later(+t), line } })
     if (before.length) { const left = new Map(); for (const x of before) left.set(x.line, (left.get(x.line) ?? 0) + 1); for (const x of notes) { const k = left.get(x.line) ?? 0; if (k) left.set(x.line, k - 1); else x.glow = true } }
     drawRecord()
+    // `again` means that this was still the score before
+    if (more && !again) { outcome = { done: `${count(bars, 'bar')} with ${count(+m[2], 'note')}. The first part is ready after ${seconds()}, and the rest is still rendering` }; soon ??= setTimeout(settle, 3000) }
     if (waiting && isReady(position() + .25)) { waiting = false; ac.resume() }
     if (waiting) say('Still rendering this part. It plays as soon as it is ready')
     else if (more) say(before.length ? `This part was updated in ${heard}. Rendering the rest` : `Started playing after ${heard}. Rendering the rest`)
@@ -198,7 +200,7 @@ async function play(from = 0, silent = false) {
   }
   working = false; running = null; showPlay()
   if (again || jumped && !complete) { again = false; return play(0, silent) }
-  idle(); settled.splice(0).forEach(ok => ok(outcome)); return !failed
+  idle(); settle(); return !failed
 }
 
 // ----- Export -----
@@ -438,5 +440,6 @@ ai = connectAI({
   missing(text) { const [x] = editor.unknown(text); return x && `Line ${x[1]}: this page has no recording ${x[0]}. Keep the ones that get gave you` },
   selection: () => { const s = roll.describe(); return s && last?.text !== editor.text ? `${s}\n(The score was edited after that render)` : s }, changed: showPicked,
   render: () => new Promise(ok => { settled.push(ok); play() }),
+  rendering: () => working ? 'The song is still rendering' : outcome.error ? `The last render stopped with an error. ${outcome.error}` : '',
   where: () => !playing ? 'Nothing is playing' : isSilent() ? 'The page is ready to play, but the browser stays silent until someone clicks on it' : `Playing ${barBeat(position())} of ${count(bars, 'bar')}`,
 })

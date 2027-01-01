@@ -66,7 +66,7 @@ function applied(edits) {
 }
 const string = description => ({ type: 'string', description }), object = (properties, required = Object.keys(properties)) => ({ type: 'object', properties, required, additionalProperties: false })
 const TOOLS = [
-  { name: 'connect', title: 'Connect to a rekodo page', description: 'Connects to the rekodo page the person has open. They get the code there with Connect AI, For MCP. The first time they also have to press Connect in the page, and this waits for that.',
+  { name: 'connect', title: 'Connect to a rekodo page', description: 'Connects to the rekodo page the person has open. They get the code there with Connect AI, For MCP. The first time, the page asks them whether you may connect. Tell them to press Connect there before you call this, because it waits for that.',
     inputSchema: object({ code: string('The code, which looks like rekodo:…:…') }), annotations: { readOnlyHint: true, openWorldHint: true },
     async run({ code }) {
       const m = code.match(/rekodo:([0-9a-f]{48}):([0-9a-f]{64})(?![0-9a-f])/); if (!m) throw new Problem('This is not a whole code. It looks like rekodo:, 48 letters and digits, a colon, and 64 more')
@@ -79,7 +79,7 @@ const TOOLS = [
       let end = from - 1, size = 0; while (end < all.length && (end < from || size + all[end].length < PART)) size += all[end++].length + 1
       return `${r.lines}\nLines ${from} to ${end} of ${all.length}${end < all.length ? `. Call this with from_line ${end + 1} for the rest` : ''}\n\n${all.slice(from - 1, end).join('\n')}`
     } },
-  { name: 'edit_score', title: 'Change parts of the score', description: 'Replaces pieces of text in the score. The page plays the result, and the person hears it right away. Use this for changes, not replace_score. On an error the page keeps the new text and goes on playing the old one, so mend it with another edit.',
+  { name: 'edit_score', title: 'Change parts of the score', description: 'Replaces pieces of text in the score. The page plays the result, and the person hears it right away. A long song goes on rendering after this answers, and where says whether that is done or stopped with an error. Use this for changes, not replace_score. On an error the page keeps the new text and goes on playing the old one, so mend it with another edit.',
     inputSchema: object({ edits: { type: 'array', minItems: 1, description: 'Applied in order', items: object({ old_text: string('The exact text to replace. It must be in the score exactly once'), new_text: string('What to put there') }) } }), annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     async run({ edits }) {
       const known = text !== null; if (!known) await read()

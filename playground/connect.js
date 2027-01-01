@@ -57,12 +57,13 @@ const pasteText = link => `You can read and change the Strudel score that is ope
    Writes the current score to song.js and tells you what is playing.
 3. Change song.js, then: sh rekodo.sh put song.js
    The page plays it. You get "ok", or "error" with the line number. Fix errors and put again.
+   A long song goes on rendering after that. where says whether it is done or stopped with an error.
 4. sh rekodo.sh where
    Tells you what is playing and which notes I have selected, with their bars, sounds and pitches. Run it when I say something like "here" or "these notes". get says it too.
 5. sh rekodo.sh new song.js
    Adds song.js as a new song and plays it, instead of changing the open one. A line like // @title My song names it.
 
-- The first time, I have to press Connect on the page. Your command waits for that.
+- The first time, the page asks me whether you may connect. Before your first command, tell me to press Connect there. The command waits for that.
 - Something like ⟦mp3 11 KB #3⟧ in the score is a recording that stays in the page. Keep it as it is. "full" instead of "get" writes the recordings out as text, which can be very long.
 - If put says that the score has changed, I edited it. Get it again under another name and make your change in that one.
 - It needs sh, curl and openssl. On Windows, run it with Git Bash, which has all three.
@@ -73,9 +74,11 @@ ${script(link)}\`\`\`
 `
 
 // For an AI that has the MCP server in mcp/, which does what the script does
-const codeText = ({ room, key }) => `Connect to my rekodo page with the rekodo MCP server. The code is rekodo:${room}:${key}`
+const codeText = ({ room, key }) => `Connect to my rekodo page with the rekodo MCP server. The code is rekodo:${room}:${key}
 
-/** page: { title, text, score, put(text), add(text), missing(text), render(), where(), selection(), changed() }. render() waits for the whole song and returns { error } or { done } */
+The page will ask me whether you may connect. Before you call connect, tell me to press Connect there.`
+
+/** page: { title, text, score, put(text), add(text), missing(text), render(), rendering(), where(), selection(), changed() }. render() waits until the song is done, or plays and takes longer, and returns { error } or { done } */
 export function connectAI(page) {
   if (!RELAY) return
   let link = null, code, socket = null, alive = 0, tries = 0, retry, known = null, permission = null, note = '', checking = null
@@ -143,7 +146,7 @@ export function connectAI(page) {
   // ----- Messages from the AI -----
   // A version stands for the score as the AI last saw it. A put needs the newest one, so it cannot write over an edit made here, and a recorded put cannot be played back
   const version = () => { known = { version: random(8), text: page.text }; return `version ${known.version}` }
-  const now = () => [`Song: ${page.title}`, page.where(), page.selection() || 'No notes are selected']
+  const now = () => [`Song: ${page.title}`, page.where(), ...[page.rendering()].filter(Boolean), page.selection() || 'No notes are selected']
   const late = (promise, value) => new Promise(ok => { const t = setTimeout(ok, PATIENCE, value); promise.then(x => { clearTimeout(t); ok(x) }) })
   const allowed = () => { if (link.allowed) return true; if (!permission) { permission = {}; permission.answer = new Promise(ok => { permission.ok = ok }); show(true); tell('') } return permission.answer }
   async function answer(s, data) {
