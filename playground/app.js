@@ -212,7 +212,7 @@ let exporting = false
 const finished = () => new Promise(ok => { const t = setInterval(() => { if (!working) { clearInterval(t); ok() } }, 100) })
 async function shareLink() {
   const score = editor.score, link = await toLink(titleIn(score) ? score : `// @title ${title()}\n${score}`), long = link?.length > 2000 ? `. It has ${link.length.toLocaleString('en')} characters, and some apps cut off or refuse links over 2,000` : ''
-  if (!link) return say('This score is too long for a link, usually because of its recordings. Export it as a Strudel score and send the file', true)
+  if (!link) return say('This score is too long for a link, usually because of its recordings. Download the Strudel score and send that file', true)
   try { await navigator.clipboard.writeText(link); say(`Copied a link to this score${long}`) } catch { history.replaceState(null, '', link); say(`The link is in the address bar now. Copy it from there${long}`) }
 }
 async function exportAs(format) {
@@ -222,8 +222,8 @@ async function exportAs(format) {
   exporting = true; $('export').disabled = true
   try {
     // Finish the render first, whatever state it is in
-    if (working) { say('The export starts when the render is done'); await finished() }
-    if (whole?.text !== editor.text || !complete) { say('Rendering the song for the export'); if (!await play(0, true)) return }
+    if (working) { say('The download starts when the render is done'); await finished() }
+    if (whole?.text !== editor.text || !complete) { say('Rendering the song for the download'); if (!await play(0, true)) return }
     save(new Blob([toWav(whole)], { type: 'audio/wav' }), `${slug()}.wav`)
   } finally { exporting = false; $('export').disabled = false }
 }
