@@ -1,0 +1,10 @@
+{
+  "name": "rekodo-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Only for `npx github:osjupiter/rekodo`, which starts the MCP server in mcp/. The renderer needs no npm",
+  "bin": { "rekodo-mcp": "mcp/rekodo-mcp.mjs" },
+  "files": ["mcp/rekodo-mcp.mjs"],
+  "engines": { "node": ">=20" },
+  "license": "AGPL-3.0-or-later"
+}
