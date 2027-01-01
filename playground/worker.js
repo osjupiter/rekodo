@@ -16,7 +16,7 @@ const load = (wanted, read) => new Promise((ok, fail) => {
   const ask = ++count; waiting.set(ask, { ok, fail })
   postMessage({ ask, id: current, wanted: wanted.map(([kind, path, source, rate, label]) => ({ kind, path, source, rate, label, data: kind === 'decode' && !/^https?:/.test(source) ? read(source) : null })) })
 })
-const run = async args => { const r = await box.run(args, load); if (r.code) throw new Error(r.log); return r }
+const run = async (args, tidy) => { const r = await box.run(args, load, tidy); if (r.code) throw new Error(r.log); return r }
 
 // 24-bit stereo WAV (44 bytes of header) to one array of floats per channel. Exact, so the page can turn it back into the same WAV
 function channels(wav) {
@@ -30,14 +30,24 @@ async function render({ args }) {
   const all = channels(box.take('out.wav')), n = +box.readText('cache/length')
   return { channels: all.map(x => x.slice(0, n)), tail: all.map(x => x.slice(n)), notes: box.readText('cache/notes'), log, sounds, waited }
 }
+// Measures the song, a few seconds at a time, so that a render that is asked for meanwhile does not wait for all of it. What was measured is kept
+let renders = 0
+async function analyze({ bars }) {
+  for (const mine = renders; ;) {
+    await run(['song.js', 'out.wav', '--analyze', bars], false); const r = box.readText('cache/analysis'); if (r !== 'more') return r
+    if (renders !== mine) throw new Error('The song changed while it was measured. Try again')
+  }
+}
 // One render at a time
 ready.catch(() => {}); let last = Promise.resolve()
 onmessage = ({ data: d }) => {
   if (d.ask) { const w = waiting.get(d.ask); waiting.delete(d.ask); return d.error ? w.fail(new Error(d.error)) : w.ok(d.files) }
+  if (!d.report && !d.bars) renders++
   last = last.then(async () => {
     if (d.report) return postMessage({ id: d.id, files: [...(box?.files ?? [])].map(([path, b]) => [path, b.byteLength, b.buffer.byteLength]) })
     try {
       current = d.id; await ready; box.write('song.js', d.score)
+      if (d.bars) return postMessage({ id: d.id, analysis: await analyze(d) })
       const r = await render(d); postMessage({ id: d.id, ...r }, [...r.channels, ...r.tail].map(x => x.buffer))
     } catch (e) { postMessage({ id: d.id, error: e.message ?? String(e) }) }
   })

@@ -5,6 +5,7 @@
 //!                                                         [--tail SECONDS]     otherwise const tailSeconds or until nothing rings any more
 //!     rekodo song.js --strudel out.js     one file to paste into strudel.cc
 //!     rekodo song.js --notes out          write the list of notes
+mod analyze;
 mod assets;
 mod controls;
 mod decode;
@@ -158,9 +159,11 @@ usage: rekodo SONG.js OUT.wav [options]
   --range BAR:COUNT     update only the notes that start in these bars
   --strudel FILE        write a score for strudel.cc, with the local audio files inside
   --notes FILE          write the list of notes instead of audio
+  --analyze BARS        print loudness, peaks, balance and width as JSON instead, for all or for bars such as 9-16
   --help, --version";
 /// The options that take a value, with their names from before the rename, which still work
-const OPTIONS: [(&str, &str); 8] = [
+const OPTIONS: [(&str, &str); 9] = [
+    ("--analyze", "--analyze"),
     ("--bars", "--nagasa"),
     ("--notes", "--ichiran"),
     ("--only", "--dake"),
@@ -226,6 +229,7 @@ fn run_main() {
     );
     let bars = opt("--bars").map(|x| read_bars(&x).unwrap_or_else(die));
     let tail = opt("--tail").map(|x| read_tail(&x).unwrap_or_else(die));
+    let analyze = opt("--analyze").map(|x| analyze::read_bars(&x).unwrap_or_else(die));
     let range = opt("--range").map(|x| read_range(&x).unwrap_or_else(die));
     let t = fs::read_to_string(src).unwrap_or_else(|e| die(format!("{src}: {e}")));
     let song = assets::hash_key(0xcbf29ce484222325, format!("{bars:?} {t}").as_bytes());
@@ -409,6 +413,37 @@ fn run_main() {
     }
     host::wait_if_wanted();
     let t2 = t0.elapsed();
+    if let Some(within) = analyze {
+        let set_up = format!("{cps} {} {:?}", ending.song, assets::build_time());
+        let hash = |start: u64, h: &[mixer::Event]| {
+            h.iter().fold(assets::hash_key(start, set_up.as_bytes()), |k, x| assets::hash_key(k, params::to_line(x).as_bytes()))
+        };
+        // the whole song, with what the score does to its output. The text of the score counts too, because that is where this is written
+        let whole = hash(song, &l);
+        let mix = analyze::recall(whole, || {
+            let (o, _, _) = new_plan().render(fonts::sound_dir(), None);
+            let (mut o, _) = ending.finish(o, &webaudio::Master::get()).unwrap_or_else(die);
+            o.resize(ending.song);
+            o
+        });
+        let (mut keys, began) = (vec![whole], t0.elapsed());
+        let mut sounds = vec![];
+        for g in l.iter().map(|x| name(&x.2)).collect::<BTreeSet<_>>() {
+            let h: Vec<_> = l.iter().filter(|x| name(&x.2) == g).cloned().collect();
+            let k = hash(0xcbf29ce484222325, &h);
+            // In the browser a render that is asked for meanwhile has to wait, so stop now and then. The next run goes on from here
+            if host::WASM && !analyze::is_known(k) && (t0.elapsed() - began).as_secs() >= 2 {
+                return write("cache/analysis", "more");
+            }
+            let x = analyze::recall(k, || mixer::stem(fonts::sound_dir(), &h, cps, ending.song, mixer::NOT_KEPT).unwrap_or_else(die));
+            keys.push(k);
+            sounds.push((g, x))
+        }
+        analyze::tidy(&keys);
+        let t = analyze::report(&mix, &sounds, nbar as usize, 1.0 / cps, within).unwrap_or_else(die);
+        // the browser version cannot print
+        return if host::WASM { write("cache/analysis", t) } else { println!("{t}") };
+    }
     if let Some(d) = opt("--stem") {
         fs::create_dir_all(&d).unwrap_or_else(|e| die(format!("cannot create {d}: {e}")));
         let mut stems = vec![];
