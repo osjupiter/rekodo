@@ -93,8 +93,12 @@ function start(buffer, from) {
 }
 // One button plays and stops. While a song plays, an edit in the score or another song is heard only after it is played again, so Update appears for that
 let edited = false
-// What was played last, and whether it is another song than the one in the editor
-let source = null, starting = false; const isOther = () => !!playing && source.song !== opened
+// Sounds that are off, and sounds that play alone. This is for listening: the score stays as it is
+const muted = new Set(), alone = new Set(), isOff = s => alone.size ? !alone.has(s) : muted.has(s)
+const picks = () => alone.size ? ['--only', [...alone].join()] : muted.size ? ['--mute', [...muted].join()] : []
+const allOn = () => { muted.clear(); alone.clear() }
+// What was played last, what was heard last, and whether it is another song than the one in the editor
+let source = null, heardLast = null, starting = false; const isOther = () => !!playing && source.song !== opened
 function showPlay() {
   const b = $('play'), on = !!playing; b.disabled = working && !on
   if (b.classList.contains('on') !== on) { b.classList.toggle('on', on); b.textContent = on ? 'Stop' : 'Play'; b.title = on ? 'Ctrl + .' : 'Ctrl + Enter' }
@@ -126,7 +130,7 @@ function toWav({ buffer: b, tail }) {
   for (let i = 0, k = 44; i < n; i++, k += 6) { const x = l[i] * 8388608, y = r[i] * 8388608; o[k] = x; o[k + 1] = x >> 8; o[k + 2] = x >> 16; o[k + 3] = y; o[k + 4] = y >> 8; o[k + 5] = y >> 16 }
   return o
 }
-let running = null, renders = 0, held = false, movedAt = 0, startUp = Infinity
+let running = null, runningMix = '', renders = 0, held = false, movedAt = 0, startUp = Infinity
 const usual = { time: 0, notes: 0 }; let perSound = .1
 /** Learns from the last step how fast this machine is. Returns a guess, in seconds, for a step with this many notes and new sounds: starting up, plus the time for each.
     A step with few notes says little, so it is averaged with a hundred usual ones */
@@ -166,22 +170,23 @@ let outcome = {}, soon = null; const settled = [], hold = () => { clearTimeout(s
     `same` goes on with what is playing instead of the score in the editor */
 async function play(from = 0, silent = false, same = false) {
   ac ??= new AudioContext({ sampleRate: 48000 }); if (!waiting && !silent) ac.resume()
-  if (!same) edited = false; hold(); if (working) { again = true; return showPlay() }
+  if (!same) edited = false; hold(); if (working) { again = same && again !== 'new' ? 'same' : 'new'; return showPlay() }
   if (!same) source = { text: editor.text, score: editor.score, song: opened, file: loaded }
-  const { text, score, song } = source; if (last && last.song !== song) { setRegion(null); roll.clear(); notes = [] }
+  const job = same && heardLast || source, { text, score, song } = job; if (last && last.song !== song) { setRegion(null); roll.clear(); notes = []; allOn() }
+  const only = picks(), mix = String(only)
   working = true; starting = !playing; showPlay(); if (share !== null) busy('Rendering', 0); else busy(hasRenderer ? 'Reading the score' : 'Loading the renderer')
   const began = performance.now(), restart = last && (last.song !== song || isNew(last.text, text)), before = notes, seconds = () => `${((performance.now() - began) / 1000).toFixed(1)} s`
   // Render the bars just ahead of what is playing, swap them in, then do the rest. A small edit is done in one go.
   // Only when the rest would not be ready in time does it go in more steps, because each step costs the same again for starting up
-  let first = true, heard, failed = false; const quiet = silent && !playing; running = text; total = peak = 0
+  let first = true, heard, failed = false; const quiet = silent && !playing; running = text; runningMix = mix; total = peak = 0
   for (let size = quiet ? Infinity : 4; ;) {
     if (!first && size >= bars) size = Infinity
     const at = playing && !(first && restart) ? position() : from, bar = length && at ? Math.floor(at / length * bars) - 1 : 0, span = size + (bar ? 1 : 0); jumped = false
-    const d = await render(score, size === Infinity ? [] : ['--range', `${bar}:${span}`]); renders++
+    const d = await render(score, [...only, ...size === Infinity ? [] : ['--range', `${bar}:${span}`]]); renders++
     if (song !== opened && (again || !playing)) break // another song was picked, and this one is not heard any more
     if (d.error) { outcome = { error: d.error.replace(/^song\.js: /, '').replace(/^line (\d+)/, (_, n) => `line ${editor.lineOf(+n)}`).replace(/^l/, 'L') }; say(outcome.error, true); failed = true; break }
     const buffer = toBuffer(d.channels), m = d.log.match(/(\d+) bars, (\d+) notes, (\d+) rendered/), old = length, p = position(), more = /\d+ left/.test(d.log), wasComplete = complete && !restart
-    bars = +m[1]; length = buffer.duration; complete = !more; ready = [bar, span]; last = { buffer, text, song }
+    bars = +m[1]; length = buffer.duration; complete = !more; ready = [bar, span]; last = { buffer, text, song, mix }; heardLast = job
     if (region?.[1] > bars) setRegion(region[0] > bars ? null : [region[0], bars])
     if (quiet) rest = 0
     else if (first) { start(buffer, (playing ? old && !restart ? p : 0 : old ? from : 0) % length); heard = seconds() }
@@ -199,7 +204,7 @@ async function play(from = 0, silent = false, same = false) {
     else {
       outcome = { done: `Rendered ${count(bars, 'bar')} with ${count(+m[2], 'note')} in ${seconds()}` }
       say(first ? `Rendered ${count(+m[3], 'note')} of ${(+m[2]).toLocaleString('en')} in ${seconds()}` : `${before.length ? 'Updated' : 'Started playing'} after ${heard}. The whole song took ${seconds()}`)
-      clearTimeout(clearGlow); clearGlow = setTimeout(() => { for (const x of notes) x.glow = false; drawRecord() }, 1600); whole = { buffer, tail: d.tail, text }; break
+      clearTimeout(clearGlow); clearGlow = setTimeout(() => { for (const x of notes) x.glow = false; drawRecord() }, 1600); whole = { buffer, tail: d.tail, text, mix }; break
     }
     first = false; await calm(); if (again || jumped) break // a control or the position moved, so do that first
     // Is there time for all the rest? An edit should not wait longer than about 5 seconds behind the one before it
@@ -212,7 +217,7 @@ async function play(from = 0, silent = false, same = false) {
     size *= before.length ? 3 : [4, 3, 2].find(k => fits(size * k)) ?? 2
   }
   working = false; running = null; showPlay()
-  if (again || jumped && !complete) { const same = !again && isOther(); again = false; return play(0, silent, same) }
+  if (again || jumped && !complete) { const same = again ? again === 'same' : isOther(); again = false; return play(0, silent, same) }
   idle(); settle(); return !failed
 }
 
@@ -235,8 +240,9 @@ async function exportAs(format) {
   try {
     // Finish the render first, whatever state it is in
     if (working) { say('The download starts when the render is done'); await finished() }
-    if (whole?.text !== editor.text || !complete) { say('Rendering the song for the download'); if (!await play(0, true)) return }
-    save(new Blob([toWav(whole)], { type: 'audio/wav' }), `${slug()}.wav`)
+    if (whole?.text !== editor.text || whole.mix !== String(picks()) || !complete) { say('Rendering the song for the download'); if (!await play(0, true)) return }
+    // What is off is not in the file either, so it can be used to get single sounds. The name says so, in case that was not meant
+    save(new Blob([toWav(whole)], { type: 'audio/wav' }), `${slug()}${whole.mix ? '-some-sounds' : ''}.wav`)
   } finally { exporting = false; $('export').disabled = false }
 }
 const menu = open => { $('formats').hidden = !open; $('export').setAttribute('aria-expanded', open); if (open) $('formats').querySelector('button').focus() }
@@ -263,12 +269,26 @@ const circle = (c, r, a = 0, z = TURN) => { c.beginPath(); c.arc(0, 0, Math.max(
 // The record is as big as its place on the page. While it is hidden it keeps the size it had
 function fitDisc() { const r = Math.round(canvas.clientWidth * Math.min(devicePixelRatio, 2) / 2); if (!r || r === R) return false; R = r; canvas.width = canvas.height = R * 2; return true }
 function drawRecord() {
-  soundNames = [...new Set(notes.map(x => x.sound))]; roll.set(notes, bars, s => COLOURS[soundNames.indexOf(s) % COLOURS.length]); drawNames(); if (!inNotes) drawDisc(); drawSeek(); draw()
+  soundNames = [...new Set(notes.map(x => x.sound))]; for (const s of alone) if (notes.length && !soundNames.includes(s)) alone.delete(s)
+  for (const x of notes) x.off = isOff(x.sound)
+  roll.set(notes, bars, s => COLOURS[soundNames.indexOf(s) % COLOURS.length]); drawNames(); if (!inNotes) drawDisc(); drawSeek(); draw()
 }
 function drawNames() {
-  $('names').hidden = inNotes // the lanes have their names in them
-  $('names').replaceChildren(...soundNames.map((s, i) => { const l = document.createElement('li'), b = document.createElement('i'); b.style.background = COLOURS[i % COLOURS.length]; l.append(b, s); return l }))
+  const list = $('names'); if (list.dataset.sounds !== String(soundNames)) {
+    list.dataset.sounds = soundNames
+    list.replaceChildren(...soundNames.map((s, i) => {
+      const l = document.createElement('li'), b = document.createElement('button'), one = document.createElement('button'), dot = document.createElement('i'); dot.style.background = COLOURS[i % COLOURS.length]
+      b.append(dot, s); one.textContent = 'S'; one.title = `Play ${s} alone`; one.setAttribute('aria-label', one.title); b.onclick = () => turn(s); one.onclick = () => solo(s); l.append(b, one); return l
+    }))
+  }
+  soundNames.forEach((s, i) => { const [b, one] = list.children[i].children, on = !isOff(s); b.setAttribute('aria-pressed', on); b.title = on ? 'Turn off' : 'Turn on'; one.setAttribute('aria-pressed', alone.has(s)) })
+  $('all-on').hidden = !soundNames.some(isOff)
 }
+/** Turns a sound off or on. What is heard is what counts, so this also ends playing alone */
+function turn(s) { const off = soundNames.filter(x => x === s ? !isOff(x) : isOff(x)); allOn(); for (const x of off) muted.add(x); hear() }
+function solo(s) { muted.clear(); if (!alone.delete(s)) alone.add(s); hear() }
+const hear = () => { drawRecord(); if (playing) play(0, false, true) }
+$('all-on').onclick = () => { allOn(); hear() }
 function drawDisc() {
   const c = disc.getContext('2d'); disc.width = disc.height = R * 2; c.translate(R, R)
   c.fillStyle = colour('--disc'); circle(c, R * .985); c.fill()
@@ -278,7 +298,7 @@ function drawDisc() {
   const range = soundNames.map(s => { const h = notes.filter(x => x.sound === s && isFinite(x.pitch)).map(x => x.pitch); return [Math.min(...h), Math.max(...h)] })
   for (const x of notes) {
     const i = soundNames.indexOf(x.sound), [low, high] = range[i], y = isFinite(x.pitch) && high > low ? (x.pitch - low) / (high - low) : .5, a = angle(x.t)
-    c.strokeStyle = x.glow ? '#fff' : COLOURS[i % COLOURS.length]; c.globalAlpha = x.later ? .18 : x.glow ? 1 : Math.min(1, .35 + x.gain * .65); c.lineWidth = Math.max(R * .006, Math.min(width * .3, R * .02)) * (x.glow ? 2 : 1)
+    c.strokeStyle = x.glow ? '#fff' : COLOURS[i % COLOURS.length]; c.globalAlpha = x.off ? .1 : x.later ? .18 : x.glow ? 1 : Math.min(1, .35 + x.gain * .65); c.lineWidth = Math.max(R * .006, Math.min(width * .3, R * .02)) * (x.glow ? 2 : 1)
     circle(c, R * .94 - width * (i + .85 - y * .7), a, a + Math.max(angle(x.n) * .85, .004)); c.stroke()
   }
   c.globalAlpha = 1; c.fillStyle = '#c8321c'; circle(c, R * .3); c.fill(); c.fillStyle = '#fffaf0'; c.textAlign = 'center'; c.font = `${R * .085}px 'Dela Gothic One', sans-serif`; c.fillText('rekodo', 0, -R * .1)
@@ -320,7 +340,7 @@ $('unloop').onclick = () => loop(null)
 function jump(t) {
   if (region && !isIn(t, edges())) setRegion(null)
   dragged = null; t = Math.min(Math.max(t, 0), length - .01); rest = t
-  if (!playing && (!last || last.text !== editor.text)) return working ? showPosition() : play(t)
+  if (!playing && (!last || last.text !== editor.text || last.mix !== String(picks()))) return working ? showPosition() : play(t)
   start(playing?.buffer ?? last.buffer, t); showPosition(); if (!isReady(t + .25)) { jumped = true; if (!working) play(0, false, isOther()) }
 }
 const tip = (e, t) => { const b = $('tip'); b.hidden = t === null || !length; if (b.hidden) return; b.textContent = label(t); const h = b.offsetWidth / 2 + 4; b.style.left = Math.min(Math.max(e.clientX, h), innerWidth - h) + 'px'; b.style.top = e.clientY - 14 + 'px' }
@@ -347,7 +367,7 @@ let shape, replayTimer, saveTimer, quiet = false
 const change = (...edit) => { quiet = true; editor.replace(...edit); quiet = false }
 const slide = (n, v) => { n.value = v; n.style.setProperty('--at', (n.value - n.min) / (n.max - n.min || 1)) }
 // Nothing to do if this is what is playing, or what is being rendered right now
-const upToDate = () => working ? running === editor.text && !again : complete && last?.text === editor.text
+const upToDate = () => working ? running === editor.text && runningMix === String(picks()) && !again : complete && last?.text === editor.text && last.mix === String(picks())
 const replay = () => { movedAt = performance.now(); clearTimeout(replayTimer); if (playing && !isOther()) replayTimer = setTimeout(() => { if (!upToDate()) play() }, 90) }
 function drawControls() {
   const l = [...editor.text.matchAll(SLIDER)], k = JSON.stringify(l.map(x => [x[1], ...x.slice(3)]))
@@ -412,7 +432,7 @@ box.ondrop = e => { box.classList.remove('dropping'); if (hasFiles(e)) { e.preve
 // ----- Start -----
 const halt = () => { const other = isOther(); silence(); rest = 0; jumped = false; if (other) clear(); showPosition(); draw() }
 // Nothing of a song is left in the picture
-function clear() { complete = false; length = bars = rest = 0; last = null; notes = []; setRegion(null); roll.clear(); $('now').value = '0:00'; $('seek').value = 0; drawRecord() }
+function clear() { complete = false; length = bars = rest = 0; last = null; notes = []; allOn(); setRegion(null); roll.clear(); $('now').value = '0:00'; $('seek').value = 0; drawRecord() }
 $('play').onclick = () => playing ? halt() : play(); $('update').onclick = () => { play(); $('score').focus() }
 new ResizeObserver(() => { if (fitDisc()) drawRecord() }).observe(canvas)
 matchMedia('(prefers-color-scheme: dark)').onchange = () => { colours.clear(); drawRecord() }; document.fonts.ready.then(drawRecord)
@@ -496,5 +516,5 @@ ai = connectAI({
   },
   analyze, unloop: () => loop(null), songs: () => [...$('song').options].map(o => ({ name: o.text, id: o.value, open: o.selected })), async open(id) { $('song').value = id; await open(); if (isOther()) play() },
   rendering: () => working ? 'The song is still rendering' : outcome.error ? `The last render stopped with an error. ${outcome.error}` : '',
-  where: () => !playing ? 'Nothing is playing' : isSilent() ? 'The page is ready to play, but the browser stays silent until someone clicks on it' : `Playing ${barBeat(position())} of ${count(bars, 'bar')}${region ? `, looping bars ${region[0]} to ${region[1]}` : ''}`,
+  where: () => !playing ? 'Nothing is playing' : isSilent() ? 'The page is ready to play, but the browser stays silent until someone clicks on it' : `Playing ${barBeat(position())} of ${count(bars, 'bar')}${region ? `, looping bars ${region[0]} to ${region[1]}` : ''}${soundNames.some(isOff) ? `. The person turned these sounds off in the page, not in the score: ${soundNames.filter(isOff).join(', ')}` : ''}`,
 })

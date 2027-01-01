@@ -25,9 +25,10 @@ function channels(wav) {
   return [l, r]
 }
 async function render({ args }) {
-  const { log, sounds, waited } = await run(['song.js', 'out.wav', ...args])
+  // Sounds that play alone get a mix of their own. So the mix of the whole song is still there afterwards, and going back to it takes no time
+  const alone = args.includes('--only'), out = alone ? 'alone.wav' : 'out.wav', { log, sounds, waited } = await run(['song.js', out, ...args], !alone)
   // The page repeats the song and never plays what rings after it, so that part is only for the export
-  const all = channels(box.take('out.wav')), n = +box.readText('cache/length')
+  const all = channels(box.take(out)), n = +box.readText('cache/length')
   return { channels: all.map(x => x.slice(0, n)), tail: all.map(x => x.slice(n)), notes: box.readText('cache/notes'), log, sounds, waited }
 }
 // Measures the song, a few seconds at a time, so that a render that is asked for meanwhile does not wait for all of it. What was measured is kept

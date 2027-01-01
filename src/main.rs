@@ -260,8 +260,15 @@ fn run_main() {
     }
     let name = |v: &params::Params| s(v, "s").unwrap_or_default();
     let list = |n: &str| opt(n).map(|s| s.split(',').map(|x| x.to_lowercase()).collect::<BTreeSet<_>>());
-    let (only, mute) = (list("--only"), list("--mute").unwrap_or_default());
+    let (mut only, mute) = (list("--only"), list("--mute").unwrap_or_default());
     let here: BTreeSet<String> = l.iter().map(|x| name(&x.2)).collect();
+    if host::WASM {
+        // the page draws the record from this, also the sounds that are off
+        fs::create_dir_all("cache").unwrap();
+        fs::write("cache/notes", l.iter().map(|x| params::to_line(x) + "\n").collect::<String>()).unwrap();
+        // a sound that plays alone can be gone after an edit. If none of them is left, everything plays
+        only = only.map(|x| x.intersection(&here).cloned().collect::<BTreeSet<_>>()).filter(|x| !x.is_empty())
+    }
     let unknown = |d: &BTreeSet<String>| d.difference(&here).cloned().collect::<Vec<_>>().join(", ");
     let all_here = || here.iter().cloned().collect::<Vec<_>>().join(", ");
     if let Some(x) = only.as_ref().map(unknown).filter(|x| !x.is_empty()) {
@@ -278,9 +285,7 @@ fn run_main() {
             }
     }); // a muted note still ducks the others
     if host::WASM {
-        fs::create_dir_all("cache").unwrap();
-        fs::write("cache/notes", l.iter().map(|x| params::to_line(x) + "\n").collect::<String>()).unwrap(); // the page draws the record from this
-        fs::write("cache/length", ending.song.to_string()).unwrap() // and repeats this many samples
+        fs::write("cache/length", ending.song.to_string()).unwrap() // the page repeats this many samples
     }
     // From name to sound. For recordings of the score, the one closest in pitch is used. Soundfonts come from fonts.rs, and other names are looked up among the recordings strudel.cc loads by default
     let source_name = |v: &params::Params| {

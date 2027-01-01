@@ -38,7 +38,7 @@ export function createRoll(canvas, song) {
     for (const last of [false, true]) for (const n of notes) { // the picked ones on top
       const on = chosen.has(n); if (on !== last || n.t > from + span || n.t + n.n < from) continue
       const at = [x(n.t), top(n), Math.max(n.n * width * .85, SHORTEST), thick()]
-      c.globalAlpha = n.later ? .18 : on || n.glow ? 1 : chosen.size ? .4 : Math.min(1, .35 + n.gain * .65); c.fillStyle = n.glow ? '#fff' : colourOf(n.sound); c.fillRect(...at)
+      c.globalAlpha = n.off ? .1 : n.later ? .18 : on || n.glow ? 1 : chosen.size ? .4 : Math.min(1, .35 + n.gain * .65); c.fillStyle = n.glow ? '#fff' : colourOf(n.sound); c.fillRect(...at)
       if (on) { c.strokeStyle = '#fff'; c.lineWidth = 1.5; c.strokeRect(at[0] - 1, at[1] - 1, at[2] + 2, at[3] + 2); c.lineWidth = 1 }
     }
     c.globalAlpha = 1; if (t !== null) { c.fillStyle = '#fffaf0'; c.fillRect(x(t) - 1, RULER, 2, bottom - RULER) }
