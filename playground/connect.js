@@ -72,6 +72,9 @@ const pasteText = link => `You can read and change the Strudel score that is ope
 ${script(link)}\`\`\`
 `
 
+// For an AI that has the MCP server in mcp/, which does what the script does
+const codeText = ({ room, key }) => `Connect to my rekodo page with the rekodo MCP server. The code is rekodo:${room}:${key}`
+
 /** page: { title, text, score, put(text), add(text), missing(text), render(), where(), selection(), changed() }. render() waits for the whole song and returns { error } or { done } */
 export function connectAI(page) {
   if (!RELAY) return
@@ -85,7 +88,7 @@ export function connectAI(page) {
     const asking = !!permission, on = socket?.readyState === 1
     $('ai-check').hidden = !checking; $('ai-ask').hidden = !asking; $('ai-note').hidden = asking; $('ai-link').hidden = !link || asking; $('ai-start').hidden = !!link || !!checking
     $('ai-button').textContent = asking ? 'AI wants to connect' : link?.allowed && on ? 'AI connected' : 'Connect AI'; $('ai-button').classList.toggle('on', asking || !!link?.allowed && on)
-    $('ai-note').textContent = link && !on ? 'Connecting to the relay' : note || (checking ? 'Checking that you are a person' : !link ? 'Your AI can read and change the score in this page. It only needs curl and openssl, no account.' : link.allowed ? 'Connected. Waiting for the AI' : 'Copy this text and paste it to your AI. Whoever has it can use this page until you disconnect.'); page.changed()
+    $('ai-note').textContent = link && !on ? 'Connecting to the relay' : note || (checking ? 'Checking that you are a person' : !link ? 'Your AI can read and change the score in this page. It needs no account.' : link.allowed ? 'Connected. Waiting for the AI' : 'Copy this text and paste it to your AI. Whoever has it can use this page until you disconnect.'); page.changed()
   }
   const tell = text => { note = text; draw() }
   $('ai-button').onclick = () => { show($('ai-panel').hidden); if (!$('ai-panel').hidden && !link && !checking && !note) begin(); else draw() }
@@ -94,7 +97,11 @@ export function connectAI(page) {
   const leave = () => { if ($('ai-panel').hidden || checking || permission) return false; show(false); return true }
   document.addEventListener('pointerdown', e => { if (!e.target.closest('#ai')) leave() })
   $('ai').addEventListener('keydown', e => { if (e.key === 'Escape' && leave()) $('ai-button').focus() })
-  $('ai-copy').onclick = async () => { const text = pasteText(link); try { await navigator.clipboard.writeText(text); $('ai-copy').textContent = 'Copied' } catch { $('ai-text').focus(); $('ai-text').select(); $('ai-copy').textContent = 'Press Ctrl + C' } setTimeout(() => { $('ai-copy').textContent = 'Copy' }, 2000) }
+  // Two texts to choose from. The choice is kept for the next time
+  const KINDS = { agent: pasteText, mcp: codeText }; let kind = 'agent'; try { if (Object.hasOwn(KINDS, localStorage.getItem(KEPT))) kind = localStorage.getItem(KEPT) } catch {}
+  function showText() { for (const b of $('ai-kinds').children) { const on = b.dataset.kind === kind; b.setAttribute('aria-pressed', on); $(`ai-${b.dataset.kind}`).hidden = !on } $('ai-text').value = link ? KINDS[kind](link) : ''; $('ai-text').scrollTop = 0 }
+  $('ai-kinds').onclick = e => { const k = e.target.dataset.kind; if (k) { kind = k; try { localStorage.setItem(KEPT, k) } catch {} showText() } }
+  $('ai-copy').onclick = async () => { try { await navigator.clipboard.writeText($('ai-text').value); $('ai-copy').textContent = 'Copied' } catch { $('ai-text').focus(); $('ai-text').select(); $('ai-copy').textContent = 'Press Ctrl + C' } setTimeout(() => { $('ai-copy').textContent = 'Copy' }, 2000) }
   $('ai-cut').onclick = () => { socket?.close(4000); end('Disconnected. The text you pasted no longer works.') }
   $('ai-yes').onclick = () => { link.allowed = true; keep(); permission?.ok(true); permission = null; show(false); $('ai-button').focus(); tell('') }
   $('ai-no').onclick = () => { permission?.ok(false); permission = null; tell('Refused'); setTimeout(() => { socket?.close(4000); end('Refused. The text you pasted no longer works.') }, 300) } // let the answer out first
@@ -112,9 +119,9 @@ export function connectAI(page) {
     addEventListener('message', hear) // a frame that could not be loaded says nothing
     setTimeout(() => { if (checking === frame && !frame.here) stop('Could not reach the relay') }, 15e3)
   }
-  async function start() { keep(); code = await cipher(link.key); $('ai-text').value = pasteText(link); draw(); open() }
+  async function start() { keep(); code = await cipher(link.key); showText(); draw(); open() }
   /** Forgets the key, so that nothing sent to this room can be read any more */
-  function end(why) { clearTimeout(retry); link = code = known = null; socket = null; permission?.ok(false); permission = null; keep(); $('ai-text').value = ''; tell(why) }
+  function end(why) { clearTimeout(retry); link = code = known = null; socket = null; permission?.ok(false); permission = null; keep(); showText(); tell(why) }
 
   // ----- The connection -----
   function open() {
