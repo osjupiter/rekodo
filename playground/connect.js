@@ -2,7 +2,7 @@
 // A relay (relay/worker.js) passes the messages on. They are encrypted with a key that is made here, and only the pasted text carries it
 // Only these two pages may use it, so a copy of the playground somewhere else has no button
 const RELAY = ['localhost', '127.0.0.1'].includes(location.hostname) ? `http://${location.hostname}:8787` : location.origin === 'https://osjupiter.github.io' ? 'https://rekodo-relay.osjupiter.workers.dev' : ''
-const $ = id => document.getElementById(id), KEPT = 'connect-ai', TIPS = 'connect-ai-tips', PATIENCE = 75e3 // answer before the relay gives up at 90 s
+const $ = id => document.getElementById(id), KEPT = 'connect-ai', PATIENCE = 75e3 // answer before the relay gives up at 90 s
 
 // ----- Encryption -----
 // Everything here has to be possible with the openssl command as well, from LibreSSL on a Mac to the one in Git for Windows. It has no AES-GCM,
@@ -92,27 +92,29 @@ If you have no rekodo tools yet, run \`npx -y github:osjupiter/rekodo setup\` an
 /** page: { title, text, score, put(text), add(text), missing(text), render(), rendering(), go(first, last), analyze(first, last), unloop(), songs(), open(id), where(), selection(), changed() }. render() waits until the song is done, or plays and takes longer, and returns { error } or { done } */
 export function connectAI(page) {
   if (!RELAY) return
-  let link = null, code, socket = null, alive = 0, tries = 0, retry, known = null, permission = null, note = '', checking = null
+  let link = null, code, socket = null, alive = 0, tries = 0, retry, known = null, permission = null, note = '', checking = null, again = false
   $('ai').hidden = false
   const keep = () => { try { link ? sessionStorage.setItem(KEPT, JSON.stringify(link)) : sessionStorage.removeItem(KEPT) } catch {} }
 
   // ----- The panel -----
-  const show = open => { if (open) $('ai-tips').hidden = true; $('ai-panel').hidden = !open; $('ai-button').setAttribute('aria-expanded', open) }
+  const show = open => { again = false; $('ai-panel').hidden = !open; $('ai-button').setAttribute('aria-expanded', open) }
   function draw() {
-    const asking = !!permission, on = socket?.readyState === 1
-    $('ai-check').hidden = !checking; $('ai-ask').hidden = !asking; $('ai-note').hidden = asking; $('ai-link').hidden = !link || asking; $('ai-start').hidden = !!link || !!checking
+    // Once an AI is connected, its text is of no more use, so examples of what to say take its place. Another chat can still get the text
+    const asking = !!permission, on = socket?.readyState === 1, tips = !!link?.allowed && !again
+    $('ai-tips').hidden = asking || !tips; $('ai-foot').hidden = !link || asking; $('ai-copy').hidden = tips; $('ai-again').hidden = !tips
+    $('ai-check').hidden = !checking; $('ai-ask').hidden = !asking; $('ai-note').hidden = asking; $('ai-link').hidden = !link || asking || tips; $('ai-start').hidden = !!link || !!checking
     const [before, after] = asking ? ['', ' wants to connect'] : link?.allowed && on ? ['', ' connected'] : ['Connect ', ''], words = x => { const e = document.createElement('span'); e.textContent = x; return e }
     $('ai-button').replaceChildren(words(before), 'AI', words(after)); $('ai-button').setAttribute('aria-label', `${before}AI${after}`); $('ai-button').classList.toggle('asks', asking); $('ai-button').classList.toggle('on', !asking && !!link?.allowed && on) // a narrow bar shows only "AI"
-    $('ai-note').textContent = link && !on ? 'Connecting to the relay' : note || (checking ? 'Checking that you are a person' : !link ? 'Your AI can read and change the score in this page. It needs no account.' : link.allowed ? 'Connected. Waiting for the AI' : 'Copy this text and paste it to your AI. Whoever has it can use this page until you disconnect.'); page.changed()
+    $('ai-note').textContent = link && !on ? 'Connecting to the relay' : !again && note || (checking ? 'Checking that you are a person' : !link ? 'Your AI can read and change the score in this page. It needs no account.' : tips ? 'Connected. Waiting for the AI' : 'Copy this text and paste it to your AI. Whoever has it can use this page until you disconnect.'); page.changed()
   }
   const tell = text => { note = text; draw() }
   $('ai-button').onclick = () => { show($('ai-panel').hidden); if (!$('ai-panel').hidden && !link && !checking && !note) begin(); else draw() }
   $('ai-start').onclick = begin
-  // Examples of what to say, after connecting. They come back next time until Got it is pressed. A click on one copies it
-  $('ai-got').onclick = () => { $('ai-tips').hidden = true; $('ai-button').focus(); try { localStorage.setItem(TIPS, 'seen') } catch {} }
+  $('ai-again').onclick = () => { again = true; draw(); $('ai-copy').focus() }
+  // A click on an example copies it
   for (const b of $('ai-tips').querySelectorAll('li button')) { const text = b.textContent; b.onclick = async () => { try { await navigator.clipboard.writeText(text); b.textContent = 'Copied. Paste it to your AI' } catch { return } setTimeout(() => { b.textContent = text }, 1500) } }
   // A click outside or Escape closes the panel, but not while it waits for an answer
-  const leave = () => { if (!$('ai-tips').hidden) { $('ai-tips').hidden = true; return true } if ($('ai-panel').hidden || checking || permission) return false; show(false); return true }
+  const leave = () => { if ($('ai-panel').hidden || checking || permission) return false; show(false); return true }
   document.addEventListener('pointerdown', e => { if (!e.target.closest('#ai')) leave() })
   $('ai').addEventListener('keydown', e => { if (e.key === 'Escape' && leave()) $('ai-button').focus() })
   // Two texts to choose from. The choice is kept for the next time
@@ -121,7 +123,7 @@ export function connectAI(page) {
   $('ai-kinds').onclick = e => { const k = e.target.dataset.kind; if (k) { kind = k; try { localStorage.setItem(KEPT, k) } catch {} showText() } }
   $('ai-copy').onclick = async () => { try { await navigator.clipboard.writeText($('ai-text').value); $('ai-copy').textContent = 'Copied' } catch { $('ai-text').focus(); $('ai-text').select(); $('ai-copy').textContent = 'Press Ctrl + C' } setTimeout(() => { $('ai-copy').textContent = 'Copy' }, 2000) }
   $('ai-cut').onclick = () => { socket?.close(4000); end('Disconnected. The text you pasted no longer works.') }
-  $('ai-yes').onclick = () => { link.allowed = true; keep(); permission?.ok(true); permission = null; show(false); $('ai-button').focus(); tell(''); try { $('ai-tips').hidden = localStorage.getItem(TIPS) === 'seen' } catch {} }
+  $('ai-yes').onclick = () => { link.allowed = true; keep(); permission?.ok(true); permission = null; tell(''); $('ai-button').focus() } // the panel stays open and shows the examples
   $('ai-no').onclick = () => { permission?.ok(false); permission = null; tell('Refused'); setTimeout(() => { socket?.close(4000); end('Refused. The text you pasted no longer works.') }, 300) } // let the answer out first
 
   // ----- A new room -----
@@ -139,7 +141,7 @@ export function connectAI(page) {
   }
   async function start() { keep(); code = await cipher(link.key); showText(); draw(); open() }
   /** Forgets the key, so that nothing sent to this room can be read any more */
-  function end(why) { clearTimeout(retry); link = code = known = null; socket = null; $('ai-tips').hidden = true; permission?.ok(false); permission = null; keep(); showText(); tell(why) }
+  function end(why) { clearTimeout(retry); link = code = known = null; socket = null; again = false; permission?.ok(false); permission = null; keep(); showText(); tell(why) }
 
   // ----- The connection -----
   function open() {
