@@ -2,6 +2,7 @@ import { createEditor, fileSize } from './editor.js'
 import { loadSounds } from './sounds.js'
 import { createRoll } from './notes.js'
 import { connectAI } from './connect.js'
+import { toLink, hasLink, fromLink } from './share.js'
 
 const $ = id => document.getElementById(id), TURN = Math.PI * 2, wrap = (x, n) => (x % n + n) % n
 // ?theme=dark or ?theme=light overrides the system setting
@@ -209,14 +210,20 @@ const slug = () => title().toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replac
 function save(blob, name) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); say(`Saved ${name} (${fileSize(blob.size)})`) }
 let exporting = false
 const finished = () => new Promise(ok => { const t = setInterval(() => { if (!working) { clearInterval(t); ok() } }, 100) })
+async function shareLink() {
+  const score = editor.score, link = await toLink(titleIn(score) ? score : `// @title ${title()}\n${score}`), long = link?.length > 2000 ? `. It has ${link.length.toLocaleString('en')} characters, and some apps cut off or refuse links over 2,000` : ''
+  if (!link) return say('This score is too long for a link, usually because of its recordings. Download the Strudel score and send that file', true)
+  try { await navigator.clipboard.writeText(link); say(`Copied a link to this score${long}`) } catch { history.replaceState(null, '', link); say(`The link is in the address bar now. Copy it from there${long}`) }
+}
 async function exportAs(format) {
+  if (format === 'link') return shareLink()
   if (exporting) return
   if (format === 'score') return save(new Blob([editor.score], { type: 'text/javascript' }), `${slug()}.js`)
   exporting = true; $('export').disabled = true
   try {
     // Finish the render first, whatever state it is in
-    if (working) { say('The export starts when the render is done'); await finished() }
-    if (whole?.text !== editor.text || !complete) { say('Rendering the song for the export'); if (!await play(0, true)) return }
+    if (working) { say('The download starts when the render is done'); await finished() }
+    if (whole?.text !== editor.text || !complete) { say('Rendering the song for the download'); if (!await play(0, true)) return }
     save(new Blob([toWav(whole)], { type: 'audio/wav' }), `${slug()}.wav`)
   } finally { exporting = false; $('export').disabled = false }
 }
@@ -367,7 +374,7 @@ const editor = createEditor($('score'), $('paint'), () => {
   saveTimer = setTimeout(keep, 400)
 })
 // `opened` counts the songs opened so far
-let loaded = null, opened = 0
+let loaded = null, opened = 0, fromElsewhere = false
 const edits = new Map(), keep = () => { clearTimeout(saveTimer); saveTimer = null; const score = editor.score; edits.set(loaded, score); remember(loaded, score); if (isOwn(loaded)) { const o = $('song').selectedOptions[0], name = nameOf(loaded); if (o.text !== name) o.text = name } }
 $('score').onkeydown = e => { const cmd = e.ctrlKey || e.metaKey; if (e.key === 'Enter' && cmd) { e.preventDefault(); play() } else if (e.key === 'Tab' && !e.shiftKey && !cmd && !e.altKey) { e.preventDefault(); editor.insert('  ') } }
 document.addEventListener('keydown', e => { if (e.key === '.' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); halt() } })
@@ -406,7 +413,7 @@ async function open() {
   editor.score = text; loaded = file; opened++; roll.clear(); $('titled').hidden = !isOwn(file); showTitle(); notes = []; whole = null; clearTimeout(replayTimer)
   if (playing || working) play() // the song before goes on until this one can start
   else { complete = false; length = bars = rest = 0; last = null; $('now').value = '0:00'; drawRecord() }
-  prepare()
+  if (!fromElsewhere) prepare()
 }
 // Songs added here. Their name is the @title in the score, as in Strudel. The Title field and that line change each other
 async function addSong(score) {
@@ -427,7 +434,17 @@ $('delete').onclick = () => {
 $('song').onchange = open; const before = await recall('last'); listSongs(!before || before.startsWith('./') || edits.has(before) ? before : './' + before)
 if (await recall('view') === 'notes') view('notes')
 for (const [name, v] of Object.entries(await recall('sizes') ?? {})) resize(name, v)
-await open(); tick()
+// A score from a link becomes a song of its own, so it replaces nothing. It is somebody else's, so nothing of it runs or loads before Play
+async function openLink() {
+  let score; try { score = await fromLink() } catch { say('This link is not whole, so the score could not be opened. Some apps cut off long links', true) }
+  history.replaceState(null, '', location.pathname + location.search); if (!score?.trim()) return false
+  const known = songs.find(x => isOwn(x.file) && edits.get(x.file) === score); fromElsewhere = true
+  if (known) { listSongs(known.file); await open() } else await addSong(score)
+  fromElsewhere = false; say(`Opened “${title()}” from a link. Press Play to hear it`); return true
+}
+addEventListener('hashchange', () => { if (hasLink()) { if (saveTimer) keep(); location.reload() } })
+if (!hasLink() || !await openLink()) await open()
+tick()
 
 // ----- Connect AI -----
 // Browsers stay silent until the first click or key on a page. After a reload, a score from the AI can come before that
