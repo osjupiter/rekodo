@@ -3,10 +3,10 @@
 const drumVol = slider(.8, 0, 1, .01)    // drums
 const bassVol = slider(.8, 0, 1, .01)    // bass
 const kotoVol = slider(.8, 0, 1, .01)    // koto
-const shamiVol = slider(.52, 0, 1, .01)   // shamisen
+const shamiVol = slider(.4, 0, 1, .01)   // shamisen
 const shakuVol = slider(.17, 0, 1, .01)   // shakuhachi
 const wadaVol = slider(.6, 0, 1, .01)    // taiko and bells
-const master  = slider(.55, 0, 1, .01)   // master
+const master  = slider(.5, 0, 1, .01)   // master
 const swing = .12
 setcps(112/60/4)
 const sw = p => p.swingBy(swing, 8)
@@ -112,12 +112,12 @@ samples(globalThis.uzuV1)
 
 // ===== Japanese instruments =====
 const glide = secs => p => p.as("note:penv").fmap(v => v.penv ? { ...v, pdecay: secs } : v)
-const koto = p => p.s("koto").release(.6).hpf(140).gain(kotoVol.mul(.8)).pan(.6).room(.25).roomsize(3).orbit(6)
-const shami = p => p.s("[tataki sukui tataki2 sukui2]*4").clip(1.4).release(.08).hpf(140).lpf(9000).pan(.42).gain(shamiVol.mul("[1.25 .9 1.12 .92]*4")).room(.12).roomsize(1.2).orbit(4)
+const koto = p => p.s("koto").release(.6).hpf(140).gain(kotoVol.mul(.8)).pan(.72).room(.25).roomsize(3).orbit(6)
+const shami = p => p.s("[tataki sukui tataki2 sukui2]*4").clip(1.4).release(.08).hpf(180).lpf(5200).pan(.4).gain(shamiVol.mul("[1.25 .9 1.12 .92]*4")).room(.12).roomsize(1.2).orbit(4)
 const shaku = (p, k = "shaku") => p.s(k).release(.2).hpf(200).pan(.5).gain(shakuVol).room(.55).roomsize(4).orbit(6)
 const daiko = p => s(p).n("<0 1>*3").gain(wadaVol.mul(1.05)).room(.2).roomsize(2.2).orbit(7)
-const shime = p => sw(s(p)).n("<0 1 2>*7").gain(wadaVol.mul(.6)).pan(.33).room(.1).roomsize(2).orbit(7)
-const kane  = p => sw(p.as("s:n")).gain(wadaVol.mul(.18)).pan(.7).room(.1).roomsize(2).orbit(7)
+const shime = p => sw(s(p)).n("<0 1 2>*7").gain(wadaVol.mul(.6)).pan(.32).room(.1).roomsize(2).orbit(7)
+const kane  = p => sw(p.as("s:n")).gain(wadaVol.mul(.3)).pan(.8).room(.1).roomsize(2).orbit(7)
 const ki    = p => s(p).n("<0 1>").gain(wadaVol.mul(.8)).room(.5).roomsize(3).orbit(7)
 
 // ===== Intro: pretend to be a traditional piece =====
@@ -145,7 +145,7 @@ const sp = p => p.bank("EmuSP12").orbit(1)
 const kick = stack(tr(s("bd*4")).lpf(3000).gain(drumVol.mul(.55)), sw(sp(s("<[bd ~ ~ ~  bd ~ ~ ~  bd ~ ~ bd  bd ~ ~ ~] [bd ~ ~ ~  bd ~ ~ ~  bd ~ bd ~  bd ~ ~ bd]>"))).lpf(4500).gain(drumVol.mul(.6)))
   .duckorbit("2:3").duckattack(.1).duckdepth(.5)
 const clap = stack(tr(s("~ cp ~ cp")).hpf(500).gain(drumVol.mul(.5)), sp(s("~ sd ~ sd")).gain(drumVol.mul(.6))).room(.08).roomsize(1.2)
-const hat  = sw(tr(s("hh*16"))).hpf(6000).gain(drumVol.mul("[.26 .09 .18 .12]*4")).pan(.45)
+const hat  = sw(tr(s("hh*16"))).hpf(6000).gain(drumVol.mul("[.45 .16 .32 .2]*4")).pan("[.3 .7]*8")
 // The shime-daiko keeps saying 3-3-2. The big drum answers low, once every two bars
 const tresillo = shime("[shime ~ ~ shime ~ ~ shime ~]*2")
 const roll = shime("<~!3 [~@8 shime shime shime shime  shime shime shime shime]>").gain(wadaVol.mul(saw.range(-.2, .6)))
@@ -180,7 +180,7 @@ const hookNotes = `<
   [g5 ~ g5 g5  ~ d#5 ~ ~  d5@2 a#4 ~  a4 ~ g4 ~]
 >`
 const hook = sw(shami(note(hookNotes)))
-const hookSynth = sw(note(hookNotes)).sub(note(12)).s("supersaw").unison(3).detune(.13).spread(.5).attack(.002).decay(.14).sustain(.2).release(.04).lpf(700).lpenv(2).lpd(.1).lps(.2).lpq(3).hpf(180).gain(.2).pan(.55).orbit(2)
+const hookSynth = sw(note(hookNotes)).sub(note(12)).s("supersaw").unison(3).detune(.13).spread(.5).attack(.002).decay(.14).sustain(.2).release(.04).lpf(700).lpenv(2).lpd(.1).lps(.2).lpq(3).hpf(180).gain(.3).pan(.55).orbit(2)
 const answer = sw(koto(note(`<
   [~@13  g4 a4 d5]
   [~@12  g4 a4 a#4 d5]
@@ -200,7 +200,7 @@ const fluteB = shaku(note(`<
 >`))
 const breath = shaku(note("<[d5@14 ~@2] ~!7>"), "muraiki")
 const offbeat = sw(note("<[d4,g4,a4] [d4,g4,a4] [d4,g4,a#4] [c#4,g4,a4]>").struct("[~ x]*4")).s("supersaw").unison(3).detune(.12).spread(.7)
-  .attack(.003).decay(.09).sustain(.12).release(.04).lpf(sine.range(900, 2000).slow(8)).lpq(3).hpf(240).gain(.2).orbit(2)
+  .attack(.003).decay(.09).sustain(.12).release(.04).lpf(sine.range(900, 2000).slow(8)).lpq(3).hpf(240).gain(.3).orbit(2)
 
 // ===== Recordings (koto, taiko, bells, wood block. CC0) =====
 function recordings() { return {
