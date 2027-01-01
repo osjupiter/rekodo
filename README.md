@@ -19,6 +19,8 @@ Open the [playground](https://osjupiter.github.io/rekodo/) and press play. The d
 
 The playground runs the same Rust renderer as the CLI, compiled to WebAssembly. All rendering happens locally in your browser. You can download the mix as a WAV file or save the score as a single JavaScript file for strudel.cc.
 
+Your AI can work on the score with you: press Connect AI in the playground and paste the text it gives you. The AI needs a shell with curl and openssl, or the [MCP server](mcp/README.md).
+
 ### Install
 
 Download the file for your system from the [latest release](https://github.com/osjupiter/rekodo/releases/latest). You don't need Rust to run it.
