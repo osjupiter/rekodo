@@ -55,7 +55,7 @@ case "$1 $#" in 'get 2'|'full 2'|'doc 2') sed '1,/^$/d' "$t/say" > "$2" && echo 
 `
 const pasteText = link => `You can read and change the Strudel score that is open in my rekodo page, and I hear it right away.
 
-1. Save the script at the end as rekodo.sh in a new folder outside any repository. It holds the key to my page, so don't commit it or send it anywhere.
+1. Save the script at the end as rekodo.sh in a new temporary folder, not in a repository. It holds the key to my page, so don't commit it or send it anywhere.
 2. sh rekodo.sh get song.js
    Writes the current score to song.js and tells you what is playing.
 3. Change song.js, then: sh rekodo.sh put song.js
