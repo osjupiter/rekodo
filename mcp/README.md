@@ -4,19 +4,23 @@ A local [MCP](https://modelcontextprotocol.io) server that lets your AI read and
 
 ## Set it up once
 
-You need [Node](https://nodejs.org) 20 or newer. Download [rekodo-mcp.mjs](https://raw.githubusercontent.com/osjupiter/rekodo/main/mcp/rekodo-mcp.mjs) and keep it somewhere. Then tell your AI app about it, with the full path to the file.
+You need [Node](https://nodejs.org) 20 or newer and [git](https://git-scm.com). There is nothing to download by hand: `npx` gets the server from this repository.
 
 Claude Code:
 
 ```sh
-claude mcp add --scope user rekodo -- node /path/to/rekodo-mcp.mjs
+claude mcp add --scope user rekodo -- npx -y github:osjupiter/rekodo
 ```
 
 Apps with a JSON file for MCP servers, such as Claude Desktop or Cursor:
 
 ```json
-{ "mcpServers": { "rekodo": { "command": "node", "args": ["/path/to/rekodo-mcp.mjs"] } } }
+{ "mcpServers": { "rekodo": { "command": "npx", "args": ["-y", "github:osjupiter/rekodo"] } } }
 ```
+
+On Windows, if the app cannot start `npx`, use `cmd` as the command and put `/c` and `npx` before the rest.
+
+This starts the newest version in the main branch. To stay with one you have looked at, add its commit: `github:osjupiter/rekodo#<commit>`. Or download [rekodo-mcp.mjs](rekodo-mcp.mjs), which is all of it, and use `node` with the full path to the file.
 
 ## Use it
 
