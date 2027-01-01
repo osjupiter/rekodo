@@ -30,7 +30,7 @@ const forget = () => { version = ''; text = null }
 
 /** Sends a command. Returns { ok, lines, score } */
 async function ask(command, score = '') {
-  if (!link) throw new Problem('Not connected to a page. Call connect with the code from the page. The person gets it with Connect AI, Copy for MCP')
+  if (!link) throw new Problem('Not connected to a page. Call connect with the code from the page. The person gets it with Connect AI, For MCP')
   const { room, code } = link, [body, m] = code.lock(`ask${room}`, `${command}\n${score}`); let r, back
   try { r = await fetch(`${RELAY}/r/${room}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body, signal: AbortSignal.timeout(PATIENCE) }); back = Buffer.from(await r.arrayBuffer()) } catch (e) {
     forget(); if (e.name !== 'TimeoutError') throw new Problem(`Could not reach the relay at ${RELAY}`)
@@ -66,7 +66,7 @@ function applied(edits) {
 }
 const string = description => ({ type: 'string', description }), object = (properties, required = Object.keys(properties)) => ({ type: 'object', properties, required, additionalProperties: false })
 const TOOLS = [
-  { name: 'connect', title: 'Connect to a rekodo page', description: 'Connects to the rekodo page the person has open. They get the code there with Connect AI, Copy for MCP. The first time they also have to press Connect in the page, and this waits for that.',
+  { name: 'connect', title: 'Connect to a rekodo page', description: 'Connects to the rekodo page the person has open. They get the code there with Connect AI, For MCP. The first time they also have to press Connect in the page, and this waits for that.',
     inputSchema: object({ code: string('The code, which looks like rekodo:…:…') }), annotations: { readOnlyHint: true, openWorldHint: true },
     async run({ code }) {
       const m = code.match(/rekodo:([0-9a-f]{48}):([0-9a-f]{64})(?![0-9a-f])/); if (!m) throw new Problem('This is not a whole code. It looks like rekodo:, 48 letters and digits, a colon, and 64 more')

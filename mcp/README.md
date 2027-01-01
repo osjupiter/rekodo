@@ -24,7 +24,7 @@ This starts the newest version in the main branch. To stay with one you have loo
 
 ## Use it
 
-1. Press Connect AI in the page, then Copy for MCP.
+1. Press Connect AI in the page, choose For MCP, and press Copy.
 2. Paste that to your AI.
 3. Press Connect in the page.
 
@@ -45,5 +45,7 @@ Then ask for what you want to hear. You can also select notes in the page and sa
 - The code holds the key to your page, and stays in the history of your chat. It stops working when you press Disconnect, 30 minutes after the page was last there, or after 8 hours.
 - An edit never overwrites what you typed in the meantime. Ctrl + Z in the score takes back what the AI did.
 - There is no warranty, as the [license](../LICENSE) says (AGPL-3.0-or-later).
+
+To remove it from Claude Code: `claude mcp remove --scope user rekodo`. In other apps, take it out of the JSON file.
 
 `REKODO_RELAY` sets the address of another relay, to try things out: `http://localhost:8787`.

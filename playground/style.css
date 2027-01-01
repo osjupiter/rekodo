@@ -47,12 +47,13 @@ input[type=range] { -webkit-appearance: none; appearance: none; width: 100%; hei
 /* The panel opens upwards, over the score, and is never wider than it */
 #ai { flex: none } #ai-button.on, #ai-yes, #ai-copy { background: var(--red); color: var(--on-red) } :is(#ai-button.on, #ai-yes, #ai-copy):hover { background: color-mix(in srgb, var(--red), #000 16%) }
 #ai-panel { position: absolute; z-index: 3; right: 20px; bottom: calc(100% + 6px); width: min(420px, 100% - 40px); padding: 14px 16px; border-radius: 6px; background: var(--paper); box-shadow: 0 0 0 1px var(--line), 0 8px 24px #0005; font-size: 15px } #ai-panel p { margin: 0 0 10px; overflow-wrap: anywhere }
+#ai-kinds { margin: 0 0 6px -14px } #ai-panel a { color: inherit; text-underline-offset: 3px }
 #ai-text { display: block; width: 100%; height: 130px; margin: 0 0 10px; padding: 8px; border: 1px solid var(--line); border-radius: 4px; background: none; color: var(--ink); font: 400 13px/1.5 var(--code); resize: vertical } #ai-check iframe { display: block; width: 100%; height: 72px; border: 0 }
 
 /* The record sets the width of what is under it. The notes take all of the panel */
 .player { --wide: min(100%, max(280px, min(100dvh - 378px, 760px))); display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 4px 20px 16px } .player.notes { --wide: 100% } .player > * { flex: none }
 canvas { width: var(--wide); aspect-ratio: 1; border-radius: 50%; touch-action: manipulation; cursor: pointer }
-#views { display: flex } #views button { position: relative; padding: 0 14px; color: var(--soft) } #views button[aria-pressed=true] { color: inherit } #views button[aria-pressed=true]::after { content: ''; position: absolute; inset: auto 14px 5px; height: 3px; border-radius: 2px; background: currentColor }
+.tabs { display: flex } .tabs button { position: relative; padding: 0 14px; color: var(--soft) } .tabs button[aria-pressed=true] { color: inherit } .tabs button[aria-pressed=true]::after { content: ''; position: absolute; inset: auto 14px 5px; height: 3px; border-radius: 2px; background: currentColor }
 #roll-view { width: 100% } #roll { display: block; width: 100%; min-width: 0; height: clamp(260px, calc(100dvh - 400px), 620px); aspect-ratio: auto; border-radius: 6px; cursor: crosshair; touch-action: pan-y }
 #picked { display: flex; gap: 8px; align-items: center; margin-top: 8px; font-size: 15px } #picked span { flex: 1 } #picked button { min-width: 44px }
 #busy { min-height: 24px; margin-bottom: -10px; width: 100%; text-align: center; font-weight: 700; font-variant-numeric: tabular-nums; visibility: hidden; opacity: 0; transition: opacity .2s, visibility .2s } #busy.on { visibility: visible; opacity: 1 }
