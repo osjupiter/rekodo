@@ -87,12 +87,14 @@ function silence(fade = .02) {
 }
 const voice = buffer => { const source = ac.createBufferSource(), gain = ac.createGain(), span = edges(); source.buffer = buffer; source.loop = true; [source.loopStart, source.loopEnd] = span; source.connect(gain).connect(ac.destination); return { source, gain, buffer, span } }
 function start(buffer, from) {
-  silence(); const v = voice(buffer), t = ac.currentTime; if (!isIn(from, v.span)) from = v.span[0]
+  silence(); starting = false; const v = voice(buffer), t = ac.currentTime; if (!isIn(from, v.span)) from = v.span[0]
   v.gain.gain.setValueAtTime(0, t); v.gain.gain.linearRampToValueAtTime(1, t + .01); v.source.start(0, from)
   playing = { ...v, t0: t - from }; last = { ...last, buffer }; showPlay()
 }
-// One button plays and stops. While a song plays, an edit in the score is heard only after it is played again, so Update appears for that
+// One button plays and stops. While a song plays, an edit in the score or another song is heard only after it is played again, so Update appears for that
 let edited = false
+// What was played last, and whether it is another song than the one in the editor
+let source = null, starting = false; const isOther = () => !!playing && source.song !== opened
 function showPlay() {
   const b = $('play'), on = !!playing; b.disabled = working && !on
   if (b.classList.contains('on') !== on) { b.classList.toggle('on', on); b.textContent = on ? 'Stop' : 'Play'; b.title = on ? 'Ctrl + .' : 'Ctrl + Enter' }
@@ -160,12 +162,15 @@ function isNew(old, text) {
 }
 // How the last render went, for the AI. Those who wait hear of it when the song is done, or 3 seconds after the first part plays. By then the whole score has been read
 let outcome = {}, soon = null; const settled = [], hold = () => { clearTimeout(soon); soon = null }, settle = () => { hold(); settled.splice(0).forEach(ok => ok(outcome)) }
-/** Renders the score. Plays it while it renders, unless `silent`. What is playing goes on from the same position, unless this is another song */
-async function play(from = 0, silent = false) {
+/** Renders the score. Plays it while it renders, unless `silent`. What is playing goes on from the same position, unless this is another song.
+    `same` goes on with what is playing instead of the score in the editor */
+async function play(from = 0, silent = false, same = false) {
   ac ??= new AudioContext({ sampleRate: 48000 }); if (!waiting && !silent) ac.resume()
-  edited = false; hold(); if (working) { again = true; return showPlay() }
-  working = true; showPlay(); if (share !== null) busy('Rendering', 0); else busy(hasRenderer ? 'Reading the score' : 'Loading the renderer')
-  const began = performance.now(), text = editor.text, score = editor.score, song = opened, restart = last && (last.song !== song || isNew(last.text, text)), before = notes, seconds = () => `${((performance.now() - began) / 1000).toFixed(1)} s`
+  if (!same) edited = false; hold(); if (working) { again = true; return showPlay() }
+  if (!same) source = { text: editor.text, score: editor.score, song: opened, file: loaded }
+  const { text, score, song } = source; if (last && last.song !== song) { setRegion(null); roll.clear(); notes = [] }
+  working = true; starting = !playing; showPlay(); if (share !== null) busy('Rendering', 0); else busy(hasRenderer ? 'Reading the score' : 'Loading the renderer')
+  const began = performance.now(), restart = last && (last.song !== song || isNew(last.text, text)), before = notes, seconds = () => `${((performance.now() - began) / 1000).toFixed(1)} s`
   // Render the bars just ahead of what is playing, swap them in, then do the rest. A small edit is done in one go.
   // Only when the rest would not be ready in time does it go in more steps, because each step costs the same again for starting up
   let first = true, heard, failed = false; const quiet = silent && !playing; running = text; total = peak = 0
@@ -173,7 +178,7 @@ async function play(from = 0, silent = false) {
     if (!first && size >= bars) size = Infinity
     const at = playing && !(first && restart) ? position() : from, bar = length && at ? Math.floor(at / length * bars) - 1 : 0, span = size + (bar ? 1 : 0); jumped = false
     const d = await render(score, size === Infinity ? [] : ['--range', `${bar}:${span}`]); renders++
-    if (song !== opened) break // another song was picked, and play() was called for it
+    if (song !== opened && (again || !playing)) break // another song was picked, and this one is not heard any more
     if (d.error) { outcome = { error: d.error.replace(/^song\.js: /, '').replace(/^line (\d+)/, (_, n) => `line ${editor.lineOf(+n)}`).replace(/^l/, 'L') }; say(outcome.error, true); failed = true; break }
     const buffer = toBuffer(d.channels), m = d.log.match(/(\d+) bars, (\d+) notes, (\d+) rendered/), old = length, p = position(), more = /\d+ left/.test(d.log), wasComplete = complete && !restart
     bars = +m[1]; length = buffer.duration; complete = !more; ready = [bar, span]; last = { buffer, text, song }
@@ -207,7 +212,7 @@ async function play(from = 0, silent = false) {
     size *= before.length ? 3 : [4, 3, 2].find(k => fits(size * k)) ?? 2
   }
   working = false; running = null; showPlay()
-  if (again || jumped && !complete) { again = false; return play(0, silent) }
+  if (again || jumped && !complete) { const same = !again && isOther(); again = false; return play(0, silent, same) }
   idle(); settle(); return !failed
 }
 
@@ -316,7 +321,7 @@ function jump(t) {
   if (region && !isIn(t, edges())) setRegion(null)
   dragged = null; t = Math.min(Math.max(t, 0), length - .01); rest = t
   if (!playing && (!last || last.text !== editor.text)) return working ? showPosition() : play(t)
-  start(playing?.buffer ?? last.buffer, t); showPosition(); if (!isReady(t + .25)) { jumped = true; if (!working) play() }
+  start(playing?.buffer ?? last.buffer, t); showPosition(); if (!isReady(t + .25)) { jumped = true; if (!working) play(0, false, isOther()) }
 }
 const tip = (e, t) => { const b = $('tip'); b.hidden = t === null || !length; if (b.hidden) return; b.textContent = label(t); const h = b.offsetWidth / 2 + 4; b.style.left = Math.min(Math.max(e.clientX, h), innerWidth - h) + 'px'; b.style.top = e.clientY - 14 + 'px' }
 const seek = $('seek'), seekTime = e => { const q = seek.getBoundingClientRect(); return Math.min(Math.max((e.clientX - q.left - 10) / (q.width - 20), 0), 1) * length }
@@ -343,7 +348,7 @@ const change = (...edit) => { quiet = true; editor.replace(...edit); quiet = fal
 const slide = (n, v) => { n.value = v; n.style.setProperty('--at', (n.value - n.min) / (n.max - n.min || 1)) }
 // Nothing to do if this is what is playing, or what is being rendered right now
 const upToDate = () => working ? running === editor.text && !again : complete && last?.text === editor.text
-const replay = () => { movedAt = performance.now(); clearTimeout(replayTimer); if (playing) replayTimer = setTimeout(() => { if (!upToDate()) play() }, 90) }
+const replay = () => { movedAt = performance.now(); clearTimeout(replayTimer); if (playing && !isOther()) replayTimer = setTimeout(() => { if (!upToDate()) play() }, 90) }
 function drawControls() {
   const l = [...editor.text.matchAll(SLIDER)], k = JSON.stringify(l.map(x => [x[1], ...x.slice(3)]))
   if (k === shape) return l.forEach((x, i) => { const n = $('controls').querySelectorAll('input')[i]; if (+n.value !== +x[2]) { slide(n, x[2]); n.parentNode.lastChild.value = x[2] } })
@@ -385,8 +390,8 @@ const editor = createEditor($('score'), $('paint'), () => {
   if ($('song').value !== loaded) { keep(); listSongs(loaded); remember('last', loaded) } // the first edit of the original
   saveTimer = setTimeout(keep, 400)
 })
-// `opened` counts the songs opened so far
-let loaded = null, opened = 0, fromElsewhere = false
+// `opened` is the number of the song in the editor. `songCount` counts the songs opened so far
+let loaded = null, opened = 0, songCount = 0, fromElsewhere = false
 const edits = new Map(), keep = () => { clearTimeout(saveTimer); saveTimer = null; const score = editor.score; edits.set(loaded, score); remember(loaded, score); if (isOwn(loaded)) { const o = $('song').selectedOptions[0], name = nameOf(loaded); if (o.text !== name) o.text = name } }
 $('score').onkeydown = e => { const cmd = e.ctrlKey || e.metaKey; if (e.key === 'Enter' && cmd) { e.preventDefault(); play() } else if (e.key === 'Tab' && !e.shiftKey && !cmd && !e.altKey) { e.preventDefault(); editor.insert('  ') } }
 document.addEventListener('keydown', e => { if (e.key === '.' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); halt() } })
@@ -405,7 +410,9 @@ box.ondragover = e => { if (hasFiles(e)) { e.preventDefault(); box.classList.add
 box.ondrop = e => { box.classList.remove('dropping'); if (hasFiles(e)) { e.preventDefault(); addFiles(e.dataTransfer.files) } }
 
 // ----- Start -----
-const halt = () => { silence(); rest = 0; showPosition(); draw() }
+const halt = () => { const other = isOther(); silence(); rest = 0; jumped = false; if (other) clear(); showPosition(); draw() }
+// Nothing of a song is left in the picture
+function clear() { complete = false; length = bars = rest = 0; last = null; notes = []; setRegion(null); roll.clear(); $('now').value = '0:00'; $('seek').value = 0; drawRecord() }
 $('play').onclick = () => playing ? halt() : play(); $('update').onclick = () => { play(); $('score').focus() }
 new ResizeObserver(() => { if (fitDisc()) drawRecord() }).observe(canvas)
 matchMedia('(prefers-color-scheme: dark)').onchange = () => { colours.clear(); drawRecord() }; document.fonts.ready.then(drawRecord)
@@ -422,9 +429,10 @@ async function open() {
   if (saveTimer) keep()
   const picked = $('song').value, file = picked.replace('./', ''); loaded = null; remember('last', picked)
   const text = picked === file ? edits.get(file) : await fetch(picked, { cache: 'no-cache' }).then(r => r.text()); if ($('song').value !== picked) return
-  editor.score = text; loaded = file; opened++; setRegion(null); roll.clear(); $('titled').hidden = !isOwn(file); showTitle(); notes = []; whole = null; clearTimeout(replayTimer)
-  if (playing || working) play() // the song before goes on until this one can start
-  else { complete = false; length = bars = rest = 0; last = null; $('now').value = '0:00'; drawRecord() }
+  editor.score = text; loaded = file; opened = playing && source.file === file ? source.song : ++songCount; $('titled').hidden = !isOwn(file); showTitle(); clearTimeout(replayTimer)
+  // The song that plays goes on until Update, as in Strudel
+  if (playing) { edited = true; showPlay(); if (isOther()) say('The song before is still playing. Press Update to play this one') }
+  else { clear(); if (working && starting) play() }
   if (!fromElsewhere) prepare()
 }
 // Songs added here. Their name is the @title in the score, as in Strudel. The Title field and that line change each other
@@ -486,7 +494,7 @@ ai = connectAI({
     const t = (first - 1) / bars * length; if (last) setRegion([first, last]); else if (region && !isIn(t, edges())) setRegion(null)
     if (playing) jump(t); else return (await new Promise(ok => { settled.push(ok); play(t) })).error
   },
-  analyze, unloop: () => loop(null), songs: () => [...$('song').options].map(o => ({ name: o.text, id: o.value, open: o.selected })), open(id) { $('song').value = id; return open() },
+  analyze, unloop: () => loop(null), songs: () => [...$('song').options].map(o => ({ name: o.text, id: o.value, open: o.selected })), async open(id) { $('song').value = id; await open(); if (isOther()) play() },
   rendering: () => working ? 'The song is still rendering' : outcome.error ? `The last render stopped with an error. ${outcome.error}` : '',
   where: () => !playing ? 'Nothing is playing' : isSilent() ? 'The page is ready to play, but the browser stays silent until someone clicks on it' : `Playing ${barBeat(position())} of ${count(bars, 'bar')}${region ? `, looping bars ${region[0]} to ${region[1]}` : ''}`,
 })
