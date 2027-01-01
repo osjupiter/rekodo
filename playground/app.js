@@ -1,6 +1,7 @@
 import { createEditor, fileSize } from './editor.js'
 import { loadSounds } from './sounds.js'
 import { createRoll } from './notes.js'
+import { connectAI } from './connect.js'
 
 const $ = id => document.getElementById(id), TURN = Math.PI * 2, wrap = (x, n) => (x % n + n) % n
 // ?theme=dark or ?theme=light overrides the system setting
@@ -150,6 +151,8 @@ function isNew(old, text) {
   let a = 0, z = 0; while (a < most && old[a] === text[a]) a++; while (z < most - a && old.at(-1 - z) === text.at(-1 - z)) z++
   return before.filter(p => now.has(p)).length < before.length / 2 && a + z < old.length / 2
 }
+// How the last render ended, for those who wait for it
+let outcome = {}; const settled = []
 /** Renders the score. Plays it while it renders, unless `silent`. What is playing goes on from the same position, unless this is another song */
 async function play(from = 0, silent = false) {
   ac ??= new AudioContext({ sampleRate: 48000 }); if (!waiting && !silent) ac.resume()
@@ -164,7 +167,7 @@ async function play(from = 0, silent = false) {
     const at = playing && !(first && restart) ? position() : from, bar = length && at ? Math.floor(at / length * bars) - 1 : 0, span = size + (bar ? 1 : 0); jumped = false
     const d = await render(score, size === Infinity ? [] : ['--range', `${bar}:${span}`]); renders++
     if (song !== opened) break // another song was picked, and play() was called for it
-    if (d.error) { say(d.error.replace(/^song\.js: /, '').replace(/^l/, 'L'), true); failed = true; break }
+    if (d.error) { outcome = { error: d.error.replace(/^song\.js: /, '').replace(/^line (\d+)/, (_, n) => `line ${editor.lineOf(+n)}`).replace(/^l/, 'L') }; say(outcome.error, true); failed = true; break }
     const buffer = toBuffer(d.channels), m = d.log.match(/(\d+) bars, (\d+) notes, (\d+) rendered/), old = length, p = position(), more = /\d+ left/.test(d.log), wasComplete = complete && !restart
     bars = +m[1]; length = buffer.duration; complete = !more; ready = [bar, span]; last = { buffer, text, song }
     if (quiet) rest = 0
@@ -179,6 +182,7 @@ async function play(from = 0, silent = false) {
     if (waiting) say('Still rendering this part. It plays as soon as it is ready')
     else if (more) say(before.length ? `This part was updated in ${heard}. Rendering the rest` : `Started playing after ${heard}. Rendering the rest`)
     else {
+      outcome = { done: `Rendered ${count(bars, 'bar')} with ${count(+m[2], 'note')} in ${seconds()}` }
       say(first ? `Rendered ${count(+m[3], 'note')} of ${(+m[2]).toLocaleString('en')} in ${seconds()}` : `${before.length ? 'Updated' : 'Started playing'} after ${heard}. The whole song took ${seconds()}`)
       clearTimeout(clearGlow); clearGlow = setTimeout(() => { for (const x of notes) x.glow = false; drawRecord() }, 1600); whole = { buffer, tail: d.tail, text }; break
     }
@@ -194,7 +198,7 @@ async function play(from = 0, silent = false) {
   }
   working = false; running = null; showPlay()
   if (again || jumped && !complete) { again = false; return play(0, silent) }
-  idle(); return !failed
+  idle(); settled.splice(0).forEach(ok => ok(outcome)); return !failed
 }
 
 // ----- Export -----
@@ -221,9 +225,9 @@ $('formats').onkeydown = e => { const l = [...$('formats').children], i = l.inde
 document.addEventListener('pointerdown', e => { if (!e.target.closest('.menu')) menu(false) })
 
 // ----- The record or the notes -----
-let inNotes = false
+let inNotes = false, ai = null
 const roll = createRoll($('roll'), { position: () => length && (playing || rest) ? shown() / length * bars : null, jump: b => jump(b / bars * length), picked: showPicked })
-function showPicked() { const s = roll.summary; $('picked-text').textContent = s || 'Click a note, drag over some bars, or click a name on the left'; $('unpick').hidden = !s }
+function showPicked() { const s = roll.summary; $('picked-text').textContent = !s ? 'Click a note, drag over some bars, or click a name on the left' : ai?.connected ? `${s}. Your AI knows this as “here”` : s; $('unpick').hidden = !s }
 function view(name) { inNotes = name === 'notes'; $('views').parentNode.classList.toggle('notes', inNotes); for (const b of $('views').children) b.setAttribute('aria-pressed', b.dataset.view === name); $('record').hidden = inNotes; $('roll-view').hidden = !inNotes; tip(null, null); showPicked(); fitDisc(); drawRecord() }
 $('views').onclick = e => { const name = e.target.dataset.view; if (name) { view(name); remember('view', name) } }
 $('unpick').onclick = () => roll.clear(); $('zoom-in').onclick = () => roll.zoom(.7); $('zoom-out').onclick = () => roll.zoom(1 / .7)
@@ -422,3 +426,17 @@ $('song').onchange = open; const before = await recall('last'); listSongs(!befor
 if (await recall('view') === 'notes') view('notes')
 for (const [name, v] of Object.entries(await recall('sizes') ?? {})) resize(name, v)
 await open(); tick()
+
+// ----- Connect AI -----
+// Browsers stay silent until the first click or key on a page. After a reload, a score from the AI can come before that
+const isSilent = () => ac?.state === 'suspended' && !waiting
+for (const kind of ['pointerdown', 'keydown']) document.addEventListener(kind, () => { if (isSilent()) ac.resume() }, true)
+ai = connectAI({
+  get text() { return editor.text }, get score() { return editor.score }, get title() { return title() },
+  put(text) { quiet = true; editor.update(text); quiet = false }, // it is rendered right after this, so it needs no Update
+  add: text => addSong(editor.expand(titleIn(text) ? text : `// @title From the AI\n${text}`)),
+  missing(text) { const [x] = editor.unknown(text); return x && `Line ${x[1]}: this page has no recording ${x[0]}. Keep the ones that get gave you` },
+  selection: () => { const s = roll.describe(); return s && last?.text !== editor.text ? `${s}\n(The score was edited after that render)` : s }, changed: showPicked,
+  render: () => new Promise(ok => { settled.push(ok); play() }),
+  where: () => !playing ? 'Nothing is playing' : isSilent() ? 'The page is ready to play, but the browser stays silent until someone clicks on it' : `Playing ${barBeat(position())} of ${count(bars, 'bar')}`,
+})

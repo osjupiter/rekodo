@@ -1,0 +1,44 @@
+# The relay behind Connect AI. README.md says how to put it online
+name = "rekodo-relay"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+preview_urls = false
+
+[vars]
+# The pages that may use the relay, separated by spaces. Only the origin, so without /rekodo/
+PAGES = "https://osjupiter.github.io"
+# The public half of the Turnstile widget. TURNSTILE_SECRET is the other half and never goes in this file
+TURNSTILE_SITEKEY = "0x4AAAAAAHMOxtYf6fPqSuOe"
+# Any text here switches the relay off
+OFF = ""
+# Overrides the numbers at the top of worker.js, for example { totalMB = 20 }
+LIMITS = {}
+
+# wrangler deploy stops if this has not been set
+[secrets]
+required = ["TURNSTILE_SECRET"]
+
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "Room"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Room"]
+
+# For one address, per minute. Without these two the relay runs with no such limit and says nothing about it.
+# MESSAGES is well above the 10 a minute of one room, because people who use the same cloud AI can share an address
+[[ratelimits]]
+name = "NEW_ROOMS"
+namespace_id = "8701"
+simple = { limit = 5, period = 60 }
+
+[[ratelimits]]
+name = "MESSAGES"
+namespace_id = "8702"
+simple = { limit = 60, period = 60 }
+
+# The addresses of rooms would be in the logs, so keep none
+[observability]
+enabled = false
