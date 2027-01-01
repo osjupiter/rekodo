@@ -4,6 +4,8 @@ A local [MCP](https://modelcontextprotocol.io) server that lets your AI read and
 
 ## Set it up once
 
+The quickest way is to let your AI do it: the text under For MCP in the page has the instructions. By hand:
+
 You need [Node](https://nodejs.org) 20 or newer and [git](https://git-scm.com). There is nothing to download by hand: `npx` gets the server from this repository.
 
 Claude Code:
