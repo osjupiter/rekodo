@@ -30,7 +30,16 @@
     <button id="play" title="Ctrl + Enter">Play</button>
     <div id="ai" hidden>
       <button id="ai-button" aria-haspopup="dialog" aria-expanded="false"><span>Connect </span>AI</button>
-      <div id="ai-panel" role="dialog" aria-label="Connect AI" hidden>
+      <div id="ai-tips" class="float" role="dialog" aria-label="What to ask your AI" hidden>
+        <p>Connected. Now tell your AI what you want to hear:</p>
+        <ul>
+          <li><button title="Copy">Make a bossa nova in rekodo</button></li>
+          <li><button title="Copy">Make the drums in bars 5 to 8 busier, and loop them</button></li>
+          <li><button title="Copy">Make the notes I selected lower</button></li>
+        </ul>
+        <button id="ai-got">Got it</button>
+      </div>
+      <div id="ai-panel" class="float" role="dialog" aria-label="Connect AI" hidden>
         <p id="ai-note" role="status"></p>
         <button id="ai-start">New room</button>
         <div id="ai-check" hidden></div>
