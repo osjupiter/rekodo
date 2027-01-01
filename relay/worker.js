@@ -1,16 +1,17 @@
 // The relay behind Connect AI. It passes encrypted messages between an AI, which has only curl, and one open rekodo page.
 // The key is made in the page and never comes here, so nobody can read a score from this side. A message is only ever in memory, on its way through.
-// What a room stores: when it was last used, when its last messages came, and how many bytes went through. All of it is gone when the room ends
+// What a room stores: when its page was last there, how long it has waited for answers, when its last messages came, and how many bytes went through. All of it is gone when the room ends
 import { DurableObject } from 'cloudflare:workers'
 
 // ----- Numbers to change: LIMITS in wrangler.toml overrides these -----
 const LIMITS = {
-  idleMinutes: 60,    // a room closes after this long without a message from the AI
-  lifeMinutes: 720,   // and after this long in any case
+  awayMinutes: 30,    // a room stays while its page is open, and this long after the page was last there
+  lifeMinutes: 480,   // it ends after this long in any case
   messageMB: 2,       // one score, or one answer
   perMinute: 10,      // messages in one room
   totalMB: 50,        // everything that may pass through one room, both ways
   answerSeconds: 90,  // how long curl waits for the page
+  waitMinutes: 60,    // all the waiting for answers in one room. Cloudflare counts the time a room is awake, and a page that never answers keeps it awake
 }
 const limits = env => ({ ...LIMITS, ...env.LIMITS }), MINUTE = 60e3
 
@@ -97,7 +98,7 @@ export default {
       if (isNaN(size)) return text(411, 'Send the message with a Content-Length')
       if (size > messageMB * 1e6) return text(413, `The message is ${(size / 1e6).toFixed(1)} MB. The limit is ${messageMB} MB`)
       if (!await isRoom(env, page[1])) return text(410, 'This room has ended. Press Connect AI on the rekodo page for a new one')
-      return await tooMany(env.MESSAGES) || env.ROOMS.getByName(page[1]).fetch(request)
+      return await tooMany(env.MESSAGES) || env.ROOMS.getByName(page[1]).fetch(new Request(request.url, { method: 'POST', body: await request.arrayBuffer() })) // a slow sender keeps only this side busy, not the room
     }
     return text(404, 'This is the relay for Connect AI in rekodo. There is nothing to download here')
   },
@@ -115,9 +116,13 @@ export class Room extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env); this.waiting = new Map(); this.limits = limits(env)
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong')) // answered without waking the room
-    ctx.blockConcurrencyWhile(async () => { this.state = await ctx.storage.get('state') ?? { used: Date.now(), times: [], bytes: 0, end: 0, closed: false } })
+    ctx.blockConcurrencyWhile(async () => { this.state = { seen: Date.now(), times: [], bytes: 0, waited: 0, end: 0, closed: false, ...await ctx.storage.get('state') } })
   }
   save() { this.ctx.storage.put('state', this.state) }
+  /** When the page was last there. It sends a ping every 30 seconds, and the time of the last one is known without waking the room */
+  seen() { const page = this.page(); return Math.max(this.state.seen, page ? this.ctx.getWebSocketAutoResponseTimestamp(page)?.getTime() ?? 0 : 0) }
+  /** How long this room has waited for answers, in ms. Questions that wait at the same time count once */
+  waited() { return this.state.waited + (this.waiting.size ? Date.now() - this.since : 0) }
   page() { return this.ctx.getWebSockets().find(x => x.readyState === WebSocket.OPEN) }
   fetch(request) { return request.headers.get('Upgrade') === 'websocket' ? this.open(endOf(new URL(request.url).pathname.split('/')[2])) : this.pass(request) }
 
@@ -125,24 +130,26 @@ export class Room extends DurableObject {
     if (this.state.closed) return refuse(4002, 'This room has ended')
     const [there, here] = Object.values(new WebSocketPair())
     for (const old of this.ctx.getWebSockets()) this.drop(old, 4003, 'This room was opened in another tab')
-    this.ctx.acceptWebSocket(here); this.state.end = end; this.save(); await this.setAlarm()
+    this.ctx.acceptWebSocket(here); this.state.end = end; this.state.seen = Date.now(); this.save(); await this.setAlarm()
     return new Response(null, { status: 101, webSocket: there, headers: { 'Sec-WebSocket-Protocol': 'rekodo' } })
   }
   async pass(request) {
     // The page can close or reload while the message comes in, so look at the room only when all of it is here. Nothing below waits before the send
     const body = new Uint8Array(await request.arrayBuffer())
-    const now = Date.now(), { perMinute, totalMB, messageMB, answerSeconds } = this.limits, { state } = this, page = this.page(); state.times = state.times.filter(t => t > now - MINUTE)
+    const now = Date.now(), { perMinute, totalMB, messageMB, answerSeconds, waitMinutes } = this.limits, { state } = this, page = this.page(); state.times = state.times.filter(t => t > now - MINUTE)
     if (state.closed) return text(410, 'This room has ended. Press Connect AI on the rekodo page for a new one')
     if (!page) return text(409, 'The rekodo page is not open. Open it again in the same tab, or press Connect AI for a new room')
     if (state.times.length >= perMinute) { const wait = Math.ceil((state.times[0] + MINUTE - now) / 1000); return text(429, `Too many messages. Wait ${wait} seconds`, { 'Retry-After': String(wait) }) }
-    state.times.push(now); state.used = now
+    if (this.waited() >= waitMinutes * MINUTE) return text(410, `This room has waited ${waitMinutes} minutes for answers, which is the limit. Press Connect AI on the rekodo page for a new one`)
+    state.times.push(now)
     if (body.length > messageMB * 1e6) return text(413, `The limit is ${messageMB} MB`)
     if (state.bytes + body.length > totalMB * 1e6) return text(413, `This room has passed its ${totalMB} MB. Press Connect AI on the rekodo page for a new one`)
     state.bytes += body.length; this.save()
     const message = new Uint8Array(NUMBER + body.length), number = crypto.getRandomValues(new Uint8Array(NUMBER)); message.set(number); message.set(body, NUMBER)
     const answer = await new Promise(ok => {
       const id = hex(number), timer = setTimeout(() => done(text(504, 'The page did not answer in time')), answerSeconds * 1000)
-      const done = r => { clearTimeout(timer); this.waiting.delete(id); ok(r) }
+      const done = r => { clearTimeout(timer); const waited = this.waited(); if (this.waiting.delete(id) && !this.waiting.size) { state.waited = waited; this.save() } ok(r) }
+      if (!this.waiting.size) this.since = now
       this.waiting.set(id, { page, done }); page.send(message)
     })
     return answer
@@ -160,16 +167,20 @@ export class Room extends DurableObject {
     for (const x of [...this.waiting.values()]) if (x.page === page) x.done(text(409, 'The rekodo page was closed before it answered'))
   }
   webSocketClose(page, code) {
-    if (code === 4000) { this.state.closed = true; this.save() } // Disconnect was pressed. The room stays shut, whoever still has its name
+    if (code === 4000) this.state.closed = true // Disconnect was pressed. The room stays shut, whoever still has its name
+    this.left()
     this.drop(page, code === 1005 || code === 1006 ? 1000 : code, '')
   }
-  webSocketError(page) { this.drop(page, 1011, '') }
-  setAlarm() { const { used, end, closed } = this.state; return this.ctx.storage.setAlarm(closed ? end : Math.min(end, used + this.limits.idleMinutes * MINUTE)) }
+  webSocketError(page) { this.left(); this.drop(page, 1011, '') }
+  /** The page is gone as of now. After the end of the room nothing may be stored any more */
+  left() { const now = Date.now(); if (now < this.state.end) { this.state.seen = now; this.save() } }
+  setAlarm() { const { end, closed } = this.state; return this.ctx.storage.setAlarm(closed ? end : Math.min(end, this.seen() + this.limits.awayMinutes * MINUTE)) }
   async alarm() {
-    const { state, limits: { idleMinutes } } = this, now = Date.now(), all = (code, reason) => { for (const x of this.ctx.getWebSockets()) this.drop(x, code, reason) }
+    const { state, limits: { awayMinutes } } = this, now = Date.now(), all = (code, reason) => { for (const x of this.ctx.getWebSockets()) this.drop(x, code, reason) }
     // From its end on, the name alone is enough to turn everyone away, so nothing has to stay
     if (now >= state.end) { all(4002, 'This room has ended'); await this.ctx.storage.deleteAlarm(); return this.ctx.storage.deleteAll() }
-    if (now >= state.used + idleMinutes * MINUTE) { state.closed = true; this.save(); all(4001, `Nothing came from the AI for ${idleMinutes} minutes`) }
+    state.seen = this.seen(); const away = now >= state.seen + awayMinutes * MINUTE; state.closed ||= away; this.save()
+    if (away) all(4001, `This page was away for ${awayMinutes} minutes`)
     await this.setAlarm()
   }
 }
