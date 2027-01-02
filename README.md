@@ -151,13 +151,13 @@ These results measure the whole command, from start to finished WAV file, on one
 
 | Track | Export | rekodo | [Rustel](https://github.com/tzfm/rustel) 0.1.14 | [strudel-render](https://github.com/BlairCurrey/strudel-render) 0.1.0 | [turdel](https://github.com/0xdhrv/turdel) 0.4.0 |
 | --- | --- | ---: | ---: | ---: | ---: |
-| [Full track](examples/uzu.js) · 94 s, 3,302 notes | First export | 5.2 s | Not supported | 64 s | Over 4 min |
-| Full track | After adjusting shamisen volume | 0.8 s | Not supported | 62 s | — |
+| [Full track](examples/uzu.js) · 94 s, 3,302 notes | First export | 5.2 s | Can't play this score | 64 s | Over 4 min |
+| Full track | After adjusting shamisen volume | 0.8 s | Can't play this score | 62 s | — |
 | [Short sketch](examples/small.js) with 44 bars · 94 s, 740 notes | First export | 0.45 s | 0.45 s | 11 s | 22 s |
 | Short sketch with 44 bars | After one edit | 0.44 s | 0.45 s | 11 s | 22 s |
 
 - **What they need.** rekodo and Rustel are native programs. strudel-render runs Strudel's own engine in headless Chrome and needs Node.js. turdel runs it in Node.js with a native Web Audio library.
-- **Rustel** renders simple scores as fast as rekodo, but some scores that work in Strudel don't work in it. It can't play sounds made from bytes, such as samples embedded as `data:` URIs or audio that the score computes and passes to `URL.createObjectURL`. It renders the whole track after every edit.
+- **Rustel** can export WAV files, and it renders simple scores as fast as rekodo. It can't play the full track because it doesn't support sounds made from bytes. That score embeds samples as `data:` URIs and passes computed audio to `URL.createObjectURL`.
 - **Short edits.** The sketch is so quick to render that reusing the previous mix saves nothing.
 
 ### Incremental rendering performance
